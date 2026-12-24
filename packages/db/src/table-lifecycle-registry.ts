@@ -90,6 +90,8 @@ export const SPACE_PURGE_STEPS: readonly PurgeStep[] = Object.freeze([
     "data.free_page_edit_sessions",
     "data.space_credit_state", "data.space_credit_usage",
     "data.space_credit_purchases",
+    "data.space_ai_credit_state", "data.space_ai_credit_reservations",
+    "data.space_ai_credit_pack_purchases",
     "data.space_dreams",
     "data.paid_call_receipts",
     "data.space_invites", "data.space_join_requests",

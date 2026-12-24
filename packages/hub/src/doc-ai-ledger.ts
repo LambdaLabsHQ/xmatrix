@@ -17,6 +17,7 @@ import type {
   DocAiReserveInput,
   DocAiReserveResult,
 } from "@xmatrix/protocol";
+import type { Env } from "./types";
 
 export class DocAiLedgerError extends ControlError {
   readonly details?: Record<string, unknown>;
@@ -98,7 +99,11 @@ export function createFailClosedDocAiLedger(): DocAiLedger {
   };
 }
 
-export function createDefaultDocAiLedger(): DocAiLedger {
+export function createDefaultDocAiLedger(
+  env?: Env,
+  createMetered?: (env: Env) => DocAiLedger,
+): DocAiLedger {
   if (!spaceBilling.metered) return createUnmeteredDocAiLedger();
+  if (env && createMetered) return createMetered(env);
   return createFailClosedDocAiLedger();
 }

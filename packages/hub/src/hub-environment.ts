@@ -176,6 +176,8 @@ export const HUB_ENVIRONMENT = {
   STRIPE_WEBHOOK_SECRET: { kind: "secret", scope: "feature", summary: "Stripe webhook signing secret." },
   STRIPE_PRO_MONTHLY_PRICE_ID: { kind: "var", scope: "feature", summary: "Stripe price for the monthly Pro seat." },
   STRIPE_PRO_ANNUAL_PRICE_ID: { kind: "var", scope: "feature", summary: "Stripe price for the annual Pro seat." },
+  STRIPE_BUSINESS_MONTHLY_PRICE_ID: { kind: "var", scope: "feature", summary: "Stripe price for the monthly Business seat ($24/seat/mo, includes dual-pool AI Credits)." },
+  STRIPE_BUSINESS_ANNUAL_PRICE_ID: { kind: "var", scope: "feature", summary: "Stripe price for the annual Business seat ($20/seat/mo billed annually, includes dual-pool AI Credits)." },
   JEV_AI_GATEWAY_API_KEY: { kind: "secret", scope: "feature", summary: "Vercel AI Gateway key for Jev, the model that picks which Agent answers. Unset: message-triggered launches run without Jev's choice, while launches that need a choice (registration input dispatch) answer 503 `registration_selection_unconfigured`." },
   XMATRIX_AI_GATEWAY_URL: { kind: "secret", scope: "feature", summary: "Origin URL of the stateless Built-in Document AI gateway (`XMatrix-AI-Protocol: 2`). Unset: Built-in Document AI falls back to disabled/noop." },
   XMATRIX_AI_GATEWAY_SECRET: { kind: "secret", scope: "feature", summary: "HMAC-SHA256 shared secret for signing Hub -> Built-in Document AI gateway requests." },

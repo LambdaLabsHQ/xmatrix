@@ -38,6 +38,12 @@ pub fn activity_is_agent_context(Int32) -> Bool
 
 pub fn activity_work_diff_admits(Int32, Int32, Int32, Int32) -> Bool
 
+pub fn ai_dual_pool_finalize_plan(Int32, Int32, Int32, Int32, Int32, Int32, Bool) -> AiFinalizePlan
+
+pub fn ai_dual_pool_reserve_plan(Bool, Bool, Int32, Int32, Int32, Int32, Int32, Int32) -> AiReservePlan
+
+pub fn ai_dual_pool_snapshot(Bool, Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32) -> AiDualPoolSnapshot
+
 pub fn attention_clamp_since(Int64, Int64) -> Int64
 
 pub fn attention_classify_locus_diff(Bool, Bool, Bool) -> Int32
@@ -763,6 +769,43 @@ pub fn workspace_launch_target_allowed(Bool) -> Bool
 // Errors
 
 // Types and methods
+pub(all) struct AiDualPoolSnapshot {
+  standard_included : Int32
+  standard_used : Int32
+  standard_remaining : Int32
+  select_included : Int32
+  select_used : Int32
+  select_remaining : Int32
+  monthly_pack_balance : Int32
+  monthly_pack_used : Int32
+  permanent_pack_balance : Int32
+  permanent_pack_used : Int32
+  trial_limit : Int32
+  trial_used : Int32
+  trial_remaining : Int32
+}
+
+pub(all) struct AiFinalizePlan {
+  settled_credits : Int32
+  refunded_credits : Int32
+  refund_to_permanent : Int32
+  refund_to_monthly_pack : Int32
+  refund_to_included : Int32
+  refund_to_trial : Int32
+  expired_forfeited_refund : Int32
+}
+
+pub(all) struct AiReservePlan {
+  allowed : Bool
+  reject_code : Int32
+  pool_code : Int32
+  from_trial : Int32
+  from_included : Int32
+  from_monthly_pack : Int32
+  from_permanent_pack : Int32
+  remaining_after : Int32
+}
+
 pub(all) struct AttentionFocusDecision {
   action : Int32
   since : Int64

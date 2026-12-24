@@ -51,6 +51,21 @@ export {
   BILLING_GRANT_DAYS,
   BILLING_GRANT_MAX_SEATS,
 } from "./billing-control.js";
+export {
+  PostgresAiCreditLedger,
+  PostgresAiCreditPackRepository,
+  readSpaceAiCreditsSummary,
+  type AiCreditFinalizeInput,
+  type AiCreditFinalizeResult,
+  type AiCreditPackKind,
+  type AiCreditPackPayment,
+  type AiCreditReserveInput,
+  type AiCreditReserveResult,
+  type AiCreditTier,
+  type AiReservationOutcome,
+  type DocAiLedger,
+  type SpaceAiCreditsSummary,
+} from "./ai-credit-ledger.js";
 export { PostgresEmailCampaignRepository } from "./email-campaigns.js";
 export { PostgresBillingGrantRepository, BILLING_GRANT_DAILY_LIMIT, type BillingGrant } from "./billing-grants.js";
 export {

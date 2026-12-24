@@ -11,11 +11,12 @@ import {
   type DocAiStatusResponse,
   type DocAiTurnEvent,
 } from "@xmatrix/protocol";
+import { ControlError } from "@xmatrix/db";
 import type { Context, Hono } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import type { AuthUser } from "./auth";
-import { createDocAiGateway, DocAiGatewayError, type DocAiGateway } from "./doc-ai-gateway";
-import { createDefaultDocAiLedger, DocAiLedgerError } from "./doc-ai-ledger";
+import { createDocAiGateway, type DocAiGateway } from "./doc-ai-gateway";
+import { createDefaultDocAiLedger } from "./doc-ai-ledger";
 import { prepareDocAiTurn } from "./doc-ai-orchestrator";
 import { createHubDocAiToolExecutor } from "./doc-ai-tools";
 import { productCommandId, readBoundedRequestBody, requestErrorResponse, requireAuth } from "./index-shared";
@@ -189,20 +190,17 @@ export function registerDocAiRoutes(
 
       return new Response(stream, { status: 200, headers: SSE_HEADERS });
     } catch (error) {
-      if (error instanceof DocAiLedgerError) {
+      if (error instanceof ControlError) {
+        const details = "details" in error && error.details && typeof error.details === "object"
+          ? error.details
+          : undefined;
         return c.json(
           {
             error: error.message,
             code: error.code,
-            ...(error.details ? { details: error.details } : {}),
+            retryable: error.retryable,
+            ...(details ? { details } : {}),
           },
-          error.status as ContentfulStatusCode,
-          PRIVATE_NO_STORE,
-        );
-      }
-      if (error instanceof DocAiGatewayError) {
-        return c.json(
-          { error: error.message, code: error.code, retryable: error.retryable },
           (error.status >= 400 && error.status <= 599 ? error.status : 502) as ContentfulStatusCode,
           PRIVATE_NO_STORE,
         );

@@ -46,10 +46,19 @@ export * from "./connections/client-metadata.js";
 export * from "./channel-message.js";
 export * from "./channel-history-fold.js";
 export {
+  aiDualPoolSnapshot,
   channelAboutWriteSupersedes,
   effectiveSeatCreditAllowance,
+  planAiDualPoolFinalize,
+  planAiDualPoolReserve,
   prorateSeatCreditChange,
   utcMonthRemainingPermille,
+  type AiCreditOutcome,
+  type AiCreditPool,
+  type AiCreditRejectCode,
+  type AiDualPoolSnapshotResult,
+  type AiFinalizePlanResult,
+  type AiReservePlanResult,
 } from "@xmatrix/core-mbt";
 export * from "./channel-document.js";
 export * from "./channel-document-address.js";
