@@ -2356,7 +2356,7 @@ pub fn runtime_transport_tail__plan_disconnect_presence_json(String, String, Str
 
 pub fn runtime_transport_tail__plan_dream_apply_mutation_json(String, String, Bool, String) -> String
 
-pub fn runtime_transport_tail__plan_external_sync_sections_json(Int32, Int32, String, String, String, String) -> String
+pub fn runtime_transport_tail__plan_external_sync_sections_json(Int32, Int32, String, String) -> String
 
 pub fn runtime_transport_tail__plan_fast_presence_recipients_json(String, FixedArray[String]) -> String
 
