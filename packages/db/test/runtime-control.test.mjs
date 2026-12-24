@@ -399,7 +399,7 @@ test("routing rejections bind publication, replay once, reject untyped codes, an
     const db = placedDb({
       channel_capability_runtime_new_work_v3: () => (allowed ? [channel] : []),
       channel_capability_runtime_history_read_v3: () => (allowed ? [channel] : []),
-      runtime_initial_message_source_v8: () => (published ? [{ entity_version: 1, body_hash: bodyHash, timeline_sequence: 1 }] : []),
+      runtime_initial_message_source_v9: () => (published ? [{ entity_version: 1, body_hash: bodyHash, timeline_sequence: 1, effective_author_kind: "user" }] : []),
       runtime_agent_launches_envelope_v3: () => launchEnvelope({ authorized: allowed, outcomes: saved ? [{ ...saved, command_id: "routing-preflight:message", created_at: "2026-09-22T18:00:00Z", expires_at: "2026-09-23T18:00:00Z" }] : [] }),
       runtime_replay_read_v1: () => (saved ? [saved] : []),
       runtime_replay_upsert_v1: (q) => { saved = { command_kind: q.values[3], request_digest: q.values[4], result_json: JSON.parse(q.values[5]) }; return []; },
@@ -432,7 +432,7 @@ test("routing rejections bind publication, replay once, reject untyped codes, an
   let saved = null, queriedIds = [];
   const wakeDb = placedDb({
     channel_capability_runtime_new_work_v3: [channel], channel_capability_runtime_history_read_v3: [channel],
-    runtime_initial_message_source_v8: [{ entity_version: 1, body_hash: "a".repeat(64), timeline_sequence: 7 }],
+    runtime_initial_message_source_v9: [{ entity_version: 1, body_hash: "a".repeat(64), timeline_sequence: 7, effective_author_kind: "system" }],
     runtime_replay_read_v1: () => (saved ? [saved] : []),
     runtime_replay_upsert_v1: (q) => { saved = { command_id: q.values[2], command_kind: q.values[3], request_digest: q.values[4], result_json: JSON.parse(q.values[5]) }; return []; },
     runtime_agent_launches_envelope_v3: (q) => { queriedIds = q.values[10]; return launchEnvelope({ outcomes: saved && queriedIds.includes(saved.command_id) ? [{ ...saved, created_at: "2026-12-03T12:00:02Z", expires_at: "2026-12-04T12:00:02Z" }] : [] }); },
