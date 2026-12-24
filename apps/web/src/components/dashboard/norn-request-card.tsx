@@ -12,6 +12,7 @@ import { actionClass } from "@/components/ui/action-tone";
 import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { statusChipClass } from "@/components/ui/status-tone";
 import { isEnterSubmitKeyDown } from "@/lib/ime-keydown";
+import { useReaderLocale } from "@/lib/onboarding-locale";
 import { errorFromResponse } from "@/lib/query/api-client";
 import { useXMatrixQueryFetch } from "@/lib/query/use-query-fetch";
 import { userErrorMessage } from "@/lib/user-facing-error";
@@ -1088,6 +1089,7 @@ function RedexOptionRow({
   render: (text: string) => ReactNode;
   onSelect: () => void;
 }) {
+  const readerLocale = useReaderLocale();
   const savingTag = (className?: string) => (
     <span data-redex-option-saving="true" className={cn("text-[11px] font-medium text-[var(--app-ask-ink)]", className)}>
       保存中…
@@ -1128,7 +1130,7 @@ function RedexOptionRow({
               )}>
                 <InlineRowPreview text={option.label} />
               </span>
-              {option.recommended ? <span className="text-[11px] font-normal text-[var(--app-ask-ink)] opacity-70">推荐</span> : null}
+              {option.recommended ? <span className="text-[11px] font-normal text-[var(--app-ask-ink)] opacity-70">{readerLocale === "zh" ? "推荐" : "Recommended"}</span> : null}
               {pending && !inlineGrid ? savingTag("ml-auto") : null}
             </span>
             {option.description ? (

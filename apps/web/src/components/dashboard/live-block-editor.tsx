@@ -1480,8 +1480,8 @@ function LiveBlockEditorActive(props: LiveBlockEditorProps) {
               || (props.mode === "insert" && b.isEmptyDoc)
               || (props.startsConversation && !props.crdtSession),
             )}
-            typingStatusText={props.mode === "edit" ? "正在改" : "正在写"}
-            idleStatusText={props.mode === "edit" ? "在看" : "正在写"}
+            typingStatusText={props.mode === "edit" ? (readerLocale === "zh" ? "正在改" : "Editing") : (readerLocale === "zh" ? "正在写" : "Writing")}
+            idleStatusText={props.mode === "edit" ? (readerLocale === "zh" ? "在看" : "Viewing") : (readerLocale === "zh" ? "正在写" : "Writing")}
           />
         )}
       </div>

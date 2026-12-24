@@ -264,7 +264,7 @@ test("NornRequestCard and AskCard cover rich options, AI attribution, multi-ques
     /data-ask-card="open"/u,
     /展开度/u,
     /保留未选项淡化/u,
-    /推荐/u,
+    /Recommended/u,
     /role="checkbox"/u,
     /其他，直接输入你的想法/u,
     /Toggle preview/u,
