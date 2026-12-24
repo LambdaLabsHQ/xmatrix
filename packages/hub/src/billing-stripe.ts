@@ -219,11 +219,47 @@ export async function retrieveStripeSubscription(secretKey: string, subscription
   return stripeRequest(secretKey, `/subscriptions/${encodeURIComponent(subscriptionId)}`);
 }
 
+async function readSoleStripeSubscriptionLine(secretKey: string, subscriptionId: string): Promise<{
+  current: Record<string, unknown>;
+  line: Record<string, unknown>;
+  itemId: string;
+}> {
+  const current = await retrieveStripeSubscription(secretKey, subscriptionId);
+  const items = record(current.items, "Stripe subscription items");
+  const data = items.data;
+  if (!Array.isArray(data) || data.length !== 1) {
+    throw new StripeBillingError("Stripe subscription items are invalid");
+  }
+  const line = record(data[0], "Stripe subscription line item");
+  return { current, line, itemId: text(line.id, "Stripe subscription item id") };
+}
+
+function postStripeSubscriptionLineUpdate(input: {
+  secretKey: string;
+  subscriptionId: string;
+  itemId: string;
+  field: "quantity" | "price";
+  value: string;
+  immediateInvoice: boolean;
+  idempotencyKey: string;
+}): Promise<Record<string, unknown>> {
+  const form = new URLSearchParams({
+    "items[0][id]": input.itemId,
+    [`items[0][${input.field}]`]: input.value,
+    proration_behavior: input.immediateInvoice ? "always_invoice" : "create_prorations",
+    payment_behavior: input.immediateInvoice ? "error_if_incomplete" : "allow_incomplete",
+  });
+  return stripeRequest(input.secretKey, `/subscriptions/${encodeURIComponent(input.subscriptionId)}`, {
+    method: "POST",
+    form,
+    idempotencyKey: input.idempotencyKey,
+  });
+}
+
 /**
- * Update the sole licensed seat item's quantity on an active Stripe subscription.
- * Increases invoice and collect the prorated charge immediately (`always_invoice`
- * + `error_if_incomplete`) so extra seats and prorated credits are never granted
- * without confirmed payment; decreases apply proration credits on the next invoice.
+ * Change the sole licensed seat item's quantity on an active Stripe subscription.
+ * Increases invoice immediately (`always_invoice` + `error_if_incomplete`);
+ * decreases apply proration credits on the next invoice.
  */
 export async function updateStripeSubscriptionSeats(input: {
   secretKey: string;
@@ -234,29 +270,19 @@ export async function updateStripeSubscriptionSeats(input: {
   if (!Number.isSafeInteger(input.seatQuantity) || input.seatQuantity < 1 || input.seatQuantity > 99) {
     throw new StripeBillingError("Stripe subscription quantity is invalid");
   }
-  const current = await retrieveStripeSubscription(input.secretKey, input.subscriptionId);
-  const items = record(current.items, "Stripe subscription items");
-  const data = items.data;
-  if (!Array.isArray(data) || data.length !== 1) {
-    throw new StripeBillingError("Stripe subscription items are invalid");
-  }
-  const line = record(data[0], "Stripe subscription line item");
-  const itemId = text(line.id, "Stripe subscription item id");
+  const { current, line, itemId } = await readSoleStripeSubscriptionLine(input.secretKey, input.subscriptionId);
   const currentQuantity = Number(line.quantity);
   if (!Number.isSafeInteger(currentQuantity) || currentQuantity < 1 || currentQuantity > 99) {
     throw new StripeBillingError("Stripe subscription quantity is invalid");
   }
   if (currentQuantity === input.seatQuantity) return current;
-  const increasing = input.seatQuantity > currentQuantity;
-  const form = new URLSearchParams({
-    "items[0][id]": itemId,
-    "items[0][quantity]": String(input.seatQuantity),
-    proration_behavior: increasing ? "always_invoice" : "create_prorations",
-    payment_behavior: increasing ? "error_if_incomplete" : "allow_incomplete",
-  });
-  return stripeRequest(input.secretKey, `/subscriptions/${encodeURIComponent(input.subscriptionId)}`, {
-    method: "POST",
-    form,
+  return postStripeSubscriptionLineUpdate({
+    secretKey: input.secretKey,
+    subscriptionId: input.subscriptionId,
+    itemId,
+    field: "quantity",
+    value: String(input.seatQuantity),
+    immediateInvoice: input.seatQuantity > currentQuantity,
     idempotencyKey: input.idempotencyKey,
   });
 }
@@ -274,25 +300,16 @@ export async function updateStripeSubscriptionPlan(input: {
   idempotencyKey: string;
 }): Promise<Record<string, unknown>> {
   const targetPriceId = text(input.targetPriceId, "Stripe target price id");
-  const current = await retrieveStripeSubscription(input.secretKey, input.subscriptionId);
-  const items = record(current.items, "Stripe subscription items");
-  const data = items.data;
-  if (!Array.isArray(data) || data.length !== 1) {
-    throw new StripeBillingError("Stripe subscription items are invalid");
-  }
-  const line = record(data[0], "Stripe subscription line item");
-  const itemId = text(line.id, "Stripe subscription item id");
+  const { current, line, itemId } = await readSoleStripeSubscriptionLine(input.secretKey, input.subscriptionId);
   const currentPrice = record(line.price, "Stripe subscription price");
   if (currentPrice.id === targetPriceId) return current;
-  const form = new URLSearchParams({
-    "items[0][id]": itemId,
-    "items[0][price]": targetPriceId,
-    proration_behavior: input.upgrade ? "always_invoice" : "create_prorations",
-    payment_behavior: input.upgrade ? "error_if_incomplete" : "allow_incomplete",
-  });
-  return stripeRequest(input.secretKey, `/subscriptions/${encodeURIComponent(input.subscriptionId)}`, {
-    method: "POST",
-    form,
+  return postStripeSubscriptionLineUpdate({
+    secretKey: input.secretKey,
+    subscriptionId: input.subscriptionId,
+    itemId,
+    field: "price",
+    value: targetPriceId,
+    immediateInvoice: input.upgrade,
     idempotencyKey: input.idempotencyKey,
   });
 }

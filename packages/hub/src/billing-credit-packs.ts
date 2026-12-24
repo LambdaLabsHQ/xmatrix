@@ -17,7 +17,10 @@ export function creditPackRepository(env: Env): PostgresCreditPackRepository {
   }), postgresAuthorityShardId(env, "billing"));
 }
 
-/** Shared PostgreSQL dual-pool AI Credits ledger for Track C (`DocAiLedger`). */
+/**
+ * Shared PostgreSQL dual-pool AI Credits ledger for Track C (`DocAiLedger`).
+ * @dormant Wired into `registerDocAiRoutes` once Track C (#4142) lands on `beta`.
+ */
 export function aiCreditLedger(env: Env): PostgresAiCreditLedger {
   return new PostgresAiCreditLedger(createPostgresAuthorityDatabase(env, {
     applicationName: "xmatrix-hub-ai-credits", ...POSTGRES_AUTHORITY_TIMEOUTS,

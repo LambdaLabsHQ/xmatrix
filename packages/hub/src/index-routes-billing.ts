@@ -250,6 +250,33 @@ export function registerIndexRoutesBilling(app: Hono<{ Bindings: Env }>): void {
     return billingUrlResponse(c, "portalUrl", session.url);
   });
 
+  const readSpaceBillingPayload = async (env: Env, spaceId: string, actorUserId: string) => {
+    const refreshed = await billingRepository(env).readSpaceBilling({
+      requestId: crypto.randomUUID(),
+      spaceId,
+      actorUserId,
+      itemize: { creditsWaived: spaceId === platformAdminSpaceId(env) },
+    });
+    return { billing: { ...refreshed.billing, availablePlans: { business: businessPlanConfigured(env) } } };
+  };
+
+  const applyStripeUpdateAndRead = async (
+    env: Env,
+    spaceId: string,
+    actorUserId: string,
+    eventPrefix: string,
+    updated: Record<string, unknown>,
+  ) => {
+    const facts = stripeSubscriptionFact(updated);
+    const payloadDigest = await sha256Hex(JSON.stringify(updated));
+    await applyStripeSubscription(env, {
+      id: `${eventPrefix}:${facts.id}:${payloadDigest}`,
+      type: "customer.subscription.updated",
+      createdAt: new Date().toISOString(),
+    }, updated, payloadDigest);
+    return readSpaceBillingPayload(env, spaceId, actorUserId);
+  };
+
   r.post("/api/spaces/:spaceId/billing/seats", { auth: "human" }, async ({ c, user: authUser }) => {
     if (!c.env.STRIPE_SECRET_KEY || !c.env.STRIPE_WEBHOOK_SECRET) return c.json(billingConfigurationError(), 503);
     const body = await readBillingJson(c.req.raw);
@@ -271,19 +298,7 @@ export function registerIndexRoutesBilling(app: Hono<{ Bindings: Env }>): void {
       seatQuantity,
       idempotencyKey: commandId,
     });
-    const facts = stripeSubscriptionFact(updated);
-    const payloadDigest = await sha256Hex(JSON.stringify(updated));
-    await applyStripeSubscription(c.env, {
-      id: `seat-update:${facts.id}:${payloadDigest}`,
-      type: "customer.subscription.updated",
-      createdAt: new Date().toISOString(),
-    }, updated, payloadDigest);
-    return billingRepository(c.env).readSpaceBilling({
-      requestId: crypto.randomUUID(),
-      spaceId,
-      actorUserId: authUser.id,
-      itemize: { creditsWaived: spaceId === platformAdminSpaceId(c.env) },
-    });
+    return applyStripeUpdateAndRead(c.env, spaceId, authUser.id, "seat-update", updated);
   });
 
   r.post("/api/spaces/:spaceId/billing/plan", { auth: "human" }, async ({ c, user: authUser }) => {
@@ -314,20 +329,7 @@ export function registerIndexRoutesBilling(app: Hono<{ Bindings: Env }>): void {
       upgrade: reference.currentPlan !== "business" && targetPlan === "business",
       idempotencyKey: commandId,
     });
-    const facts = stripeSubscriptionFact(updated);
-    const payloadDigest = await sha256Hex(JSON.stringify(updated));
-    await applyStripeSubscription(c.env, {
-      id: `plan-update:${facts.id}:${payloadDigest}`,
-      type: "customer.subscription.updated",
-      createdAt: new Date().toISOString(),
-    }, updated, payloadDigest);
-    const refreshed = await billingRepository(c.env).readSpaceBilling({
-      requestId: crypto.randomUUID(),
-      spaceId,
-      actorUserId: authUser.id,
-      itemize: { creditsWaived: spaceId === platformAdminSpaceId(c.env) },
-    });
-    return { billing: { ...refreshed.billing, availablePlans: { business: businessPlanConfigured(c.env) } } };
+    return applyStripeUpdateAndRead(c.env, spaceId, authUser.id, "plan-update", updated);
   });
 
   r.post("/api/spaces/:spaceId/billing/ai-credits/checkout", { auth: "human" }, async ({ c, user }) => {
@@ -387,13 +389,7 @@ export function registerIndexRoutesBilling(app: Hono<{ Bindings: Env }>): void {
       return c.json({ error: "Checkout session is invalid" }, 400);
     }
     await settleAiCreditPack(c.env, body.sessionId, { spaceId, userId: user.id });
-    const refreshed = await billingRepository(c.env).readSpaceBilling({
-      requestId: crypto.randomUUID(),
-      spaceId,
-      actorUserId: user.id,
-      itemize: { creditsWaived: spaceId === platformAdminSpaceId(c.env) },
-    });
-    return { billing: { ...refreshed.billing, availablePlans: { business: businessPlanConfigured(c.env) } } };
+    return readSpaceBillingPayload(c.env, spaceId, user.id);
   });
 
   r.post("/api/spaces/:spaceId/billing/credits/checkout", { auth: "human" }, async ({ c, user }) => {

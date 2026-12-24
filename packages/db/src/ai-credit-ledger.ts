@@ -253,6 +253,18 @@ function computeAvailableForTier(summary: SpaceAiCreditsSummary, tier: AiCreditT
   return includedRemaining + summary.sharedPacks.monthlyBalance + summary.sharedPacks.permanentBalance;
 }
 
+function openUncachedAiBillingSpaces(
+  database: AuthorityDatabase,
+  shardId: string,
+  subject: string,
+): WritableSpacePlacements {
+  if (database.cacheMode !== "disabled") {
+    throw new BillingControlError("cached_authority_forbidden", 500, `${subject} requires uncached PostgreSQL`);
+  }
+  text(shardId, "shardId");
+  return billingWritableSpacePlacements(database);
+}
+
 /** Single-database PostgreSQL implementation of `DocAiLedger` backed by formally verified dual-pool algebra. */
 export class PostgresAiCreditLedger implements DocAiLedger {
   private readonly spaces: WritableSpacePlacements;
@@ -262,13 +274,7 @@ export class PostgresAiCreditLedger implements DocAiLedger {
     shardId: string,
     private readonly billing: SpaceBillingPolicy = spaceBilling,
   ) {
-    if (database.cacheMode !== "disabled") {
-      throw new BillingControlError(
-        "cached_authority_forbidden", 500, "AI credit ledger requires uncached PostgreSQL",
-      );
-    }
-    text(shardId, "shardId");
-    this.spaces = billingWritableSpacePlacements(database);
+    this.spaces = openUncachedAiBillingSpaces(database, shardId, "AI credit ledger");
   }
 
   private allowance(): AiCreditAllowance {
@@ -707,13 +713,7 @@ export class PostgresAiCreditPackRepository {
     shardId: string,
     private readonly billing: SpaceBillingPolicy = spaceBilling,
   ) {
-    if (database.cacheMode !== "disabled") {
-      throw new BillingControlError(
-        "cached_authority_forbidden", 500, "AI credit pack purchases require uncached PostgreSQL",
-      );
-    }
-    text(shardId, "shardId");
-    this.spaces = billingWritableSpacePlacements(database);
+    this.spaces = openUncachedAiBillingSpaces(database, shardId, "AI credit pack purchases");
   }
 
   private packSpec(kind: AiCreditPackKind): { credits: number; amountCents: number } {
@@ -806,20 +806,22 @@ export class PostgresAiCreditPackRepository {
   }
 
   async record(input: { requestId: string; spaceId: string; purchaseId: string; sessionId: string }) {
-    return this.spaces.transaction(input.requestId, "billing.ai-credit-pack.record", text(input.spaceId, "spaceId"), async (tx) => {
-      const rows = await tx.query({
-        name: "ai_credit_pack_record_v1",
-        text: `UPDATE data.space_ai_credit_pack_purchases
+    const spaceId = text(input.spaceId, "spaceId");
+    const purchaseId = text(input.purchaseId, "purchaseId");
+    const sessionId = text(input.sessionId, "sessionId");
+    await this.spaces.transaction(input.requestId, "billing.ai-credit-pack.record", spaceId, async (tx) => {
+      const updated = await queryOne(
+        tx, "ai_credit_pack_record_v2",
+        `UPDATE data.space_ai_credit_pack_purchases
           SET provider_session_id = $3,
-              status = CASE WHEN status = 'completed' THEN status ELSE 'created' END,
+              status = CASE WHEN status = 'completed' THEN 'completed' ELSE 'created' END,
               updated_at = now()
           WHERE space_id = $1 AND purchase_id = $2
             AND (provider_session_id IS NULL OR provider_session_id = $3)
           RETURNING purchase_id`,
-        values: [input.spaceId, text(input.purchaseId, "purchaseId"), text(input.sessionId, "sessionId")],
-        maxRows: 1,
-      });
-      if (!rows[0]) {
+        [spaceId, purchaseId, sessionId],
+      );
+      if (!updated) {
         throw new BillingControlError("credit_purchase_conflict", 409, "AI credit pack checkout could not be recorded");
       }
     });
