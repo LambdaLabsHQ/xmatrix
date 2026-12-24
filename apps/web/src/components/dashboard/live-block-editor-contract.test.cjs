@@ -86,7 +86,11 @@ const {
   pageMermaidCodeBlockView,
   restoreTableScrollOffsets,
 } = require("./live-block-node-views.ts");
-const { collectOpenRedexes, resolveDocumentOpeningAnchor } = require("./live-redex-index.ts");
+const {
+  collectOpenRedexes,
+  formatOpenRedexPillLabel,
+  resolveDocumentOpeningAnchor,
+} = require("./live-redex-index.ts");
 const { buildMentionReadMessageScope, buildMessageInteractionRecords } = require("./mention-invocation-scope.ts");
 
 function createFakeEditor() {
@@ -701,10 +705,15 @@ test("command state, invocation spans, editor utils, completion position, extern
       metadata: { crossSpaceRead: { grantId: "g1", spaceId: "s", ownerUserId: "u-1" } },
     }),
   ];
+  const enRedexes = collectOpenRedexes(redexRows, { viewerUserId: "u-1", pendingCrossSpaceGrantIds: new Set(["g1"]) });
+  assert.deepEqual(enRedexes.map((x) => x.kind), ["reduction_request", "norn_request", "cross_space_read"]);
+  assert.deepEqual(enRedexes.map((x) => x.label), ["Comment", "Pending decision", "Cross-space access"]);
   assert.deepEqual(
-    collectOpenRedexes(redexRows, { viewerUserId: "u-1", pendingCrossSpaceGrantIds: new Set(["g1"]) }).map((x) => x.kind),
-    ["reduction_request", "norn_request", "cross_space_read"],
+    collectOpenRedexes(redexRows, { viewerUserId: "u-1", pendingCrossSpaceGrantIds: new Set(["g1"]), locale: "zh" }).map((x) => x.label),
+    ["批注", "待定决策", "跨空间授权"],
   );
+  assert.equal(formatOpenRedexPillLabel(1, "en"), "1 need you");
+  assert.equal(formatOpenRedexPillLabel(2, "zh"), "2 项待处理");
   const four = ["b0", "b1", "b2", "b3"].map((id) => makeTimelineRow(id));
   const tailA = { index: "LAST", align: "end", useTailOpening: true };
   const centerAt = (index) => ({ index, align: "center", useTailOpening: false });

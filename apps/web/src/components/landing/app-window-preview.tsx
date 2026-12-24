@@ -15,6 +15,7 @@ import type { TimelineJumpHandle } from "@/components/dashboard/workspace-messag
 import { OverviewRowBody, PageTreePanel } from "@/components/pages/page-tree-panel";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import { useAuth } from "@/lib/auth-context";
+import { ReaderLocaleContext } from "@/lib/onboarding-locale";
 import { cn } from "@/lib/utils";
 
 /* The real 5.0 app's rail, unified Flow + Memory sidebar (ChannelSidebar +
@@ -324,6 +325,7 @@ export function AppWindowPreview({
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
   return (
+    <ReaderLocaleContext.Provider value="en">
     <QueryClientContext.Provider value={queryClient}>
     <div
       className={cn(
@@ -474,5 +476,6 @@ export function AppWindowPreview({
       </div>
     </div>
     </QueryClientContext.Provider>
+    </ReaderLocaleContext.Provider>
   );
 }
