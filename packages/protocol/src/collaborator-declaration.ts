@@ -130,6 +130,9 @@ export interface CollaboratorReconcileActionResult {
   readonly detail?: string;
   readonly code?: string;
   readonly instanceId?: string;
+  readonly successorInstanceId?: string;
+  readonly successorHarness?: string;
+  readonly successorMachine?: string;
 }
 
 export interface CollaboratorReconcileResponse {

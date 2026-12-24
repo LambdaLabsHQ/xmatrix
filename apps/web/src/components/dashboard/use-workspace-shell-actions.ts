@@ -2276,7 +2276,16 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       ) {
         void s.reconcileInstances?.(channelId);
       }
-      return { ok: true, ...(evaluated.agentName ? { agentName: evaluated.agentName } : {}) };
+      const handoffApplied = action.kind === "handoff"
+        ? (payload.applied ?? []).find((entry) => entry.kind === "handoff" && entry.status !== "error")
+        : undefined;
+      return {
+        ok: true,
+        ...(evaluated.agentName ? { agentName: evaluated.agentName } : {}),
+        ...(handoffApplied?.successorInstanceId ? { successorInstanceId: handoffApplied.successorInstanceId } : {}),
+        ...(handoffApplied?.successorHarness ? { successorHarness: handoffApplied.successorHarness } : {}),
+        ...(handoffApplied?.successorMachine ? { successorMachine: handoffApplied.successorMachine } : {}),
+      };
     } catch (err) {
       const message = userErrorMessage(err, fallbackError);
       setLifecycleError(message);

@@ -383,7 +383,20 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
   }
 
   private result(row: QueryResultRow, reused: boolean) {
-    return { runId: String(row.run_id), instanceId: String(row.instance_id), launchId: String(row.launch_id), agentName: String(row.display_name), reused };
+    const req = row.launch_request_json && typeof row.launch_request_json === "object" && !Array.isArray(row.launch_request_json)
+      ? row.launch_request_json as Record<string, unknown>
+      : undefined;
+    const harness = typeof row.harness === "string" && row.harness.trim() ? row.harness.trim() : undefined;
+    const machineName = typeof req?.machineName === "string" && req.machineName.trim() ? req.machineName.trim() : undefined;
+    return {
+      runId: String(row.run_id),
+      instanceId: String(row.instance_id),
+      launchId: String(row.launch_id),
+      agentName: String(row.display_name),
+      ...(harness ? { harness } : {}),
+      ...(machineName ? { machineName } : {}),
+      reused,
+    };
   }
 
   private async machineAgents(tag: string): Promise<MachineAgents | undefined> {
@@ -960,6 +973,7 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
 
   async handoffFallbackOrigin(input: { commandId: string; channelId: string; runId: string }): Promise<{
     actorUserId: string; body: string; tags: AutoLaunchTags; sourceInstanceId: string; presentationMessageId?: string;
+    usageLimitFailureMessageId?: string;
     sourceMention?: string; handoffContext?: Record<string, unknown>; handoffPackage?: Record<string, unknown>; failed: SpaceAgentRegistrationKey[] } | undefined> {
     const commandId = text(input.commandId, 200), channelId = text(input.channelId), runId = text(input.runId);
     const [row] = await this.readSpace(commandId, "registration.launch.handoff-fallback-origin", {
@@ -980,6 +994,7 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
     const rec = (v: unknown) => v && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : undefined;
     return compact({ actorUserId: String(row.actor_user_id), body: row.prompt, tags, failed, sourceInstanceId: String(meta.handoffSourceInstanceId),
       presentationMessageId: typeof request.presentationMessageId === "string" ? request.presentationMessageId : undefined,
+      usageLimitFailureMessageId: typeof meta.usageLimitFailureMessageId === "string" ? meta.usageLimitFailureMessageId : undefined,
       sourceMention: typeof meta.sourceMention === "string" ? meta.sourceMention : undefined,
       handoffContext: rec(row.handoff_context), handoffPackage: rec(row.handoff_package) });
   }

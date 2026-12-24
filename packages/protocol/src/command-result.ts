@@ -69,6 +69,29 @@ export interface CommandResultReusedInstance {
   at: string;
 }
 
+export type CommandResultProblemHandoffStatus = "handing_off" | "handed_off" | "failed";
+
+/** Live handoff progress recorded on a runtime problem notice (e.g. quota reached). */
+export interface CommandResultProblemHandoff {
+  status: CommandResultProblemHandoffStatus;
+  /** Whether Hub started the handoff automatically on quota limit or a person triggered it. */
+  mode?: "auto" | "manual";
+  /** Addressable source instance (`@antigravity:1`). */
+  source?: string;
+  /** Successor Agent display name once launched (`Codex`, `Claude`, etc.). */
+  successorName?: string;
+  /** Successor canonical harness id (`codex`, `claude`, etc.) for avatar rendering. */
+  successorHarness?: string;
+  /** Successor runtime instanceId for live presence matching, Trace jump, and reply settlement. */
+  successorInstanceId?: string;
+  /** Successor machine display name / hostname when known. */
+  successorMachine?: string;
+  /** Stable refusal code when handoff could not start; clients translate it and keep raw codes in Details. */
+  reasonCode?: string;
+  /** RFC 3339 timestamp of the latest handoff transition. */
+  at: string;
+}
+
 /**
  * What a command came to, recorded on the message that wrote it rather than
  * posted as another message: the answer belongs to the command, and a reader
@@ -76,7 +99,12 @@ export interface CommandResultReusedInstance {
  */
 export interface CommandResult {
   /** Live updates to a runtime failure. Preserve its immutable action source. */
-  problem?: { count: number; references?: string[]; retryId?: string };
+  problem?: {
+    count: number;
+    references?: string[];
+    retryId?: string;
+    handoff?: CommandResultProblemHandoff;
+  };
   /** `/model` and `/effort`: one outcome per statement, in statement order. */
   controls?: import("./agent-control-command.js").AgentControlOutcomeRecord[];
   notes?: CommandResultNote[];
