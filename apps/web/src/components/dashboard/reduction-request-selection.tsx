@@ -2,6 +2,7 @@
 
 import type { RefObject } from "react";
 import { readSelectionTriggerDecision } from "@xmatrix/core-mbt";
+import { useReaderLocale } from "@/lib/onboarding-locale";
 
 import { DOCUMENT_MOUNT_SELECTOR, readProseFragment } from "../document/document-prose-dom";
 import { FloatingSelectionActionPopover } from "./floating-selection-action-popover";
@@ -71,15 +72,17 @@ export function ReductionRequestSelectionPopover({
   readonly enabled: boolean;
   readonly onStartAnnotation: (anchor: SelectedPassageAnchor) => void;
 }) {
+  const locale = useReaderLocale();
+  const commentLabel = locale === "zh" ? "评论" : "Comment";
   return (
     <FloatingSelectionActionPopover<SelectedPassageAnchor>
       containerRef={containerRef}
       enabled={enabled}
       popoverTestId="reduction-selection-popover"
       action={{
-        label: "Comment",
-        ariaLabel: "评论",
-        title: "评论",
+        label: commentLabel,
+        ariaLabel: commentLabel,
+        title: commentLabel,
         dataAction: "start-reduction-request",
       }}
       quoteOf={(anchor) => anchor.quote}

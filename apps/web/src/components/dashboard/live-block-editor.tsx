@@ -1457,9 +1457,9 @@ function LiveBlockEditorActive(props: LiveBlockEditorProps) {
               onOpenLink: () => b.setLinkDraft(b.selectionBar!.link ?? ""),
             } : null}
             primaryAction={b.selectionBar.showComment && props.onStartComment ? {
-              label: "Comment",
-              ariaLabel: "评论",
-              title: "评论",
+              label: b.readerLocale === "zh" ? "评论" : "Comment",
+              ariaLabel: b.readerLocale === "zh" ? "评论" : "Comment",
+              title: b.readerLocale === "zh" ? "评论" : "Comment",
               dataAction: "start-reduction-request",
               onClick: () => startComment("selection"),
             } : null}

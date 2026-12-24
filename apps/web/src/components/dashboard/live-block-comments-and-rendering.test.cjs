@@ -17,6 +17,8 @@ const { markdownToPageJson } = require("@xmatrix/protocol");
 const { markdownToPageDoc, pageSchema } = require("@xmatrix/protocol/page-document");
 const { buildPageInlineCommentDecorations } = require("../pages/page-inline-comments.tsx");
 const { ChannelRowPreview, channelLiveAttentionSummary, resolveChannelRowJumpTarget } = require("./channel-row-preview");
+const { PullRequestSlip } = require("./conversation-activity-row");
+const { RemoteLiveInsertBlock } = require("./live-block-slots");
 const { ReaderLocaleContext } = require("../../lib/onboarding-locale");
 const { applyCollaborativeSelectionsToHast } = require("./collaborative-selection.ts");
 const {
@@ -577,6 +579,72 @@ test("inline-preview-markdown, channel-row-preview, and jump target resolution h
   assert.equal(channelLiveAttentionSummary(bothActive, "zh"), "待处理 3 项 · codex:2 正在处理");
   assert.match(renderPreview(attentionOnly, null, "en"), />3 pending</);
   assert.match(renderPreview(attentionOnly, null, "zh"), />待处理 3 项</);
+
+  const prEntry = {
+    kind: "pull_request",
+    ref: { repository: "LambdaLabsHQ/xmatrix", number: 2500, url: "https://github.com/LambdaLabsHQ/xmatrix/pull/2500" },
+    title: "feat(github): reviews as pending items",
+    items: [{
+      id: "pr-2500",
+      messageId: "pr-2500",
+      author: "GitHub",
+      senderKind: "app",
+      body: "PR #2500",
+      sentAt: "2026-12-24T16:00:00.000Z",
+      metadata: {
+        xmatrixGitHubPullRequest: {
+          repository: "LambdaLabsHQ/xmatrix",
+          number: 2500,
+          url: "https://github.com/LambdaLabsHQ/xmatrix/pull/2500",
+          event: "status",
+          state: "ci_passed",
+          title: "feat(github): reviews as pending items",
+          reviewState: "changes_requested",
+          latestCi: { sha: "abc1234", state: "passed" },
+          pendingReviews: [
+            { id: "r1", kind: "changes_requested", actor: "alice", summary: "fix thread" },
+            { id: "r2", kind: "review_comment", actor: "bob", summary: "check spacing" },
+          ],
+        },
+      },
+    }],
+  };
+  const renderPrSlip = (locale) => ReactDOMServer.renderToStaticMarkup(
+    React.createElement(ReaderLocaleContext.Provider, { value: locale }, React.createElement(PullRequestSlip, { entries: [prEntry] })),
+  );
+  const prEn = renderPrSlip("en");
+  assert.match(prEn, /Changes requested · 2 pending/);
+  assert.match(prEn, /CI \(abc1234\) passed/);
+  assert.match(prEn, />Changes requested</);
+  assert.match(prEn, />Review comment</);
+  assert.doesNotMatch(prEn, /待修改|通过|请求修改|审查意见/);
+  const prZh = renderPrSlip("zh");
+  assert.match(prZh, /待修改 · 2 项待定/);
+  assert.match(prZh, /CI \(abc1234\) 通过/);
+  assert.match(prZh, />请求修改</);
+  assert.match(prZh, />审查意见</);
+
+  const liveDraft = {
+    draftId: "d1",
+    body: "Peer draft line",
+    caretOffset: 4,
+    actor: { id: "u2", name: "Alice" },
+  };
+  const renderLiveDraft = (locale) => ReactDOMServer.renderToStaticMarkup(
+    React.createElement(
+      ReaderLocaleContext.Provider,
+      { value: locale },
+      React.createElement(RemoteLiveInsertBlock, {
+        draft: liveDraft,
+        color: "#2563eb",
+        label: "Alice",
+        face: { kind: "user", name: "Alice" },
+      }),
+    ),
+  );
+  assert.match(renderLiveDraft("en"), /Writing/);
+  assert.doesNotMatch(renderLiveDraft("en"), /正在写/);
+  assert.match(renderLiveDraft("zh"), /正在写/);
 });
 
 test("inline-attachments, comment-attachment-helpers, selection-discussion, and swipe-comment-gesture contracts", () => {

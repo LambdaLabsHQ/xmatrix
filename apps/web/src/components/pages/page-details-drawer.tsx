@@ -11,6 +11,7 @@ import type { DocumentOutlineEntry } from "@/components/dashboard/document-headi
 import { Face } from "@/components/dashboard/face";
 import { LIVE_DOING } from "@/components/dashboard/live-work-mark";
 import { formatRelativeAge } from "@/components/dashboard/time-display";
+import { useReaderLocale } from "@/lib/onboarding-locale";
 import { cn } from "@/lib/utils";
 import type { PageCollaboratorRow } from "./page-details-model";
 import type { MarginConversation } from "./page-margin-model";
@@ -65,6 +66,8 @@ export function PageDetailsDrawer({
   readonly overlayOpen?: boolean;
   readonly onCloseOverlay?: () => void;
 }) {
+  const locale = useReaderLocale();
+  const zh = locale === "zh";
   const handleSelectOutline = onSelectOutlineEntry
     ? (entry: DocumentOutlineEntry) => {
         if (overlayOpen) onCloseOverlay?.();
@@ -185,7 +188,7 @@ export function PageDetailsDrawer({
                             if (overlayOpen) onCloseOverlay?.();
                             onJumpToCollaborator?.(entry.key);
                           }}
-                          title={`${titleBase}（点击定位到对应位置）`}
+                          title={zh ? `${titleBase}（点击定位到对应位置）` : `${titleBase} (click to jump to location)`}
                           className="flex min-w-0 flex-1 items-center gap-1.5 text-left focus-visible:outline-2 focus-visible:outline-primary"
                         >
                           {content}
@@ -262,13 +265,13 @@ export function PageDetailsDrawer({
                         <div className="mt-1 flex shrink-0 items-center gap-1" data-page-resolve-state="resolving">
                           <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
                             <Loader2 className="size-3 animate-spin" aria-hidden="true" />
-                            <span>结晶中…</span>
+                            <span>{zh ? "结晶中…" : "Crystallizing…"}</span>
                           </span>
                           {onForceResolveConversation && (
                             <button
                               type="button"
-                              title="不等待 AI，直接标记为已解决"
-                              aria-label="Mark discussion resolved directly"
+                              title={zh ? "不等待 AI，直接标记为已解决" : "Mark resolved without waiting for AI"}
+                              aria-label={zh ? "不等待 AI，直接标记为已解决" : "Mark discussion resolved directly"}
                               onClick={() => onForceResolveConversation(item.linkId!)}
                               className="inline-flex size-6 items-center justify-center rounded-full text-muted-foreground hover:bg-foreground/10 hover:text-foreground"
                             >
@@ -279,8 +282,8 @@ export function PageDetailsDrawer({
                       ) : (
                         <button
                           type="button"
-                          title="发起解决：让 AI 总结并结晶到页面"
-                          aria-label="Resolve the discussion"
+                          title={zh ? "发起解决：让 AI 总结并结晶到页面" : "Start resolving: let AI summarize and crystallize into the page"}
+                          aria-label={zh ? "发起解决" : "Resolve the discussion"}
                           onClick={() => onResolveConversation(item.linkId!)}
                           className="mt-1 hidden size-6 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-foreground/10 hover:text-foreground group-hover:inline-flex"
                         >
