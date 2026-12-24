@@ -21,6 +21,29 @@ use crate::{
 type ConnectionEvent = agent_instance_connection::AgentInstanceConnectionEvent;
 use xmatrix_cli_core::page_co_write::PageCoWriteEvent;
 
+/// How long an active streaming turn gets to settle after `ShutdownRequested`
+/// before the wrapper aborts the turn future and tears down the child process.
+pub(crate) const SHUTDOWN_INTERRUPT_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
+
+pub(crate) fn is_shutdown_requested_event(event: &ConnectionEvent) -> bool {
+    matches!(
+        event,
+        ConnectionEvent::Server(protocol::AgentInstanceServerMessage::ShutdownRequested { .. })
+    )
+}
+
+/// Drains already-arrived relay events into `pending` and reports whether a
+/// `ShutdownRequested` frame is already waiting.
+pub(crate) fn has_queued_shutdown(
+    rx: &mut mpsc::UnboundedReceiver<ConnectionEvent>,
+    pending: &mut VecDeque<ConnectionEvent>,
+) -> bool {
+    while let Ok(event) = rx.try_recv() {
+        pending.push_back(event);
+    }
+    pending.iter().any(is_shutdown_requested_event)
+}
+
 /// Drains already-arrived relay events into `pending` and reports whether any
 /// interactive human/peer-Agent channel delivery is waiting (ignoring passive
 /// app/webhook notifications so they do not suppress automatic recovery or
@@ -200,6 +223,13 @@ impl<'a> RunLoopEvents<'a> {
     /// CI status updates so they do not suppress automatic ACP turn recovery).
     pub(crate) fn has_queued_interactive_channel_delivery(&mut self) -> bool {
         has_queued_interactive_channel_delivery(&mut self.rx, &mut self.pending)
+    }
+
+    /// Whether a `ShutdownRequested` frame has already arrived (for example
+    /// when a parallel registration was refused because the launch was cancelled
+    /// before the initial turn began).
+    pub(crate) fn has_shutdown_requested(&mut self) -> bool {
+        has_queued_shutdown(&mut self.rx, &mut self.pending)
     }
 
     /// The resume owed after a switch, once no other event is waiting. Waiting
@@ -913,21 +943,28 @@ pub(crate) async fn await_turn_with_event_queue<T>(
 
 /// Await an active turn while also running a periodic live-sync watchdog tick
 /// on runtimes that genuinely inject mid-turn steers (Antigravity ACP, Claude).
-pub(crate) async fn await_turn_with_live_sync<T, I: ActiveTurnInterrupter>(
+///
+/// If a `ShutdownRequested` frame arrives (or is already queued), `on_event`
+/// cancels the active turn and a bounded shutdown grace timer ensures a harness
+/// that ignores cancel cannot keep running in the background; returns `None` if
+/// the grace window expires before the turn settles.
+pub(crate) async fn await_turn_with_live_sync_or_shutdown<T, I: ActiveTurnInterrupter>(
     turn: impl Future<Output = T>,
     event_rx: &mut mpsc::UnboundedReceiver<ConnectionEvent>,
     pending_events: &mut VecDeque<ConnectionEvent>,
     channel_id: Option<&str>,
     interrupter: &I,
+    shutdown_grace: std::time::Duration,
     on_event: impl AsyncFnMut(&ConnectionEvent, &mut VecDeque<ConnectionEvent>) -> bool,
-) -> T {
+) -> Option<T> {
     let tick_interval = (channel_id.is_some() && interrupter.supports_live_sync_nudge())
         .then_some(crate::runtime_live_sync::LIVE_SYNC_CHECK_INTERVAL);
-    await_turn_with_event_queue_and_tick(
+    await_turn_with_event_queue_tick_and_shutdown_grace(
         turn,
         event_rx,
         pending_events,
         tick_interval,
+        Some(shutdown_grace),
         on_event,
         async || {
             let Some(channel_id) = channel_id else {
@@ -944,21 +981,57 @@ pub(crate) async fn await_turn_with_live_sync<T, I: ActiveTurnInterrupter>(
     .await
 }
 
+#[cfg(test)]
 async fn await_turn_with_event_queue_and_tick<T>(
     turn: impl Future<Output = T>,
     event_rx: &mut mpsc::UnboundedReceiver<ConnectionEvent>,
     pending_events: &mut VecDeque<ConnectionEvent>,
     tick_interval: Option<std::time::Duration>,
+    on_event: impl AsyncFnMut(&ConnectionEvent, &mut VecDeque<ConnectionEvent>) -> bool,
+    on_tick: impl AsyncFnMut(),
+) -> T {
+    await_turn_with_event_queue_tick_and_shutdown_grace(
+        turn,
+        event_rx,
+        pending_events,
+        tick_interval,
+        None,
+        on_event,
+        on_tick,
+    )
+    .await
+    .expect("unbounded turn await never expires without a shutdown grace duration")
+}
+
+async fn await_turn_with_event_queue_tick_and_shutdown_grace<T>(
+    turn: impl Future<Output = T>,
+    event_rx: &mut mpsc::UnboundedReceiver<ConnectionEvent>,
+    pending_events: &mut VecDeque<ConnectionEvent>,
+    tick_interval: Option<std::time::Duration>,
+    shutdown_grace: Option<std::time::Duration>,
     mut on_event: impl AsyncFnMut(&ConnectionEvent, &mut VecDeque<ConnectionEvent>) -> bool,
     mut on_tick: impl AsyncFnMut(),
-) -> T {
+) -> Option<T> {
     tokio::pin!(turn);
     let mut relay_events_open = true;
     let mut ticker = tick_interval.map(crate::runtime_live_sync::live_sync_interval);
+    let mut shutdown_deadline: Option<std::pin::Pin<Box<tokio::time::Sleep>>> =
+        if pending_events.iter().any(is_shutdown_requested_event) {
+            shutdown_grace.map(|grace| Box::pin(tokio::time::sleep(grace)))
+        } else {
+            None
+        };
     loop {
         tokio::select! {
             biased;
-            result = &mut turn => return result,
+            result = &mut turn => return Some(result),
+            _ = async {
+                if let Some(deadline) = shutdown_deadline.as_mut() {
+                    deadline.await;
+                }
+            }, if shutdown_deadline.is_some() => {
+                return None;
+            }
             _ = async {
                 if let Some(interval) = ticker.as_mut() {
                     interval.tick().await;
@@ -969,11 +1042,12 @@ async fn await_turn_with_event_queue_and_tick<T>(
                 tokio::select! {
                     biased;
                     () = &mut tick_work => {}
-                    result = &mut turn => return result,
+                    result = &mut turn => return Some(result),
                 }
             }
             event = event_rx.recv(), if relay_events_open => match event {
                 Some(event) => {
+                    let is_shutdown = is_shutdown_requested_event(&event);
                     let (consumed, completed) = {
                         let handling = on_event(&event, pending_events);
                         tokio::pin!(handling);
@@ -987,7 +1061,10 @@ async fn await_turn_with_event_queue_and_tick<T>(
                         pending_events.push_back(event);
                     }
                     if let Some(result) = completed {
-                        return result;
+                        return Some(result);
+                    }
+                    if is_shutdown && let Some(grace) = shutdown_grace {
+                        shutdown_deadline.get_or_insert_with(|| Box::pin(tokio::time::sleep(grace)));
                     }
                 }
                 None => relay_events_open = false,
@@ -1120,6 +1197,18 @@ pub(crate) async fn handle_active_turn_event<I: ActiveTurnInterrupter>(
         Option<&[std::path::PathBuf]>,
     ) -> Vec<serde_json::Value>,
 ) -> bool {
+    if is_shutdown_requested_event(event) {
+        interrupter
+            .cancel_questions_with_reason(Some("shutdown"))
+            .await;
+        if let Err(err) = interrupter.interrupt_active_turn().await {
+            eprintln!(
+                "{} {harness_label} shutdown interrupt failed: {err}",
+                "⚠".yellow().bold()
+            );
+        }
+        return false;
+    }
     if reassert_busy_on_reconnect(event, relay, channel_id, || {
         PresencePatch::usage(latest_usage.clone()).runtime_state(Some(runtime_state.snapshot()))
     }) {
