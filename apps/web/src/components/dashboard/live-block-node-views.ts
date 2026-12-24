@@ -112,6 +112,7 @@ class LiveBlockImageNodeView implements NodeView, LiveBlockImageViewHandle {
   private getResolver: () => LiveBlockImageResolver;
   private registry?: Set<LiveBlockImageViewHandle>;
   private portals?: LiveBlockMediaPortalHost;
+  private portalHost: HTMLSpanElement | null = null;
   private portalKey: string | null = null;
   private mediaEl: HTMLImageElement | HTMLVideoElement | null = null;
   private openBtn: HTMLButtonElement | null = null;
@@ -135,6 +136,16 @@ class LiveBlockImageNodeView implements NodeView, LiveBlockImageViewHandle {
   }
 
   refresh(): void { this.render(); }
+
+  private detachPortalHost(): void {
+    const host = this.portalHost;
+    if (host) {
+      this.portalHost = null;
+      this.portals?.unmount(host);
+      host.remove();
+    }
+    this.portalKey = null;
+  }
 
   private resetBody(): void {
     if (this.mediaEl instanceof HTMLVideoElement) releaseMediaElement(this.mediaEl);
@@ -182,13 +193,20 @@ class LiveBlockImageNodeView implements NodeView, LiveBlockImageViewHandle {
       if (plan.resetBody) { this.resetBody(); this.lastSurfaceState = null; this.lastFrame = null; this.dom.style.removeProperty("--message-video-aspect"); }
       const cls = plan.mode === "portal_attachment" ? PORTAL_ATT_CLASS : PORTAL_MD_CLASS;
       if (this.dom.className !== cls) this.dom.className = cls;
+      if (!this.portalHost) {
+        const host = document.createElement("span");
+        host.className = "contents";
+        host.dataset.liveBlockMediaPortalHost = "true";
+        this.dom.append(host);
+        this.portalHost = host;
+      }
       if (plan.mountPortal) {
         this.portalKey = plan.portalKey!;
-        this.portals?.mount(this.dom, plan.mode === "portal_attachment" ? { kind: "attachment", refId: refId! } : { kind: "markdown_image", src: rawSrc, alt: rawAlt });
+        this.portals?.mount(this.portalHost, plan.mode === "portal_attachment" ? { kind: "attachment", refId: refId! } : { kind: "markdown_image", src: rawSrc, alt: rawAlt });
       }
       return;
     }
-    if (plan.unmountPortal) { this.portals?.unmount(this.dom); this.portalKey = null; }
+    if (plan.unmountPortal || this.portalHost) { this.detachPortalHost(); }
     if (plan.frameChanged) {
       this.dom.className = layoutMode === "natural" ? NATURAL_IMAGE_CLASS : layoutMode === "video" ? MESSAGE_VIDEO_ATTACHMENT_EDIT_CLASS : MESSAGE_IMAGE_ATTACHMENT_EDIT_CLASS;
       this.lastFrame = layoutMode; this.lastUrl = undefined; this.lastSurfaceState = null; this.downloadProgressRefs = null; this.mediaEl = null;
@@ -322,7 +340,7 @@ class LiveBlockImageNodeView implements NodeView, LiveBlockImageViewHandle {
   destroy(): void {
     if (this.mediaEl instanceof HTMLVideoElement) { releaseMediaElement(this.mediaEl); this.mediaEl = null; }
     this.openBtn = null; this.overlayEl = null; this.overlayRefs = null;
-    if (this.portalKey !== null) { this.portals?.unmount(this.dom); this.portalKey = null; }
+    if (this.portalHost !== null || this.portalKey !== null) { this.detachPortalHost(); }
     this.registry?.delete(this);
   }
   stopEvent(event: Event): boolean {

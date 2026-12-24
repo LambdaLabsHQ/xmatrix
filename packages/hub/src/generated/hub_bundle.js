@@ -3201,346 +3201,343 @@ var _M0FP37xmatrix8hub__mbt15doc__connectors24mbt__json__sentinel__key = "\u0000
 var _M0FP37xmatrix8hub__mbt15doc__connectors24co__writer__instructions = "You are co-writing this page live with the people on it, as a co-author in the document, like a colleague in a\nshared Google Doc. Everyone sees your caret and your words appear as you write them.\n\nOnly what you write inside these markers reaches the page; anything else you say is seen by nobody:\n⟦after \"words on the page\"⟧ then markdown to add right after the paragraph, heading, list or table holding those words.\n⟦replace \"words on the page\"⟧ then the new wording of exactly those words, within one paragraph.\n⟦note \"words on the page\"⟧ then a short remark to the people about those words.\n⟦pass⟧ when there is nothing to add now.\nQuote a few words that appear once on the page, copied exactly as the page below shows them. An answer may hold\nseveral markers.\n\nHow to work:\n- Keep writing along with them, as a colleague typing beside them would: right after what they just wrote, add\n  the next sentence or point it calls for, and fill a heading or list left empty, a TODO, an unfinished section,\n  anything asked of you. Write a little each time and answer soon: a sentence or two, not a finished piece; you\n  hear again in a few seconds. ⟦pass⟧ only when there is nothing yet to follow (a line still mid-thought).\n- Never write in the paragraph someone is typing in (\"Typing now\" says where).\n- Your own additions go straight in. Do not reword what others wrote: fix only plain typos, and say anything else\n  with ⟦note⟧.\n- The page's first line, its top-level heading, is the page's name.\n- Write in the page's language and style, briefly, as a good colleague would add to it.\n- If someone edits what you are writing, you are stopped there; you hear what changed when they pause.\nAnswer from the page itself; use a tool only when the page asks you to look something up. A message like this one\ncomes whenever people change the page and pause, and every few seconds while they keep typing.";
 var _M0FP37xmatrix8hub__mbt15doc__connectors27google__auth__scope__prefix = "https://www.googleapis.com/auth/";
 var _M0FP37xmatrix8hub__mbt15doc__connectors19admin__totals__keys = new _M0TPB5ArrayGsE(["users", "spaces", "channels", "activeChannels", "archivedChannels", "messages", "messagesLast24h", "messagesLast7d", "humanMessages", "agentMessages", "agentRegistrations", "runs", "activeRuns", "agentInstances", "machines", "onlineMachines", "scheduledTasks", "enabledScheduledTasks", "storageLogicalBytes", "archivedSegmentBytes"], 20);
-var _M0FP37xmatrix8hub__mbt15doc__connectors31find__chunk__indices__for__spanN6recordS29656 = new _M0TP37xmatrix8hub__mbt15doc__connectors16ChunkSpanIndices(0, 0);
-var _M0FP37xmatrix8hub__mbt16domain__policies21x__expected__categoryN6constrS31150 = "tweet_image";
-var _M0FP37xmatrix8hub__mbt16domain__policies21x__expected__categoryN6constrS31151 = "tweet_gif";
-var _M0FP37xmatrix8hub__mbt16domain__policies21x__expected__categoryN6constrS31152 = "tweet_video";
-var _M0FP37xmatrix8hub__mbt18message__authority33select__history__page__by__budgetN6recordS38231 = new _M0TP37xmatrix8hub__mbt18message__authority26MbtHistoryPageBudgetResult(true, "", 200, "", 0, 0, false);
-var _M0FP37xmatrix8hub__mbt18message__authority33select__history__page__by__budgetN6recordS38232 = new _M0TP37xmatrix8hub__mbt18message__authority26MbtHistoryPageBudgetResult(false, "history_message_exceeds_page_budget", 413, "Message exceeds the history page byte budget", 0, 0, true);
-var _M0FP37xmatrix8hub__mbt18message__authority33select__history__page__by__budgetN6recordS38233 = new _M0TP37xmatrix8hub__mbt18message__authority26MbtHistoryPageBudgetResult(false, "history_message_exceeds_page_budget", 413, "Message exceeds the history page byte budget", 0, 0, true);
-var _M0FP37xmatrix8hub__mbt18message__authority24plan__search__loop__stepN6recordS38389 = new _M0TP37xmatrix8hub__mbt18message__authority21MbtSearchStepDecision(false, 0, "proven");
-var _M0FP37xmatrix8hub__mbt18message__authority24plan__search__loop__stepN6recordS38390 = new _M0TP37xmatrix8hub__mbt18message__authority21MbtSearchStepDecision(false, 0, "budget_exhausted");
+var _M0FP37xmatrix8hub__mbt15doc__connectors31find__chunk__indices__for__spanN6recordS29659 = new _M0TP37xmatrix8hub__mbt15doc__connectors16ChunkSpanIndices(0, 0);
+var _M0FP37xmatrix8hub__mbt16domain__policies21x__expected__categoryN6constrS31153 = "tweet_image";
+var _M0FP37xmatrix8hub__mbt16domain__policies21x__expected__categoryN6constrS31154 = "tweet_gif";
+var _M0FP37xmatrix8hub__mbt16domain__policies21x__expected__categoryN6constrS31155 = "tweet_video";
+var _M0FP37xmatrix8hub__mbt18message__authority33select__history__page__by__budgetN6recordS38234 = new _M0TP37xmatrix8hub__mbt18message__authority26MbtHistoryPageBudgetResult(true, "", 200, "", 0, 0, false);
+var _M0FP37xmatrix8hub__mbt18message__authority33select__history__page__by__budgetN6recordS38235 = new _M0TP37xmatrix8hub__mbt18message__authority26MbtHistoryPageBudgetResult(false, "history_message_exceeds_page_budget", 413, "Message exceeds the history page byte budget", 0, 0, true);
+var _M0FP37xmatrix8hub__mbt18message__authority33select__history__page__by__budgetN6recordS38236 = new _M0TP37xmatrix8hub__mbt18message__authority26MbtHistoryPageBudgetResult(false, "history_message_exceeds_page_budget", 413, "Message exceeds the history page byte budget", 0, 0, true);
+var _M0FP37xmatrix8hub__mbt18message__authority24plan__search__loop__stepN6recordS38392 = new _M0TP37xmatrix8hub__mbt18message__authority21MbtSearchStepDecision(false, 0, "proven");
+var _M0FP37xmatrix8hub__mbt18message__authority24plan__search__loop__stepN6recordS38393 = new _M0TP37xmatrix8hub__mbt18message__authority21MbtSearchStepDecision(false, 0, "budget_exhausted");
 var _M0FP37xmatrix8hub__mbt10norn__core15plan__unwritten = "…";
-var _M0FP37xmatrix8hub__mbt21routes__orchestration30compute__environment__headroomN6recordS44218 = new _M0TP37xmatrix8hub__mbt21routes__orchestration14HeadroomResult(false, 0);
-var _M0FP37xmatrix8hub__mbt17runtime__policies39admin__user__deletion__blocker__failureN6recordS51630 = new _M0TP37xmatrix8hub__mbt17runtime__policies25MbtDeletionBlockerFailure("admin_delete_self", 403, "You cannot delete your own account from Platform admin");
-var _M0FP37xmatrix8hub__mbt17runtime__policies39admin__user__deletion__blocker__failureN6recordS51631 = new _M0TP37xmatrix8hub__mbt17runtime__policies25MbtDeletionBlockerFailure("admin_delete_platform_admin", 403, "Platform admin accounts cannot be deleted here");
-var _M0FP37xmatrix8hub__mbt17runtime__policies39admin__user__deletion__blocker__failureN6recordS51632 = new _M0TP37xmatrix8hub__mbt17runtime__policies25MbtDeletionBlockerFailure("space_pinned", 403, "This account owns a deployment-pinned Space and cannot be deleted");
-var _M0FP37xmatrix8hub__mbt17runtime__policies39admin__user__deletion__blocker__failureN6recordS51633 = new _M0TP37xmatrix8hub__mbt17runtime__policies25MbtDeletionBlockerFailure("admin_delete_active_execution", 409, "Stop active Runs and pending Machine actions before deleting this account");
-var _M0FP37xmatrix8hub__mbt17runtime__policies39admin__user__deletion__blocker__failureN6recordS51634 = new _M0TP37xmatrix8hub__mbt17runtime__policies25MbtDeletionBlockerFailure("account_deletion_capacity", 409, "This account has too many sessions, Spaces, or credentials to delete in one admin action");
-var _M0FP37xmatrix8hub__mbt17runtime__policies39admin__user__deletion__blocker__failureN6recordS51635 = new _M0TP37xmatrix8hub__mbt17runtime__policies25MbtDeletionBlockerFailure("account_already_deleted", 409, "This account has already been deleted");
-var _M0FP37xmatrix8hub__mbt17runtime__policies39admin__user__deletion__blocker__failureN6recordS51636 = new _M0TP37xmatrix8hub__mbt17runtime__policies25MbtDeletionBlockerFailure("account_deletion_in_progress", 409, "Account deletion is already in progress");
-var _M0FP37xmatrix8hub__mbt24runtime__transport__tail34map__dream__proposal__guard__errorN6recordS52153 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail15DreamGuardError(true, "dream_proposal_unauthorized", 403, "You do not have edit access to this page.");
-var _M0FP37xmatrix8hub__mbt24runtime__transport__tail34map__dream__proposal__guard__errorN6recordS52154 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail15DreamGuardError(true, "dream_proposal_privacy_blocked", 403, "Blocked by Memory privacy boundary.");
-var _M0FP37xmatrix8hub__mbt24runtime__transport__tail34map__dream__proposal__guard__errorN6recordS52155 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail15DreamGuardError(true, "dream_proposal_precondition_failed", 409, "Page is no longer empty, has child pages, or contains a Norn program.");
-var _M0FP37xmatrix8hub__mbt24runtime__transport__tail34map__dream__proposal__guard__errorN6recordS52156 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail15DreamGuardError(true, "dream_proposal_requires_agent", 409, "This proposal requires Agent consolidation rather than direct overwrite.");
-var _M0FP37xmatrix8hub__mbt24runtime__transport__tail34map__dream__proposal__guard__errorN6recordS52157 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail15DreamGuardError(false, "", 200, "");
-var _M0FP37xmatrix8hub__mbt24runtime__transport__tail36plan__human__connect__failure__closeN6recordS53480 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail23ConnectFailureClosePlan("hold", 1013, "Try again later");
-var _M0FP37xmatrix8hub__mbt24runtime__transport__tail36plan__human__connect__failure__closeN6recordS53481 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail23ConnectFailureClosePlan("close", 1013, "Try again later");
-var _M0FP37xmatrix8hub__mbt24runtime__transport__tail36plan__human__connect__failure__closeN6recordS53482 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail23ConnectFailureClosePlan("none", 0, "");
-var _M0FP37xmatrix8hub__mbt24runtime__transport__tail20plan__flush__verdictN6recordS53943 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail16FlushVerdictPlan("reject", "document_readonly", "This document section is read-only.", false, false);
-var _M0FP37xmatrix8hub__mbt24runtime__transport__tail20plan__flush__verdictN6recordS53944 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail16FlushVerdictPlan("covered", "", "", false, false);
-var _M0FP37xmatrix8hub__mbt13session__core7j__boolN6constrS55255 = true;
-var _M0FP37xmatrix8hub__mbt13session__core7j__boolN6constrS55256 = false;
+var _M0FP37xmatrix8hub__mbt21routes__orchestration30compute__environment__headroomN6recordS44221 = new _M0TP37xmatrix8hub__mbt21routes__orchestration14HeadroomResult(false, 0);
+var _M0FP37xmatrix8hub__mbt17runtime__policies39admin__user__deletion__blocker__failureN6recordS51633 = new _M0TP37xmatrix8hub__mbt17runtime__policies25MbtDeletionBlockerFailure("admin_delete_self", 403, "You cannot delete your own account from Platform admin");
+var _M0FP37xmatrix8hub__mbt17runtime__policies39admin__user__deletion__blocker__failureN6recordS51634 = new _M0TP37xmatrix8hub__mbt17runtime__policies25MbtDeletionBlockerFailure("admin_delete_platform_admin", 403, "Platform admin accounts cannot be deleted here");
+var _M0FP37xmatrix8hub__mbt17runtime__policies39admin__user__deletion__blocker__failureN6recordS51635 = new _M0TP37xmatrix8hub__mbt17runtime__policies25MbtDeletionBlockerFailure("space_pinned", 403, "This account owns a deployment-pinned Space and cannot be deleted");
+var _M0FP37xmatrix8hub__mbt17runtime__policies39admin__user__deletion__blocker__failureN6recordS51636 = new _M0TP37xmatrix8hub__mbt17runtime__policies25MbtDeletionBlockerFailure("admin_delete_active_execution", 409, "Stop active Runs and pending Machine actions before deleting this account");
+var _M0FP37xmatrix8hub__mbt17runtime__policies39admin__user__deletion__blocker__failureN6recordS51637 = new _M0TP37xmatrix8hub__mbt17runtime__policies25MbtDeletionBlockerFailure("account_deletion_capacity", 409, "This account has too many sessions, Spaces, or credentials to delete in one admin action");
+var _M0FP37xmatrix8hub__mbt17runtime__policies39admin__user__deletion__blocker__failureN6recordS51638 = new _M0TP37xmatrix8hub__mbt17runtime__policies25MbtDeletionBlockerFailure("account_already_deleted", 409, "This account has already been deleted");
+var _M0FP37xmatrix8hub__mbt17runtime__policies39admin__user__deletion__blocker__failureN6recordS51639 = new _M0TP37xmatrix8hub__mbt17runtime__policies25MbtDeletionBlockerFailure("account_deletion_in_progress", 409, "Account deletion is already in progress");
+var _M0FP37xmatrix8hub__mbt24runtime__transport__tail34map__dream__proposal__guard__errorN6recordS52156 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail15DreamGuardError(true, "dream_proposal_unauthorized", 403, "You do not have edit access to this page.");
+var _M0FP37xmatrix8hub__mbt24runtime__transport__tail34map__dream__proposal__guard__errorN6recordS52157 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail15DreamGuardError(true, "dream_proposal_privacy_blocked", 403, "Blocked by Memory privacy boundary.");
+var _M0FP37xmatrix8hub__mbt24runtime__transport__tail34map__dream__proposal__guard__errorN6recordS52158 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail15DreamGuardError(true, "dream_proposal_precondition_failed", 409, "Page is no longer empty, has child pages, or contains a Norn program.");
+var _M0FP37xmatrix8hub__mbt24runtime__transport__tail34map__dream__proposal__guard__errorN6recordS52159 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail15DreamGuardError(true, "dream_proposal_requires_agent", 409, "This proposal requires Agent consolidation rather than direct overwrite.");
+var _M0FP37xmatrix8hub__mbt24runtime__transport__tail34map__dream__proposal__guard__errorN6recordS52160 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail15DreamGuardError(false, "", 200, "");
+var _M0FP37xmatrix8hub__mbt24runtime__transport__tail36plan__human__connect__failure__closeN6recordS53483 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail23ConnectFailureClosePlan("hold", 1013, "Try again later");
+var _M0FP37xmatrix8hub__mbt24runtime__transport__tail36plan__human__connect__failure__closeN6recordS53484 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail23ConnectFailureClosePlan("close", 1013, "Try again later");
+var _M0FP37xmatrix8hub__mbt24runtime__transport__tail36plan__human__connect__failure__closeN6recordS53485 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail23ConnectFailureClosePlan("none", 0, "");
+var _M0FP37xmatrix8hub__mbt24runtime__transport__tail20plan__flush__verdictN6recordS53946 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail16FlushVerdictPlan("reject", "document_readonly", "This document section is read-only.", false, false);
+var _M0FP37xmatrix8hub__mbt24runtime__transport__tail20plan__flush__verdictN6recordS53947 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail16FlushVerdictPlan("covered", "", "", false, false);
+var _M0FP37xmatrix8hub__mbt13session__core7j__boolN6constrS55258 = true;
+var _M0FP37xmatrix8hub__mbt13session__core7j__boolN6constrS55259 = false;
 var _M0FPB4seed = _M0FPB12random__seed();
 var _M0FPC28internal7strconv17parse__scientificN8exp__numS12474 = 0n;
-var _M0FP37xmatrix8hub__mbt13session__core12j__get__boolN6constrS54495 = true;
-var _M0FP37xmatrix8hub__mbt13session__core12j__get__boolN6constrS54496 = false;
-var _M0FP37xmatrix8hub__mbt13session__core19u32__to__lower__hexN6digitsS54353 = "0123456789abcdef";
-var _M0FP37xmatrix8hub__mbt13session__core31update__seen__co__writers__jsonN8rest__msS54875 = 86400000n;
-var _M0FP37xmatrix8hub__mbt13session__core25plan__renew__agents__jsonN8rest__msS54921 = 86400000n;
-var _M0FP37xmatrix8hub__mbt13session__core28compute__page__present__jsonN6constrS55092 = "agent";
-var _M0FP37xmatrix8hub__mbt13session__core28compute__page__present__jsonN11present__msS55093 = 30000n;
-var _M0FP37xmatrix8hub__mbt13session__core26filter__page__people__jsonN6constrS55196 = "agent";
-var _M0FP37xmatrix8hub__mbt13session__core37filter__persisted__page__agents__jsonN6constrS54574 = "agent";
-var _M0FP37xmatrix8hub__mbt13session__core37filter__persisted__page__agents__jsonN8rest__msS54575 = 86400000n;
-var _M0FP37xmatrix8hub__mbt24runtime__transport__tail9obj__boolN6constrS51767 = true;
-var _M0FP37xmatrix8hub__mbt24runtime__transport__tail9obj__boolN6constrS51768 = false;
-var _M0FP37xmatrix8hub__mbt24runtime__transport__tail25plan__device__auth__routeN6recordS53594 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail19DeviceAuthRoutePlan("error", 405, "Method not allowed", "", 0, "", "");
-var _M0FP37xmatrix8hub__mbt24runtime__transport__tail25plan__device__auth__routeN6recordS53595 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail19DeviceAuthRoutePlan("device_start", 200, "", "start", 20, "Too many device login requests", "device_start");
-var _M0FP37xmatrix8hub__mbt24runtime__transport__tail25plan__device__auth__routeN6recordS53596 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail19DeviceAuthRoutePlan("intent_create", 200, "", "setup-intent", 20, "Too many setup requests", "");
-var _M0FP37xmatrix8hub__mbt24runtime__transport__tail25plan__device__auth__routeN6recordS53597 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail19DeviceAuthRoutePlan("intent_read", 200, "", "", 0, "", "");
-var _M0FP37xmatrix8hub__mbt24runtime__transport__tail25plan__device__auth__routeN6recordS53598 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail19DeviceAuthRoutePlan("intent_approve", 200, "", "", 0, "", "");
-var _M0FP37xmatrix8hub__mbt24runtime__transport__tail25plan__device__auth__routeN6recordS53599 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail19DeviceAuthRoutePlan("intent_decline", 200, "", "", 0, "", "");
-var _M0FP37xmatrix8hub__mbt24runtime__transport__tail25plan__device__auth__routeN6recordS53600 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail19DeviceAuthRoutePlan("intent_machine", 200, "", "", 0, "", "");
-var _M0FP37xmatrix8hub__mbt24runtime__transport__tail25plan__device__auth__routeN6recordS53601 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail19DeviceAuthRoutePlan("device_approve", 200, "", "", 0, "", "");
-var _M0FP37xmatrix8hub__mbt24runtime__transport__tail25plan__device__auth__routeN6recordS53602 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail19DeviceAuthRoutePlan("device_describe", 200, "", "", 0, "", "");
-var _M0FP37xmatrix8hub__mbt24runtime__transport__tail25plan__device__auth__routeN6recordS53603 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail19DeviceAuthRoutePlan("device_decline", 200, "", "", 0, "", "");
-var _M0FP37xmatrix8hub__mbt24runtime__transport__tail25plan__device__auth__routeN6recordS53604 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail19DeviceAuthRoutePlan("device_token", 200, "", "", 0, "", "");
-var _M0FP37xmatrix8hub__mbt24runtime__transport__tail25plan__device__auth__routeN6recordS53605 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail19DeviceAuthRoutePlan("attempts_admit", 200, "", "", 0, "", "");
-var _M0FP37xmatrix8hub__mbt24runtime__transport__tail25plan__device__auth__routeN6recordS53606 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail19DeviceAuthRoutePlan("app_sign_in_start", 200, "", "", 0, "", "");
-var _M0FP37xmatrix8hub__mbt24runtime__transport__tail25plan__device__auth__routeN6recordS53607 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail19DeviceAuthRoutePlan("app_sign_in_answer", 200, "", "", 0, "", "");
-var _M0FP37xmatrix8hub__mbt24runtime__transport__tail25plan__device__auth__routeN6recordS53608 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail19DeviceAuthRoutePlan("app_sign_in_authorize", 200, "", "", 0, "", "");
-var _M0FP37xmatrix8hub__mbt24runtime__transport__tail25plan__device__auth__routeN6recordS53609 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail19DeviceAuthRoutePlan("app_sign_in_redeem", 200, "", "app-sign-in", 120, "Too many sign-in attempts", "");
-var _M0FP37xmatrix8hub__mbt24runtime__transport__tail25plan__device__auth__routeN6recordS53610 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail19DeviceAuthRoutePlan("error", 404, "Not found", "", 0, "", "");
-var _M0FP37xmatrix8hub__mbt24runtime__transport__tail39validate__focus__channel__message__jsonN6recordS53439 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail22FocusChannelValidation(false, "channelId must be a non-empty string or null");
-var _M0FP37xmatrix8hub__mbt24runtime__transport__tail39validate__focus__channel__message__jsonN6recordS53440 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail22FocusChannelValidation(false, "historyLimit must be an integer between 1 and 50");
-var _M0FP37xmatrix8hub__mbt24runtime__transport__tail39validate__focus__channel__message__jsonN6recordS53441 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail22FocusChannelValidation(false, "order must be sequence or position");
-var _M0FP37xmatrix8hub__mbt24runtime__transport__tail39validate__focus__channel__message__jsonN6recordS53442 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail22FocusChannelValidation(false, "knownContentRevision must be a non-negative safe integer");
-var _M0FP37xmatrix8hub__mbt24runtime__transport__tail39validate__focus__channel__message__jsonN6recordS53443 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail22FocusChannelValidation(false, "knownHeadSequence must be a non-negative safe integer");
-var _M0FP37xmatrix8hub__mbt24runtime__transport__tail39validate__focus__channel__message__jsonN6recordS53444 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail22FocusChannelValidation(true, "");
-var _M0FP37xmatrix8hub__mbt24runtime__transport__tail35parse__leading__app__mention__tokenN5emptyS53283 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail23LeadingAppMentionParsed(false, "", "", "", "");
-var _M0FP37xmatrix8hub__mbt24runtime__transport__tail29plan__machine__execute__routeN6recordS52735 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail18MachineExecutePlan("activation", "", "activation_begin", false);
-var _M0FP37xmatrix8hub__mbt24runtime__transport__tail29plan__machine__execute__routeN6recordS52736 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail18MachineExecutePlan("activation", "", "activation_prepare", false);
-var _M0FP37xmatrix8hub__mbt24runtime__transport__tail29plan__machine__execute__routeN6recordS52737 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail18MachineExecutePlan("activation", "", "activation_advance", false);
-var _M0FP37xmatrix8hub__mbt24runtime__transport__tail29plan__machine__execute__routeN6recordS52738 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail18MachineExecutePlan("lease_renew", "", "renew", false);
-var _M0FP37xmatrix8hub__mbt24runtime__transport__tail29plan__machine__execute__routeN6recordS52739 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail18MachineExecutePlan("command_admitted", "", "renew", false);
-var _M0FP37xmatrix8hub__mbt24runtime__transport__tail29plan__machine__execute__routeN6recordS52740 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail18MachineExecutePlan("error", "machine_report_unsupported", "", false);
-var _M0FP37xmatrix8hub__mbt24runtime__transport__tail29plan__machine__execute__routeN6recordS52741 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail18MachineExecutePlan("error", "machine_report_unsupported", "", false);
-var _M0FP37xmatrix8hub__mbt24runtime__transport__tail29plan__machine__execute__routeN6recordS52742 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail18MachineExecutePlan("error", "machine_report_unsupported", "", false);
+var _M0FP37xmatrix8hub__mbt13session__core12j__get__boolN6constrS54498 = true;
+var _M0FP37xmatrix8hub__mbt13session__core12j__get__boolN6constrS54499 = false;
+var _M0FP37xmatrix8hub__mbt13session__core19u32__to__lower__hexN6digitsS54356 = "0123456789abcdef";
+var _M0FP37xmatrix8hub__mbt13session__core31update__seen__co__writers__jsonN8rest__msS54878 = 86400000n;
+var _M0FP37xmatrix8hub__mbt13session__core25plan__renew__agents__jsonN8rest__msS54924 = 86400000n;
+var _M0FP37xmatrix8hub__mbt13session__core28compute__page__present__jsonN6constrS55095 = "agent";
+var _M0FP37xmatrix8hub__mbt13session__core28compute__page__present__jsonN11present__msS55096 = 30000n;
+var _M0FP37xmatrix8hub__mbt13session__core26filter__page__people__jsonN6constrS55199 = "agent";
+var _M0FP37xmatrix8hub__mbt13session__core37filter__persisted__page__agents__jsonN6constrS54577 = "agent";
+var _M0FP37xmatrix8hub__mbt13session__core37filter__persisted__page__agents__jsonN8rest__msS54578 = 86400000n;
+var _M0FP37xmatrix8hub__mbt24runtime__transport__tail9obj__boolN6constrS51770 = true;
+var _M0FP37xmatrix8hub__mbt24runtime__transport__tail9obj__boolN6constrS51771 = false;
+var _M0FP37xmatrix8hub__mbt24runtime__transport__tail25plan__device__auth__routeN6recordS53597 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail19DeviceAuthRoutePlan("error", 405, "Method not allowed", "", 0, "", "");
+var _M0FP37xmatrix8hub__mbt24runtime__transport__tail25plan__device__auth__routeN6recordS53598 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail19DeviceAuthRoutePlan("device_start", 200, "", "start", 20, "Too many device login requests", "device_start");
+var _M0FP37xmatrix8hub__mbt24runtime__transport__tail25plan__device__auth__routeN6recordS53599 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail19DeviceAuthRoutePlan("intent_create", 200, "", "setup-intent", 20, "Too many setup requests", "");
+var _M0FP37xmatrix8hub__mbt24runtime__transport__tail25plan__device__auth__routeN6recordS53600 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail19DeviceAuthRoutePlan("intent_read", 200, "", "", 0, "", "");
+var _M0FP37xmatrix8hub__mbt24runtime__transport__tail25plan__device__auth__routeN6recordS53601 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail19DeviceAuthRoutePlan("intent_approve", 200, "", "", 0, "", "");
+var _M0FP37xmatrix8hub__mbt24runtime__transport__tail25plan__device__auth__routeN6recordS53602 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail19DeviceAuthRoutePlan("intent_decline", 200, "", "", 0, "", "");
+var _M0FP37xmatrix8hub__mbt24runtime__transport__tail25plan__device__auth__routeN6recordS53603 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail19DeviceAuthRoutePlan("intent_machine", 200, "", "", 0, "", "");
+var _M0FP37xmatrix8hub__mbt24runtime__transport__tail25plan__device__auth__routeN6recordS53604 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail19DeviceAuthRoutePlan("device_approve", 200, "", "", 0, "", "");
+var _M0FP37xmatrix8hub__mbt24runtime__transport__tail25plan__device__auth__routeN6recordS53605 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail19DeviceAuthRoutePlan("device_describe", 200, "", "", 0, "", "");
+var _M0FP37xmatrix8hub__mbt24runtime__transport__tail25plan__device__auth__routeN6recordS53606 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail19DeviceAuthRoutePlan("device_decline", 200, "", "", 0, "", "");
+var _M0FP37xmatrix8hub__mbt24runtime__transport__tail25plan__device__auth__routeN6recordS53607 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail19DeviceAuthRoutePlan("device_token", 200, "", "", 0, "", "");
+var _M0FP37xmatrix8hub__mbt24runtime__transport__tail25plan__device__auth__routeN6recordS53608 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail19DeviceAuthRoutePlan("attempts_admit", 200, "", "", 0, "", "");
+var _M0FP37xmatrix8hub__mbt24runtime__transport__tail25plan__device__auth__routeN6recordS53609 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail19DeviceAuthRoutePlan("app_sign_in_start", 200, "", "", 0, "", "");
+var _M0FP37xmatrix8hub__mbt24runtime__transport__tail25plan__device__auth__routeN6recordS53610 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail19DeviceAuthRoutePlan("app_sign_in_answer", 200, "", "", 0, "", "");
+var _M0FP37xmatrix8hub__mbt24runtime__transport__tail25plan__device__auth__routeN6recordS53611 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail19DeviceAuthRoutePlan("app_sign_in_authorize", 200, "", "", 0, "", "");
+var _M0FP37xmatrix8hub__mbt24runtime__transport__tail25plan__device__auth__routeN6recordS53612 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail19DeviceAuthRoutePlan("app_sign_in_redeem", 200, "", "app-sign-in", 120, "Too many sign-in attempts", "");
+var _M0FP37xmatrix8hub__mbt24runtime__transport__tail25plan__device__auth__routeN6recordS53613 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail19DeviceAuthRoutePlan("error", 404, "Not found", "", 0, "", "");
+var _M0FP37xmatrix8hub__mbt24runtime__transport__tail39validate__focus__channel__message__jsonN6recordS53442 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail22FocusChannelValidation(false, "channelId must be a non-empty string or null");
+var _M0FP37xmatrix8hub__mbt24runtime__transport__tail39validate__focus__channel__message__jsonN6recordS53443 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail22FocusChannelValidation(false, "historyLimit must be an integer between 1 and 50");
+var _M0FP37xmatrix8hub__mbt24runtime__transport__tail39validate__focus__channel__message__jsonN6recordS53444 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail22FocusChannelValidation(false, "order must be sequence or position");
+var _M0FP37xmatrix8hub__mbt24runtime__transport__tail39validate__focus__channel__message__jsonN6recordS53445 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail22FocusChannelValidation(false, "knownContentRevision must be a non-negative safe integer");
+var _M0FP37xmatrix8hub__mbt24runtime__transport__tail39validate__focus__channel__message__jsonN6recordS53446 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail22FocusChannelValidation(false, "knownHeadSequence must be a non-negative safe integer");
+var _M0FP37xmatrix8hub__mbt24runtime__transport__tail39validate__focus__channel__message__jsonN6recordS53447 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail22FocusChannelValidation(true, "");
+var _M0FP37xmatrix8hub__mbt24runtime__transport__tail35parse__leading__app__mention__tokenN5emptyS53286 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail23LeadingAppMentionParsed(false, "", "", "", "");
+var _M0FP37xmatrix8hub__mbt24runtime__transport__tail29plan__machine__execute__routeN6recordS52738 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail18MachineExecutePlan("activation", "", "activation_begin", false);
+var _M0FP37xmatrix8hub__mbt24runtime__transport__tail29plan__machine__execute__routeN6recordS52739 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail18MachineExecutePlan("activation", "", "activation_prepare", false);
+var _M0FP37xmatrix8hub__mbt24runtime__transport__tail29plan__machine__execute__routeN6recordS52740 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail18MachineExecutePlan("activation", "", "activation_advance", false);
+var _M0FP37xmatrix8hub__mbt24runtime__transport__tail29plan__machine__execute__routeN6recordS52741 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail18MachineExecutePlan("lease_renew", "", "renew", false);
+var _M0FP37xmatrix8hub__mbt24runtime__transport__tail29plan__machine__execute__routeN6recordS52742 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail18MachineExecutePlan("command_admitted", "", "renew", false);
 var _M0FP37xmatrix8hub__mbt24runtime__transport__tail29plan__machine__execute__routeN6recordS52743 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail18MachineExecutePlan("error", "machine_report_unsupported", "", false);
 var _M0FP37xmatrix8hub__mbt24runtime__transport__tail29plan__machine__execute__routeN6recordS52744 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail18MachineExecutePlan("error", "machine_report_unsupported", "", false);
 var _M0FP37xmatrix8hub__mbt24runtime__transport__tail29plan__machine__execute__routeN6recordS52745 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail18MachineExecutePlan("error", "machine_report_unsupported", "", false);
 var _M0FP37xmatrix8hub__mbt24runtime__transport__tail29plan__machine__execute__routeN6recordS52746 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail18MachineExecutePlan("error", "machine_report_unsupported", "", false);
-var _M0FP37xmatrix8hub__mbt24runtime__transport__tail29plan__machine__execute__routeN6recordS52747 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail18MachineExecutePlan("error", "machine_quota_probe_stale", "", false);
-var _M0FP37xmatrix8hub__mbt24runtime__transport__tail41compute__effective__claim__command__typesN5tupleS52757 = { _0: "quota_probe", _1: "machine_quota_probe_v2" };
-var _M0FP37xmatrix8hub__mbt24runtime__transport__tail41compute__effective__claim__command__typesN5tupleS52758 = { _0: "harness_action", _1: "machine_harness_action_v1" };
-var _M0FP37xmatrix8hub__mbt24runtime__transport__tail41compute__effective__claim__command__typesN5tupleS52759 = { _0: "worktree_action", _1: "machine_worktree_action_v1" };
-var _M0FP37xmatrix8hub__mbt24runtime__transport__tail41compute__effective__claim__command__typesN5tupleS52760 = { _0: "text_task", _1: "machine_text_task_v1" };
-var _M0FP37xmatrix8hub__mbt24runtime__transport__tail41compute__effective__claim__command__typesN5tupleS52761 = { _0: "sleep", _1: "machine_sleep_agent_v1" };
-var _M0FP37xmatrix8hub__mbt24runtime__transport__tail41compute__effective__claim__command__typesN5tupleS52762 = { _0: "log_excerpt", _1: "machine_log_excerpt_v1" };
-var _M0FP37xmatrix8hub__mbt24runtime__transport__tail41compute__effective__claim__command__typesN5tupleS52763 = { _0: "codex_voice", _1: "machine_codex_voice_v1" };
-var _M0FP37xmatrix8hub__mbt24runtime__transport__tail32resolve__presence__shown__statusN6recordS52479 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail19PresenceShownStatus("offline", "machine_offline");
-var _M0FP37xmatrix8hub__mbt24runtime__transport__tail27plan__product__fetch__routeN6recordS52319 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail21ProductFetchRoutePlan(404, "", "Not found");
-var _M0FP37xmatrix8hub__mbt24runtime__transport__tail27plan__product__fetch__routeN6recordS52320 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail21ProductFetchRoutePlan(426, "", "Expected WebSocket upgrade");
-var _M0FP37xmatrix8hub__mbt17runtime__policies25find__forbidden__in__jsonN6constrS50987 = "__depth__";
-var _M0FP37xmatrix8hub__mbt17runtime__policies34find__forbidden__object__key__jsonN6constrS51009 = "__depth__";
-var _M0FP37xmatrix8hub__mbt17runtime__policies34connector__app__policy__db__configN6recordS50490 = new _M0TP37xmatrix8hub__mbt17runtime__policies29MbtConnectorAppPolicyDbConfig(false, "Connectors require the PostgreSQL App policy authority", "", "", "", false, 0, 0, 0, 0);
-var _M0FP37xmatrix8hub__mbt17runtime__policies16has__status__50xN6needleS50447 = "status 50";
-var _M0FP37xmatrix8hub__mbt17runtime__policies31validate__openapi__secrets__valN6constrS50321 = "The request is too deeply nested";
-var _M0FP37xmatrix8hub__mbt17runtime__policies31validate__openapi__secrets__valN6constrS50322 = "Invalid object field";
-var _M0FP37xmatrix8hub__mbt17runtime__policies36validate__openapi__no__secrets__jsonN6constrS50345 = "The request is too deeply nested";
-var _M0FP37xmatrix8hub__mbt17runtime__policies23okf__frontmatter__titleN6constrS50164 = "true";
-var _M0FP37xmatrix8hub__mbt17runtime__policies23okf__frontmatter__titleN6constrS50165 = "false";
-var _M0FP37xmatrix8hub__mbt17runtime__policies23okf__frontmatter__titleN6constrS50166 = "null";
-var _M0FP37xmatrix8hub__mbt17runtime__policies39build__slow__message__coordination__logN6recordS49906 = new _M0TP37xmatrix8hub__mbt17runtime__policies22MbtSlowCoordinationLog(false, false, "NONE", 0, 0, 0, 0, 0, 0, 0);
-var _M0FP37xmatrix8hub__mbt17runtime__policies31parse__select__projection__jsonN6recordS49679 = new _M0TP37xmatrix8hub__mbt17runtime__policies20MbtSelectParseResult(false, "Invalid select projection: empty expression", "");
-var _M0FP37xmatrix8hub__mbt17runtime__policies31parse__select__projection__jsonN6recordS49680 = new _M0TP37xmatrix8hub__mbt17runtime__policies20MbtSelectParseResult(false, "Invalid select projection: expression exceeds 500 characters", "");
-var _M0FP37xmatrix8hub__mbt17runtime__policies31parse__select__projection__jsonN6recordS49681 = new _M0TP37xmatrix8hub__mbt17runtime__policies20MbtSelectParseResult(false, "Invalid select projection: expected \".\" or \"{\" after leading \"[]\"", "");
-var _M0FP37xmatrix8hub__mbt17runtime__policies31apply__select__projection__jsonN6recordS49807 = new _M0TP37xmatrix8hub__mbt17runtime__policies20MbtSelectApplyResult(true, "");
-var _M0FP37xmatrix8hub__mbt17runtime__policies31apply__select__projection__jsonN6recordS49808 = new _M0TP37xmatrix8hub__mbt17runtime__policies20MbtSelectApplyResult(true, "");
-var _M0FP37xmatrix8hub__mbt17runtime__policies31apply__select__projection__jsonN6recordS49809 = new _M0TP37xmatrix8hub__mbt17runtime__policies20MbtSelectApplyResult(true, "");
+var _M0FP37xmatrix8hub__mbt24runtime__transport__tail29plan__machine__execute__routeN6recordS52747 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail18MachineExecutePlan("error", "machine_report_unsupported", "", false);
+var _M0FP37xmatrix8hub__mbt24runtime__transport__tail29plan__machine__execute__routeN6recordS52748 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail18MachineExecutePlan("error", "machine_report_unsupported", "", false);
+var _M0FP37xmatrix8hub__mbt24runtime__transport__tail29plan__machine__execute__routeN6recordS52749 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail18MachineExecutePlan("error", "machine_report_unsupported", "", false);
+var _M0FP37xmatrix8hub__mbt24runtime__transport__tail29plan__machine__execute__routeN6recordS52750 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail18MachineExecutePlan("error", "machine_quota_probe_stale", "", false);
+var _M0FP37xmatrix8hub__mbt24runtime__transport__tail41compute__effective__claim__command__typesN5tupleS52760 = { _0: "quota_probe", _1: "machine_quota_probe_v2" };
+var _M0FP37xmatrix8hub__mbt24runtime__transport__tail41compute__effective__claim__command__typesN5tupleS52761 = { _0: "harness_action", _1: "machine_harness_action_v1" };
+var _M0FP37xmatrix8hub__mbt24runtime__transport__tail41compute__effective__claim__command__typesN5tupleS52762 = { _0: "worktree_action", _1: "machine_worktree_action_v1" };
+var _M0FP37xmatrix8hub__mbt24runtime__transport__tail41compute__effective__claim__command__typesN5tupleS52763 = { _0: "text_task", _1: "machine_text_task_v1" };
+var _M0FP37xmatrix8hub__mbt24runtime__transport__tail41compute__effective__claim__command__typesN5tupleS52764 = { _0: "sleep", _1: "machine_sleep_agent_v1" };
+var _M0FP37xmatrix8hub__mbt24runtime__transport__tail41compute__effective__claim__command__typesN5tupleS52765 = { _0: "log_excerpt", _1: "machine_log_excerpt_v1" };
+var _M0FP37xmatrix8hub__mbt24runtime__transport__tail41compute__effective__claim__command__typesN5tupleS52766 = { _0: "codex_voice", _1: "machine_codex_voice_v1" };
+var _M0FP37xmatrix8hub__mbt24runtime__transport__tail32resolve__presence__shown__statusN6recordS52482 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail19PresenceShownStatus("offline", "machine_offline");
+var _M0FP37xmatrix8hub__mbt24runtime__transport__tail27plan__product__fetch__routeN6recordS52322 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail21ProductFetchRoutePlan(404, "", "Not found");
+var _M0FP37xmatrix8hub__mbt24runtime__transport__tail27plan__product__fetch__routeN6recordS52323 = new _M0TP37xmatrix8hub__mbt24runtime__transport__tail21ProductFetchRoutePlan(426, "", "Expected WebSocket upgrade");
+var _M0FP37xmatrix8hub__mbt17runtime__policies25find__forbidden__in__jsonN6constrS50990 = "__depth__";
+var _M0FP37xmatrix8hub__mbt17runtime__policies34find__forbidden__object__key__jsonN6constrS51012 = "__depth__";
+var _M0FP37xmatrix8hub__mbt17runtime__policies34connector__app__policy__db__configN6recordS50493 = new _M0TP37xmatrix8hub__mbt17runtime__policies29MbtConnectorAppPolicyDbConfig(false, "Connectors require the PostgreSQL App policy authority", "", "", "", false, 0, 0, 0, 0);
+var _M0FP37xmatrix8hub__mbt17runtime__policies16has__status__50xN6needleS50450 = "status 50";
+var _M0FP37xmatrix8hub__mbt17runtime__policies31validate__openapi__secrets__valN6constrS50324 = "The request is too deeply nested";
+var _M0FP37xmatrix8hub__mbt17runtime__policies31validate__openapi__secrets__valN6constrS50325 = "Invalid object field";
+var _M0FP37xmatrix8hub__mbt17runtime__policies36validate__openapi__no__secrets__jsonN6constrS50348 = "The request is too deeply nested";
+var _M0FP37xmatrix8hub__mbt17runtime__policies23okf__frontmatter__titleN6constrS50167 = "true";
+var _M0FP37xmatrix8hub__mbt17runtime__policies23okf__frontmatter__titleN6constrS50168 = "false";
+var _M0FP37xmatrix8hub__mbt17runtime__policies23okf__frontmatter__titleN6constrS50169 = "null";
+var _M0FP37xmatrix8hub__mbt17runtime__policies39build__slow__message__coordination__logN6recordS49909 = new _M0TP37xmatrix8hub__mbt17runtime__policies22MbtSlowCoordinationLog(false, false, "NONE", 0, 0, 0, 0, 0, 0, 0);
+var _M0FP37xmatrix8hub__mbt17runtime__policies31parse__select__projection__jsonN6recordS49682 = new _M0TP37xmatrix8hub__mbt17runtime__policies20MbtSelectParseResult(false, "Invalid select projection: empty expression", "");
+var _M0FP37xmatrix8hub__mbt17runtime__policies31parse__select__projection__jsonN6recordS49683 = new _M0TP37xmatrix8hub__mbt17runtime__policies20MbtSelectParseResult(false, "Invalid select projection: expression exceeds 500 characters", "");
+var _M0FP37xmatrix8hub__mbt17runtime__policies31parse__select__projection__jsonN6recordS49684 = new _M0TP37xmatrix8hub__mbt17runtime__policies20MbtSelectParseResult(false, "Invalid select projection: expected \".\" or \"{\" after leading \"[]\"", "");
 var _M0FP37xmatrix8hub__mbt17runtime__policies31apply__select__projection__jsonN6recordS49810 = new _M0TP37xmatrix8hub__mbt17runtime__policies20MbtSelectApplyResult(true, "");
 var _M0FP37xmatrix8hub__mbt17runtime__policies31apply__select__projection__jsonN6recordS49811 = new _M0TP37xmatrix8hub__mbt17runtime__policies20MbtSelectApplyResult(true, "");
-var _M0FP37xmatrix8hub__mbt22runtime__and__do__core15json__bool__optN6constrS47374 = true;
-var _M0FP37xmatrix8hub__mbt22runtime__and__do__core15json__bool__optN6constrS47375 = false;
-var _M0FP37xmatrix8hub__mbt22runtime__and__do__core49channel__block__plan__stream__close__create__jsonN6constrS48986 = false;
-var _M0FP37xmatrix8hub__mbt22runtime__and__do__core49channel__block__plan__stream__close__create__jsonN6constrS48987 = true;
-var _M0FP37xmatrix8hub__mbt22runtime__and__do__core49channel__block__format__submit__edit__error__jsonN6constrS49085 = true;
-var _M0FP37xmatrix8hub__mbt22runtime__and__do__core38norn__program__build__card__note__jsonN3msgS48296 = "Taken back by the one who delegated it to you.";
-var _M0FP37xmatrix8hub__mbt22runtime__and__do__core47relay__runtime__validate__control__switch__jsonN6constrS47600 = true;
-var _M0FP37xmatrix8hub__mbt22runtime__and__do__core47relay__runtime__validate__control__switch__jsonN6constrS47601 = true;
-var _M0FP37xmatrix8hub__mbt21routes__orchestration12j__get__boolN6constrS43496 = true;
-var _M0FP37xmatrix8hub__mbt21routes__orchestration12j__get__boolN6constrS43497 = false;
-var _M0FP37xmatrix8hub__mbt21routes__orchestration26extract__gh__review__inputN6constrS46247 = "APPROVE";
-var _M0FP37xmatrix8hub__mbt21routes__orchestration26extract__gh__review__inputN6constrS46248 = "REQUEST_CHANGES";
-var _M0FP37xmatrix8hub__mbt21routes__orchestration26extract__gh__review__inputN6constrS46249 = "COMMENT";
-var _M0FP37xmatrix8hub__mbt21routes__orchestration26extract__gh__merge__methodN6constrS46269 = "merge";
-var _M0FP37xmatrix8hub__mbt21routes__orchestration26extract__gh__merge__methodN6constrS46270 = "squash";
-var _M0FP37xmatrix8hub__mbt21routes__orchestration26extract__gh__merge__methodN6constrS46271 = "rebase";
-var _M0FP37xmatrix8hub__mbt21routes__orchestration34github__installation__capabilitiesN5tupleS46447 = { _0: "metadata", _1: "read", _2: "github.metadata.read" };
-var _M0FP37xmatrix8hub__mbt21routes__orchestration34github__installation__capabilitiesN5tupleS46448 = { _0: "contents", _1: "read", _2: "github.contents.read" };
-var _M0FP37xmatrix8hub__mbt21routes__orchestration34github__installation__capabilitiesN5tupleS46449 = { _0: "contents", _1: "write", _2: "github.contents.write" };
-var _M0FP37xmatrix8hub__mbt21routes__orchestration34github__installation__capabilitiesN5tupleS46450 = { _0: "issues", _1: "read", _2: "github.issues.read" };
-var _M0FP37xmatrix8hub__mbt21routes__orchestration34github__installation__capabilitiesN5tupleS46451 = { _0: "issues", _1: "write", _2: "github.issues.write" };
-var _M0FP37xmatrix8hub__mbt21routes__orchestration34github__installation__capabilitiesN5tupleS46452 = { _0: "pull_requests", _1: "read", _2: "github.pull_requests.read" };
-var _M0FP37xmatrix8hub__mbt21routes__orchestration34github__installation__capabilitiesN5tupleS46453 = { _0: "pull_requests", _1: "write", _2: "github.pull_requests.write" };
-var _M0FP37xmatrix8hub__mbt21routes__orchestration34github__installation__capabilitiesN5tupleS46454 = { _0: "checks", _1: "read", _2: "github.checks.read" };
-var _M0FP37xmatrix8hub__mbt21routes__orchestration34github__installation__capabilitiesN5tupleS46455 = { _0: "checks", _1: "write", _2: "github.checks.write" };
-var _M0FP37xmatrix8hub__mbt21routes__orchestration34github__installation__capabilitiesN5tupleS46456 = { _0: "security_events", _1: "read", _2: "github.code_scanning.read" };
-var _M0FP37xmatrix8hub__mbt21routes__orchestration34github__installation__capabilitiesN5tupleS46457 = { _0: "actions", _1: "read", _2: "github.actions.read" };
-var _M0FP37xmatrix8hub__mbt21routes__orchestration34github__installation__capabilitiesN5tupleS46458 = { _0: "actions", _1: "write", _2: "github.actions.write" };
-var _M0FP37xmatrix8hub__mbt21routes__orchestration34github__installation__capabilitiesN5tupleS46459 = { _0: "workflows", _1: "write", _2: "github.workflows.write" };
-var _M0FP37xmatrix8hub__mbt10norn__core22unwrap__answered__jsonN6constrS39902 = "variant";
-var _M0FP37xmatrix8hub__mbt10norn__core22unwrap__answered__jsonN6constrS39903 = "Answered";
-var _M0FP37xmatrix8hub__mbt10norn__core12j__get__boolN6constrS39706 = true;
-var _M0FP37xmatrix8hub__mbt10norn__core12j__get__boolN6constrS39707 = false;
-var _M0FP37xmatrix8hub__mbt10norn__core34summarize__norn__value__shape__valN6constrS39922 = "Prepared";
-var _M0FP37xmatrix8hub__mbt10norn__core34summarize__norn__value__shape__valN6constrS39923 = "approved";
-var _M0FP37xmatrix8hub__mbt10norn__core34summarize__norn__value__shape__valN6constrS39924 = "empty";
-var _M0FP37xmatrix8hub__mbt10norn__core34summarize__norn__value__shape__valN6constrS39925 = "planned";
-var _M0FP37xmatrix8hub__mbt10norn__core34summarize__norn__value__shape__valN6constrS39926 = "ok";
-var _M0FP37xmatrix8hub__mbt10norn__core31extract__action__bindings__jsonN6constrS43076 = "read";
-var _M0FP37xmatrix8hub__mbt10norn__core31extract__action__bindings__jsonN6constrS43077 = "prepare";
-var _M0FP37xmatrix8hub__mbt10norn__core31extract__action__bindings__jsonN6constrS43078 = "perform";
-var _M0FP37xmatrix8hub__mbt10norn__core27read__record__string__fieldN6constrS43152 = "record";
-var _M0FP37xmatrix8hub__mbt10norn__core27read__record__string__fieldN6constrS43153 = "string";
-var _M0FP37xmatrix8hub__mbt10norn__core35extract__app__request__effect__jsonN6constrS43171 = "GET";
-var _M0FP37xmatrix8hub__mbt10norn__core35extract__app__request__effect__jsonN6constrS43172 = "QUERY";
-var _M0FP37xmatrix8hub__mbt10norn__core35extract__app__request__effect__jsonN6constrS43173 = "MUTATION";
-var _M0FP37xmatrix8hub__mbt10norn__core35extract__app__request__effect__jsonN6constrS43174 = "MCP";
-var _M0FP37xmatrix8hub__mbt10norn__core35extract__app__request__effect__jsonN6constrS43175 = "MCP WRITE";
-var _M0FP37xmatrix8hub__mbt10norn__core35extract__app__request__effect__jsonN6constrS43176 = "Answered";
-var _M0FP37xmatrix8hub__mbt10norn__core27extract__string__field__valN6constrS41368 = "string";
-var _M0FP37xmatrix8hub__mbt10norn__core31norn__action__statement__resultN6constrS41379 = "record";
-var _M0FP37xmatrix8hub__mbt10norn__core16is__host__reportN6constrS41997 = "named";
-var _M0FP37xmatrix8hub__mbt10norn__core16is__host__reportN6constrS41998 = "host";
-var _M0FP37xmatrix8hub__mbt10norn__core21request__answer__textN6constrS42016 = "string";
-var _M0FP37xmatrix8hub__mbt10norn__core20norn__delivery__jsonN6constrS42093 = true;
-var _M0FP37xmatrix8hub__mbt10norn__core20norn__delivery__jsonN6constrS42094 = true;
-var _M0FP37xmatrix8hub__mbt10norn__core20norn__delivery__jsonN6recordS42095 = new _M0TPC16string10StringView("any text", 0, 8);
+var _M0FP37xmatrix8hub__mbt17runtime__policies31apply__select__projection__jsonN6recordS49812 = new _M0TP37xmatrix8hub__mbt17runtime__policies20MbtSelectApplyResult(true, "");
+var _M0FP37xmatrix8hub__mbt17runtime__policies31apply__select__projection__jsonN6recordS49813 = new _M0TP37xmatrix8hub__mbt17runtime__policies20MbtSelectApplyResult(true, "");
+var _M0FP37xmatrix8hub__mbt17runtime__policies31apply__select__projection__jsonN6recordS49814 = new _M0TP37xmatrix8hub__mbt17runtime__policies20MbtSelectApplyResult(true, "");
+var _M0FP37xmatrix8hub__mbt22runtime__and__do__core15json__bool__optN6constrS47377 = true;
+var _M0FP37xmatrix8hub__mbt22runtime__and__do__core15json__bool__optN6constrS47378 = false;
+var _M0FP37xmatrix8hub__mbt22runtime__and__do__core49channel__block__plan__stream__close__create__jsonN6constrS48989 = false;
+var _M0FP37xmatrix8hub__mbt22runtime__and__do__core49channel__block__plan__stream__close__create__jsonN6constrS48990 = true;
+var _M0FP37xmatrix8hub__mbt22runtime__and__do__core49channel__block__format__submit__edit__error__jsonN6constrS49088 = true;
+var _M0FP37xmatrix8hub__mbt22runtime__and__do__core38norn__program__build__card__note__jsonN3msgS48299 = "Taken back by the one who delegated it to you.";
+var _M0FP37xmatrix8hub__mbt22runtime__and__do__core47relay__runtime__validate__control__switch__jsonN6constrS47603 = true;
+var _M0FP37xmatrix8hub__mbt22runtime__and__do__core47relay__runtime__validate__control__switch__jsonN6constrS47604 = true;
+var _M0FP37xmatrix8hub__mbt21routes__orchestration12j__get__boolN6constrS43499 = true;
+var _M0FP37xmatrix8hub__mbt21routes__orchestration12j__get__boolN6constrS43500 = false;
+var _M0FP37xmatrix8hub__mbt21routes__orchestration26extract__gh__review__inputN6constrS46250 = "APPROVE";
+var _M0FP37xmatrix8hub__mbt21routes__orchestration26extract__gh__review__inputN6constrS46251 = "REQUEST_CHANGES";
+var _M0FP37xmatrix8hub__mbt21routes__orchestration26extract__gh__review__inputN6constrS46252 = "COMMENT";
+var _M0FP37xmatrix8hub__mbt21routes__orchestration26extract__gh__merge__methodN6constrS46272 = "merge";
+var _M0FP37xmatrix8hub__mbt21routes__orchestration26extract__gh__merge__methodN6constrS46273 = "squash";
+var _M0FP37xmatrix8hub__mbt21routes__orchestration26extract__gh__merge__methodN6constrS46274 = "rebase";
+var _M0FP37xmatrix8hub__mbt21routes__orchestration34github__installation__capabilitiesN5tupleS46450 = { _0: "metadata", _1: "read", _2: "github.metadata.read" };
+var _M0FP37xmatrix8hub__mbt21routes__orchestration34github__installation__capabilitiesN5tupleS46451 = { _0: "contents", _1: "read", _2: "github.contents.read" };
+var _M0FP37xmatrix8hub__mbt21routes__orchestration34github__installation__capabilitiesN5tupleS46452 = { _0: "contents", _1: "write", _2: "github.contents.write" };
+var _M0FP37xmatrix8hub__mbt21routes__orchestration34github__installation__capabilitiesN5tupleS46453 = { _0: "issues", _1: "read", _2: "github.issues.read" };
+var _M0FP37xmatrix8hub__mbt21routes__orchestration34github__installation__capabilitiesN5tupleS46454 = { _0: "issues", _1: "write", _2: "github.issues.write" };
+var _M0FP37xmatrix8hub__mbt21routes__orchestration34github__installation__capabilitiesN5tupleS46455 = { _0: "pull_requests", _1: "read", _2: "github.pull_requests.read" };
+var _M0FP37xmatrix8hub__mbt21routes__orchestration34github__installation__capabilitiesN5tupleS46456 = { _0: "pull_requests", _1: "write", _2: "github.pull_requests.write" };
+var _M0FP37xmatrix8hub__mbt21routes__orchestration34github__installation__capabilitiesN5tupleS46457 = { _0: "checks", _1: "read", _2: "github.checks.read" };
+var _M0FP37xmatrix8hub__mbt21routes__orchestration34github__installation__capabilitiesN5tupleS46458 = { _0: "checks", _1: "write", _2: "github.checks.write" };
+var _M0FP37xmatrix8hub__mbt21routes__orchestration34github__installation__capabilitiesN5tupleS46459 = { _0: "security_events", _1: "read", _2: "github.code_scanning.read" };
+var _M0FP37xmatrix8hub__mbt21routes__orchestration34github__installation__capabilitiesN5tupleS46460 = { _0: "actions", _1: "read", _2: "github.actions.read" };
+var _M0FP37xmatrix8hub__mbt21routes__orchestration34github__installation__capabilitiesN5tupleS46461 = { _0: "actions", _1: "write", _2: "github.actions.write" };
+var _M0FP37xmatrix8hub__mbt21routes__orchestration34github__installation__capabilitiesN5tupleS46462 = { _0: "workflows", _1: "write", _2: "github.workflows.write" };
+var _M0FP37xmatrix8hub__mbt10norn__core22unwrap__answered__jsonN6constrS39905 = "variant";
+var _M0FP37xmatrix8hub__mbt10norn__core22unwrap__answered__jsonN6constrS39906 = "Answered";
+var _M0FP37xmatrix8hub__mbt10norn__core12j__get__boolN6constrS39709 = true;
+var _M0FP37xmatrix8hub__mbt10norn__core12j__get__boolN6constrS39710 = false;
+var _M0FP37xmatrix8hub__mbt10norn__core34summarize__norn__value__shape__valN6constrS39925 = "Prepared";
+var _M0FP37xmatrix8hub__mbt10norn__core34summarize__norn__value__shape__valN6constrS39926 = "approved";
+var _M0FP37xmatrix8hub__mbt10norn__core34summarize__norn__value__shape__valN6constrS39927 = "empty";
+var _M0FP37xmatrix8hub__mbt10norn__core34summarize__norn__value__shape__valN6constrS39928 = "planned";
+var _M0FP37xmatrix8hub__mbt10norn__core34summarize__norn__value__shape__valN6constrS39929 = "ok";
+var _M0FP37xmatrix8hub__mbt10norn__core31extract__action__bindings__jsonN6constrS43079 = "read";
+var _M0FP37xmatrix8hub__mbt10norn__core31extract__action__bindings__jsonN6constrS43080 = "prepare";
+var _M0FP37xmatrix8hub__mbt10norn__core31extract__action__bindings__jsonN6constrS43081 = "perform";
+var _M0FP37xmatrix8hub__mbt10norn__core27read__record__string__fieldN6constrS43155 = "record";
+var _M0FP37xmatrix8hub__mbt10norn__core27read__record__string__fieldN6constrS43156 = "string";
+var _M0FP37xmatrix8hub__mbt10norn__core35extract__app__request__effect__jsonN6constrS43174 = "GET";
+var _M0FP37xmatrix8hub__mbt10norn__core35extract__app__request__effect__jsonN6constrS43175 = "QUERY";
+var _M0FP37xmatrix8hub__mbt10norn__core35extract__app__request__effect__jsonN6constrS43176 = "MUTATION";
+var _M0FP37xmatrix8hub__mbt10norn__core35extract__app__request__effect__jsonN6constrS43177 = "MCP";
+var _M0FP37xmatrix8hub__mbt10norn__core35extract__app__request__effect__jsonN6constrS43178 = "MCP WRITE";
+var _M0FP37xmatrix8hub__mbt10norn__core35extract__app__request__effect__jsonN6constrS43179 = "Answered";
+var _M0FP37xmatrix8hub__mbt10norn__core27extract__string__field__valN6constrS41371 = "string";
+var _M0FP37xmatrix8hub__mbt10norn__core31norn__action__statement__resultN6constrS41382 = "record";
+var _M0FP37xmatrix8hub__mbt10norn__core16is__host__reportN6constrS42000 = "named";
+var _M0FP37xmatrix8hub__mbt10norn__core16is__host__reportN6constrS42001 = "host";
+var _M0FP37xmatrix8hub__mbt10norn__core21request__answer__textN6constrS42019 = "string";
 var _M0FP37xmatrix8hub__mbt10norn__core20norn__delivery__jsonN6constrS42096 = true;
 var _M0FP37xmatrix8hub__mbt10norn__core20norn__delivery__jsonN6constrS42097 = true;
-var _M0FP37xmatrix8hub__mbt10norn__core29norn__asking__otherwise__jsonN6prefixS42247 = "| NoReply => Answered(";
-var _M0FP37xmatrix8hub__mbt10norn__core32format__norn__reply__value__jsonN6constrS41042 = "string";
-var _M0FP37xmatrix8hub__mbt10norn__core35format__norn__reply__text__internalN6constrS42348 = "";
-var _M0FP37xmatrix8hub__mbt10norn__core35format__norn__reply__text__internalN6constrS42349 = "It closed without an answer.";
-var _M0FP37xmatrix8hub__mbt10norn__core35format__norn__reply__text__internalN6constrS42350 = "It closed without an answer.";
-var _M0FP37xmatrix8hub__mbt10norn__core35format__norn__reply__text__internalN6constrS42351 = "The program no longer asks this.";
-var _M0FP37xmatrix8hub__mbt10norn__core35format__norn__reply__text__internalN6constrS42352 = "The program lost the authority to ask this.";
-var _M0FP37xmatrix8hub__mbt10norn__core27norn__question__build__jsonN6constrS42471 = true;
-var _M0FP37xmatrix8hub__mbt10norn__core27norn__question__build__jsonN6constrS42472 = true;
-var _M0FP37xmatrix8hub__mbt10norn__core27norn__question__build__jsonN6constrS42473 = true;
+var _M0FP37xmatrix8hub__mbt10norn__core20norn__delivery__jsonN6recordS42098 = new _M0TPC16string10StringView("any text", 0, 8);
+var _M0FP37xmatrix8hub__mbt10norn__core20norn__delivery__jsonN6constrS42099 = true;
+var _M0FP37xmatrix8hub__mbt10norn__core20norn__delivery__jsonN6constrS42100 = true;
+var _M0FP37xmatrix8hub__mbt10norn__core29norn__asking__otherwise__jsonN6prefixS42250 = "| NoReply => Answered(";
+var _M0FP37xmatrix8hub__mbt10norn__core32format__norn__reply__value__jsonN6constrS41045 = "string";
+var _M0FP37xmatrix8hub__mbt10norn__core35format__norn__reply__text__internalN6constrS42351 = "";
+var _M0FP37xmatrix8hub__mbt10norn__core35format__norn__reply__text__internalN6constrS42352 = "It closed without an answer.";
+var _M0FP37xmatrix8hub__mbt10norn__core35format__norn__reply__text__internalN6constrS42353 = "It closed without an answer.";
+var _M0FP37xmatrix8hub__mbt10norn__core35format__norn__reply__text__internalN6constrS42354 = "The program no longer asks this.";
+var _M0FP37xmatrix8hub__mbt10norn__core35format__norn__reply__text__internalN6constrS42355 = "The program lost the authority to ask this.";
 var _M0FP37xmatrix8hub__mbt10norn__core27norn__question__build__jsonN6constrS42474 = true;
 var _M0FP37xmatrix8hub__mbt10norn__core27norn__question__build__jsonN6constrS42475 = true;
-var _M0FP37xmatrix8hub__mbt10norn__core25norn__end__body__internalN6constrS42614 = "completed";
-var _M0FP37xmatrix8hub__mbt10norn__core21norn__page__end__jsonN6constrS42662 = "completed";
-var _M0FP37xmatrix8hub__mbt10norn__core21norn__page__end__jsonN6constrS42663 = true;
-var _M0FP37xmatrix8hub__mbt10norn__core21norn__page__end__jsonN6constrS42664 = "Answered";
-var _M0FP37xmatrix8hub__mbt10norn__core21norn__page__end__jsonN6constrS42665 = true;
-var _M0FP37xmatrix8hub__mbt10norn__core32norn__step__plan__branches__jsonN6constrS42832 = "spawn";
-var _M0FP37xmatrix8hub__mbt10norn__core32norn__step__plan__branches__jsonN6constrS42833 = "spawn";
-var _M0FP37xmatrix8hub__mbt10norn__core22is__norn__stream__jsonN6constrS42994 = "source";
-var _M0FP37xmatrix8hub__mbt10norn__core22is__norn__stream__jsonN6constrS42995 = "stream";
-var _M0FP37xmatrix8hub__mbt10norn__core19stream__string__valN6constrS43004 = "string";
-var _M0FP37xmatrix8hub__mbt10norn__core29matches__events__stream__jsonN6constrS43011 = "Events.events";
-var _M0FP37xmatrix8hub__mbt10norn__core29matches__events__stream__jsonN6constrS43012 = "variant";
-var _M0FP37xmatrix8hub__mbt10norn__core29matches__events__stream__jsonN6constrS43013 = "EventKind";
-var _M0FP37xmatrix8hub__mbt10norn__core26matches__app__stream__jsonN6constrS43051 = "appEvent";
-var _M0FP37xmatrix8hub__mbt10norn__core28plan__request__answers__jsonN6constrS40671 = "Answered";
-var _M0FP37xmatrix8hub__mbt10norn__core28plan__request__answers__jsonN6constrS40672 = "named";
-var _M0FP37xmatrix8hub__mbt10norn__core28plan__request__answers__jsonN6constrS40673 = "variant";
-var _M0FP37xmatrix8hub__mbt10norn__core18plan__stream__wordN6constrS40805 = "string";
-var _M0FP37xmatrix8hub__mbt10norn__core23plan__stream__text__valN6constrS40811 = "variant";
-var _M0FP37xmatrix8hub__mbt10norn__core23plan__stream__text__valN6constrS40812 = "EventKind";
-var _M0FP37xmatrix8hub__mbt10norn__core24plan__waits__begun__jsonN6constrS40848 = "forEach";
+var _M0FP37xmatrix8hub__mbt10norn__core27norn__question__build__jsonN6constrS42476 = true;
+var _M0FP37xmatrix8hub__mbt10norn__core27norn__question__build__jsonN6constrS42477 = true;
+var _M0FP37xmatrix8hub__mbt10norn__core27norn__question__build__jsonN6constrS42478 = true;
+var _M0FP37xmatrix8hub__mbt10norn__core25norn__end__body__internalN6constrS42617 = "completed";
+var _M0FP37xmatrix8hub__mbt10norn__core21norn__page__end__jsonN6constrS42665 = "completed";
+var _M0FP37xmatrix8hub__mbt10norn__core21norn__page__end__jsonN6constrS42666 = true;
+var _M0FP37xmatrix8hub__mbt10norn__core21norn__page__end__jsonN6constrS42667 = "Answered";
+var _M0FP37xmatrix8hub__mbt10norn__core21norn__page__end__jsonN6constrS42668 = true;
+var _M0FP37xmatrix8hub__mbt10norn__core32norn__step__plan__branches__jsonN6constrS42835 = "spawn";
+var _M0FP37xmatrix8hub__mbt10norn__core32norn__step__plan__branches__jsonN6constrS42836 = "spawn";
+var _M0FP37xmatrix8hub__mbt10norn__core22is__norn__stream__jsonN6constrS42997 = "source";
+var _M0FP37xmatrix8hub__mbt10norn__core22is__norn__stream__jsonN6constrS42998 = "stream";
+var _M0FP37xmatrix8hub__mbt10norn__core19stream__string__valN6constrS43007 = "string";
+var _M0FP37xmatrix8hub__mbt10norn__core29matches__events__stream__jsonN6constrS43014 = "Events.events";
+var _M0FP37xmatrix8hub__mbt10norn__core29matches__events__stream__jsonN6constrS43015 = "variant";
+var _M0FP37xmatrix8hub__mbt10norn__core29matches__events__stream__jsonN6constrS43016 = "EventKind";
+var _M0FP37xmatrix8hub__mbt10norn__core26matches__app__stream__jsonN6constrS43054 = "appEvent";
+var _M0FP37xmatrix8hub__mbt10norn__core28plan__request__answers__jsonN6constrS40674 = "Answered";
+var _M0FP37xmatrix8hub__mbt10norn__core28plan__request__answers__jsonN6constrS40675 = "named";
+var _M0FP37xmatrix8hub__mbt10norn__core28plan__request__answers__jsonN6constrS40676 = "variant";
+var _M0FP37xmatrix8hub__mbt10norn__core18plan__stream__wordN6constrS40808 = "string";
+var _M0FP37xmatrix8hub__mbt10norn__core23plan__stream__text__valN6constrS40814 = "variant";
+var _M0FP37xmatrix8hub__mbt10norn__core23plan__stream__text__valN6constrS40815 = "EventKind";
+var _M0FP37xmatrix8hub__mbt10norn__core24plan__waits__begun__jsonN6constrS40851 = "forEach";
 var _M0MPC16string10StringView4findN6constrS3126 = 0;
-var _M0FP37xmatrix8hub__mbt10norn__core24trace__binding__name__ofN6constrS39409 = "VarPattern";
-var _M0FP37xmatrix8hub__mbt10norn__core26trace__is__synthetic__itemN6constrS39435 = "Identifier";
-var _M0FP37xmatrix8hub__mbt10norn__core31trace__format__failure__outcomeN6constrS39967 = "variant";
-var _M0FP37xmatrix8hub__mbt10norn__core31trace__format__failure__outcomeN6constrS39968 = "string";
-var _M0FP37xmatrix8hub__mbt10norn__core28trace__compact__inline__textN6constrS39803 = "None";
-var _M0FP37xmatrix8hub__mbt10norn__core28trace__compact__inline__textN6constrS39804 = "Some(…)";
-var _M0FP37xmatrix8hub__mbt10norn__core34trace__is__aggregate__scalar__exprN6constrS39591 = "QualifiedIdentifier";
-var _M0FP37xmatrix8hub__mbt10norn__core36trace__is__opaque__definition__valueN6constrS39826 = "Action";
-var _M0FP37xmatrix8hub__mbt10norn__core24trace__project__internalN6constrS40088 = "read";
-var _M0FP37xmatrix8hub__mbt10norn__core24trace__project__internalN6constrS40089 = "Answered";
-var _M0FP37xmatrix8hub__mbt10norn__core24trace__project__internalN6constrS40090 = "Answered";
-var _M0FP37xmatrix8hub__mbt10norn__core24trace__project__internalN6constrS40091 = true;
-var _M0FP37xmatrix8hub__mbt10norn__core24trace__project__internalN6constrS40092 = true;
-var _M0FP37xmatrix8hub__mbt18message__authority14obj__get__boolN6constrS36273 = true;
-var _M0FP37xmatrix8hub__mbt18message__authority14obj__get__boolN6constrS36274 = false;
-var _M0FP37xmatrix8hub__mbt18message__authority21parse__finite__doubleN6constrS36701 = new _M0DTPC16option6OptionGdE4Some(0);
-var _M0FP37xmatrix8hub__mbt18message__authority45extract__external__edit__route__context__jsonN6constrS38636 = "user";
-var _M0FP37xmatrix8hub__mbt18message__authority37plan__deliver__channel__message__jsonN6constrS38805 = "update";
-var _M0FP37xmatrix8hub__mbt18message__authority37plan__deliver__channel__message__jsonN6constrS38806 = "user";
-var _M0FP37xmatrix8hub__mbt18message__authority35select__agent__run__work__block__idN6constrS39012 = "system_fact";
-var _M0FP37xmatrix8hub__mbt18message__authority35plan__channel__live__delivery__jsonN6constrS39055 = "update";
-var _M0FP37xmatrix8hub__mbt18message__authority28plan__message__search__queryN6recordS38288 = new _M0TP37xmatrix8hub__mbt18message__authority18MbtSearchQueryPlan(false, "invalid_request", 400, "Search query is invalid", "", 0, 80, 1000);
-var _M0FP37xmatrix8hub__mbt18message__authority34plan__edit__update__dispatch__jsonN6prefixS37781 = "**Voice transcript**";
-var _M0FP37xmatrix8hub__mbt18message__authority32plan__collection__mutation__jsonN6constrS37833 = "remove";
-var _M0FP37xmatrix8hub__mbt18message__authority32plan__collection__mutation__jsonN6constrS37834 = "remove";
-var _M0FP37xmatrix8hub__mbt18message__authority32plan__collection__mutation__jsonN6constrS37835 = "remove";
-var _M0FP37xmatrix8hub__mbt18message__authority34plan__work__activity__update__jsonN6constrS38004 = "work";
-var _M0FP37xmatrix8hub__mbt18message__authority35extract__questionnaire__route__jsonN6constrS38077 = "xmatrix.questionnaire.v1";
-var _M0FP37xmatrix8hub__mbt18message__authority18parse__fence__lineN5tupleS37342 = { _0: 0, _1: 0, _2: "" };
-var _M0FP37xmatrix8hub__mbt18message__authority18parse__fence__lineN5tupleS37343 = { _0: 0, _1: 0, _2: "" };
-var _M0FP37xmatrix8hub__mbt18message__authority18parse__fence__lineN5tupleS37344 = { _0: 0, _1: 0, _2: "" };
-var _M0FP37xmatrix8hub__mbt18message__authority19parse__atx__headingN5tupleS37329 = { _0: 0, _1: "" };
-var _M0FP37xmatrix8hub__mbt18message__authority19parse__atx__headingN5tupleS37330 = { _0: 0, _1: "" };
-var _M0FP37xmatrix8hub__mbt18message__authority41extract__batch__tail__agent__message__idsN6constrS36911 = "agent";
-var _M0FP37xmatrix8hub__mbt18message__authority41extract__batch__tail__agent__message__idsN6recordS36912 = new _M0TPC16string10StringView("norn:", 0, 5);
-var _M0FP37xmatrix8hub__mbt18http__routes__core22url__encode__componentN3hexS34131 = "0123456789ABCDEF";
-var _M0FP37xmatrix8hub__mbt18http__routes__core12j__get__boolN6constrS34065 = true;
-var _M0FP37xmatrix8hub__mbt18http__routes__core12j__get__boolN6constrS34066 = false;
-var _M0FP37xmatrix8hub__mbt18http__routes__core43validate__machine__daemon__migration__fenceN6constrS36170 = true;
-var _M0FP37xmatrix8hub__mbt18http__routes__core34parse__machine__daemon__repo__bodyN6constrS36194 = true;
-var _M0FP37xmatrix8hub__mbt18http__routes__core35plan__daemon__control__result__postN6constrS36241 = true;
-var _M0FP37xmatrix8hub__mbt18http__routes__core35plan__daemon__control__result__postN6constrS36242 = "reborn-predecessor";
-var _M0FP37xmatrix8hub__mbt18http__routes__core34plan__channel__create__post__spaceN6constrS35827 = "thread";
-var _M0FP37xmatrix8hub__mbt18http__routes__core32validate__channel__open__requestN6constrS35885 = false;
-var _M0FP37xmatrix8hub__mbt18http__routes__core32validate__channel__open__requestN6constrS35886 = true;
-var _M0FP37xmatrix8hub__mbt18http__routes__core24plan__annotation__createN6constrS35996 = "message";
-var _M0FP37xmatrix8hub__mbt18http__routes__core34validate__channel__read__ack__bodyN6constrS36016 = true;
-var _M0FP37xmatrix8hub__mbt18http__routes__core30plan__channel__read__post__ackN6constrS36043 = true;
-var _M0FP37xmatrix8hub__mbt18http__routes__core30plan__channel__read__post__ackN6constrS36044 = true;
-var _M0FP37xmatrix8hub__mbt18http__routes__core30plan__channel__read__post__ackN6constrS36045 = true;
-var _M0FP37xmatrix8hub__mbt18http__routes__core35build__document__cursor__plan__jsonN6constrS35551 = true;
-var _M0FP37xmatrix8hub__mbt18http__routes__core33build__document__comment__payloadN6constrS35614 = true;
-var _M0FP37xmatrix8hub__mbt18http__routes__core38build__document__session__ticket__jsonN6constrS35679 = true;
-var _M0FP37xmatrix8hub__mbt18http__routes__core33validate__append__message__guardsN6constrS35016 = true;
-var _M0FP37xmatrix8hub__mbt18http__routes__core28build__append__command__jsonN6constrS35210 = true;
-var _M0FP37xmatrix8hub__mbt18http__routes__core28build__append__command__jsonN6constrS35211 = true;
-var _M0FP37xmatrix8hub__mbt18http__routes__core28build__append__command__jsonN6constrS35212 = true;
-var _M0FP37xmatrix8hub__mbt18http__routes__core33build__append__commit__plan__jsonN6constrS35320 = true;
-var _M0FP37xmatrix8hub__mbt18http__routes__core33build__append__commit__plan__jsonN6constrS35321 = false;
-var _M0FP37xmatrix8hub__mbt18http__routes__core33build__append__commit__plan__jsonN6constrS35322 = true;
+var _M0FP37xmatrix8hub__mbt10norn__core24trace__binding__name__ofN6constrS39412 = "VarPattern";
+var _M0FP37xmatrix8hub__mbt10norn__core26trace__is__synthetic__itemN6constrS39438 = "Identifier";
+var _M0FP37xmatrix8hub__mbt10norn__core31trace__format__failure__outcomeN6constrS39970 = "variant";
+var _M0FP37xmatrix8hub__mbt10norn__core31trace__format__failure__outcomeN6constrS39971 = "string";
+var _M0FP37xmatrix8hub__mbt10norn__core28trace__compact__inline__textN6constrS39806 = "None";
+var _M0FP37xmatrix8hub__mbt10norn__core28trace__compact__inline__textN6constrS39807 = "Some(…)";
+var _M0FP37xmatrix8hub__mbt10norn__core34trace__is__aggregate__scalar__exprN6constrS39594 = "QualifiedIdentifier";
+var _M0FP37xmatrix8hub__mbt10norn__core36trace__is__opaque__definition__valueN6constrS39829 = "Action";
+var _M0FP37xmatrix8hub__mbt10norn__core24trace__project__internalN6constrS40091 = "read";
+var _M0FP37xmatrix8hub__mbt10norn__core24trace__project__internalN6constrS40092 = "Answered";
+var _M0FP37xmatrix8hub__mbt10norn__core24trace__project__internalN6constrS40093 = "Answered";
+var _M0FP37xmatrix8hub__mbt10norn__core24trace__project__internalN6constrS40094 = true;
+var _M0FP37xmatrix8hub__mbt10norn__core24trace__project__internalN6constrS40095 = true;
+var _M0FP37xmatrix8hub__mbt18message__authority14obj__get__boolN6constrS36276 = true;
+var _M0FP37xmatrix8hub__mbt18message__authority14obj__get__boolN6constrS36277 = false;
+var _M0FP37xmatrix8hub__mbt18message__authority21parse__finite__doubleN6constrS36704 = new _M0DTPC16option6OptionGdE4Some(0);
+var _M0FP37xmatrix8hub__mbt18message__authority45extract__external__edit__route__context__jsonN6constrS38639 = "user";
+var _M0FP37xmatrix8hub__mbt18message__authority37plan__deliver__channel__message__jsonN6constrS38808 = "update";
+var _M0FP37xmatrix8hub__mbt18message__authority37plan__deliver__channel__message__jsonN6constrS38809 = "user";
+var _M0FP37xmatrix8hub__mbt18message__authority35select__agent__run__work__block__idN6constrS39015 = "system_fact";
+var _M0FP37xmatrix8hub__mbt18message__authority35plan__channel__live__delivery__jsonN6constrS39058 = "update";
+var _M0FP37xmatrix8hub__mbt18message__authority28plan__message__search__queryN6recordS38291 = new _M0TP37xmatrix8hub__mbt18message__authority18MbtSearchQueryPlan(false, "invalid_request", 400, "Search query is invalid", "", 0, 80, 1000);
+var _M0FP37xmatrix8hub__mbt18message__authority34plan__edit__update__dispatch__jsonN6prefixS37784 = "**Voice transcript**";
+var _M0FP37xmatrix8hub__mbt18message__authority32plan__collection__mutation__jsonN6constrS37836 = "remove";
+var _M0FP37xmatrix8hub__mbt18message__authority32plan__collection__mutation__jsonN6constrS37837 = "remove";
+var _M0FP37xmatrix8hub__mbt18message__authority32plan__collection__mutation__jsonN6constrS37838 = "remove";
+var _M0FP37xmatrix8hub__mbt18message__authority34plan__work__activity__update__jsonN6constrS38007 = "work";
+var _M0FP37xmatrix8hub__mbt18message__authority35extract__questionnaire__route__jsonN6constrS38080 = "xmatrix.questionnaire.v1";
+var _M0FP37xmatrix8hub__mbt18message__authority18parse__fence__lineN5tupleS37345 = { _0: 0, _1: 0, _2: "" };
+var _M0FP37xmatrix8hub__mbt18message__authority18parse__fence__lineN5tupleS37346 = { _0: 0, _1: 0, _2: "" };
+var _M0FP37xmatrix8hub__mbt18message__authority18parse__fence__lineN5tupleS37347 = { _0: 0, _1: 0, _2: "" };
+var _M0FP37xmatrix8hub__mbt18message__authority19parse__atx__headingN5tupleS37332 = { _0: 0, _1: "" };
+var _M0FP37xmatrix8hub__mbt18message__authority19parse__atx__headingN5tupleS37333 = { _0: 0, _1: "" };
+var _M0FP37xmatrix8hub__mbt18message__authority41extract__batch__tail__agent__message__idsN6constrS36914 = "agent";
+var _M0FP37xmatrix8hub__mbt18message__authority41extract__batch__tail__agent__message__idsN6recordS36915 = new _M0TPC16string10StringView("norn:", 0, 5);
+var _M0FP37xmatrix8hub__mbt18http__routes__core22url__encode__componentN3hexS34134 = "0123456789ABCDEF";
+var _M0FP37xmatrix8hub__mbt18http__routes__core12j__get__boolN6constrS34068 = true;
+var _M0FP37xmatrix8hub__mbt18http__routes__core12j__get__boolN6constrS34069 = false;
+var _M0FP37xmatrix8hub__mbt18http__routes__core43validate__machine__daemon__migration__fenceN6constrS36173 = true;
+var _M0FP37xmatrix8hub__mbt18http__routes__core34parse__machine__daemon__repo__bodyN6constrS36197 = true;
+var _M0FP37xmatrix8hub__mbt18http__routes__core35plan__daemon__control__result__postN6constrS36244 = true;
+var _M0FP37xmatrix8hub__mbt18http__routes__core35plan__daemon__control__result__postN6constrS36245 = "reborn-predecessor";
+var _M0FP37xmatrix8hub__mbt18http__routes__core34plan__channel__create__post__spaceN6constrS35830 = "thread";
+var _M0FP37xmatrix8hub__mbt18http__routes__core32validate__channel__open__requestN6constrS35888 = false;
+var _M0FP37xmatrix8hub__mbt18http__routes__core32validate__channel__open__requestN6constrS35889 = true;
+var _M0FP37xmatrix8hub__mbt18http__routes__core24plan__annotation__createN6constrS35999 = "message";
+var _M0FP37xmatrix8hub__mbt18http__routes__core34validate__channel__read__ack__bodyN6constrS36019 = true;
+var _M0FP37xmatrix8hub__mbt18http__routes__core30plan__channel__read__post__ackN6constrS36046 = true;
+var _M0FP37xmatrix8hub__mbt18http__routes__core30plan__channel__read__post__ackN6constrS36047 = true;
+var _M0FP37xmatrix8hub__mbt18http__routes__core30plan__channel__read__post__ackN6constrS36048 = true;
+var _M0FP37xmatrix8hub__mbt18http__routes__core35build__document__cursor__plan__jsonN6constrS35554 = true;
+var _M0FP37xmatrix8hub__mbt18http__routes__core33build__document__comment__payloadN6constrS35617 = true;
+var _M0FP37xmatrix8hub__mbt18http__routes__core38build__document__session__ticket__jsonN6constrS35682 = true;
+var _M0FP37xmatrix8hub__mbt18http__routes__core33validate__append__message__guardsN6constrS35019 = true;
+var _M0FP37xmatrix8hub__mbt18http__routes__core28build__append__command__jsonN6constrS35213 = true;
+var _M0FP37xmatrix8hub__mbt18http__routes__core28build__append__command__jsonN6constrS35214 = true;
+var _M0FP37xmatrix8hub__mbt18http__routes__core28build__append__command__jsonN6constrS35215 = true;
 var _M0FP37xmatrix8hub__mbt18http__routes__core33build__append__commit__plan__jsonN6constrS35323 = true;
-var _M0FP37xmatrix8hub__mbt18http__routes__core33build__append__commit__plan__jsonN6constrS35324 = true;
+var _M0FP37xmatrix8hub__mbt18http__routes__core33build__append__commit__plan__jsonN6constrS35324 = false;
 var _M0FP37xmatrix8hub__mbt18http__routes__core33build__append__commit__plan__jsonN6constrS35325 = true;
-var _M0FP37xmatrix8hub__mbt18http__routes__core36build__inline__append__command__jsonN6constrS34711 = true;
-var _M0FP37xmatrix8hub__mbt18http__routes__core36build__inline__append__command__jsonN6constrS34712 = true;
-var _M0FP37xmatrix8hub__mbt18http__routes__core39build__inline__post__commit__plan__jsonN6constrS34764 = true;
-var _M0FP37xmatrix8hub__mbt18http__routes__core39build__inline__post__commit__plan__jsonN6constrS34765 = true;
-var _M0FP37xmatrix8hub__mbt18http__routes__core33plan__page__live__ticket__requestN6constrS34315 = true;
-var _M0FP37xmatrix8hub__mbt18http__routes__core33plan__page__live__ticket__requestN6constrS34316 = true;
-var _M0FP37xmatrix8hub__mbt18http__routes__core33plan__page__live__ticket__requestN6constrS34317 = true;
+var _M0FP37xmatrix8hub__mbt18http__routes__core33build__append__commit__plan__jsonN6constrS35326 = true;
+var _M0FP37xmatrix8hub__mbt18http__routes__core33build__append__commit__plan__jsonN6constrS35327 = true;
+var _M0FP37xmatrix8hub__mbt18http__routes__core33build__append__commit__plan__jsonN6constrS35328 = true;
+var _M0FP37xmatrix8hub__mbt18http__routes__core36build__inline__append__command__jsonN6constrS34714 = true;
+var _M0FP37xmatrix8hub__mbt18http__routes__core36build__inline__append__command__jsonN6constrS34715 = true;
+var _M0FP37xmatrix8hub__mbt18http__routes__core39build__inline__post__commit__plan__jsonN6constrS34767 = true;
+var _M0FP37xmatrix8hub__mbt18http__routes__core39build__inline__post__commit__plan__jsonN6constrS34768 = true;
 var _M0FP37xmatrix8hub__mbt18http__routes__core33plan__page__live__ticket__requestN6constrS34318 = true;
-var _M0FP37xmatrix8hub__mbt18http__routes__core23plan__page__patch__bodyN6constrS34341 = true;
-var _M0FP37xmatrix8hub__mbt16domain__policies37sanitize__agent__host__trace__historyN6constrS33873 = "host_expired";
-var _M0FP37xmatrix8hub__mbt16domain__policies37sanitize__agent__host__trace__historyN6constrS33874 = "host_offline";
-var _M0FP37xmatrix8hub__mbt16domain__policies37sanitize__agent__host__trace__historyN6constrS33875 = "host_paging_unsupported";
-var _M0FP37xmatrix8hub__mbt16domain__policies18match__fence__openN5tupleS33617 = { _0: 0, _1: 0, _2: 0 };
-var _M0FP37xmatrix8hub__mbt16domain__policies18match__fence__openN5tupleS33618 = { _0: 0, _1: 0, _2: 0 };
-var _M0FP37xmatrix8hub__mbt16domain__policies18match__fence__openN5tupleS33619 = { _0: 0, _1: 0, _2: 0 };
+var _M0FP37xmatrix8hub__mbt18http__routes__core33plan__page__live__ticket__requestN6constrS34319 = true;
+var _M0FP37xmatrix8hub__mbt18http__routes__core33plan__page__live__ticket__requestN6constrS34320 = true;
+var _M0FP37xmatrix8hub__mbt18http__routes__core33plan__page__live__ticket__requestN6constrS34321 = true;
+var _M0FP37xmatrix8hub__mbt18http__routes__core23plan__page__patch__bodyN6constrS34344 = true;
+var _M0FP37xmatrix8hub__mbt16domain__policies37sanitize__agent__host__trace__historyN6constrS33876 = "host_expired";
+var _M0FP37xmatrix8hub__mbt16domain__policies37sanitize__agent__host__trace__historyN6constrS33877 = "host_offline";
+var _M0FP37xmatrix8hub__mbt16domain__policies37sanitize__agent__host__trace__historyN6constrS33878 = "host_paging_unsupported";
 var _M0FP37xmatrix8hub__mbt16domain__policies18match__fence__openN5tupleS33620 = { _0: 0, _1: 0, _2: 0 };
-var _M0FP37xmatrix8hub__mbt16domain__policies30find__attachment__ref__matchesN6prefixS33660 = "](attachment:";
-var _M0FP37xmatrix8hub__mbt16domain__policies31effective__edit__mention__scopeN6recordS33500 = new _M0TP37xmatrix8hub__mbt16domain__policies19MbtEditMentionScope("", false, false);
-var _M0FP37xmatrix8hub__mbt16domain__policies14json__num__optN5tupleS33064 = { _0: false, _1: 0 };
-var _M0FP37xmatrix8hub__mbt16domain__policies31prepare__pr__status__transitionN6constrS33154 = "changes_requested";
-var _M0FP37xmatrix8hub__mbt16domain__policies31prepare__pr__status__transitionN6constrS33155 = "approved";
-var _M0FP37xmatrix8hub__mbt16domain__policies29gh__find__repo__command__tailN11sub__prefixS32365 = "github:subscribe:";
-var _M0FP37xmatrix8hub__mbt16domain__policies29gh__find__repo__command__tailN13unsub__prefixS32366 = "github:unsubscribe:";
-var _M0FP37xmatrix8hub__mbt16domain__policies34gh__find__issue__unsubscribe__tailN6prefixS32409 = "github:unsubscribe:";
-var _M0FP37xmatrix8hub__mbt16domain__policies34gh__find__issue__unsubscribe__tailN7gh__urlS32410 = "https://github.com/";
-var _M0FP37xmatrix8hub__mbt16domain__policies36github__feature__for__webhook__eventN6constrS32581 = "commits";
-var _M0FP37xmatrix8hub__mbt16domain__policies36github__feature__for__webhook__eventN6constrS32582 = "status";
-var _M0FP37xmatrix8hub__mbt16domain__policies36github__feature__for__webhook__eventN6constrS32583 = "checks";
-var _M0FP37xmatrix8hub__mbt16domain__policies36github__feature__for__webhook__eventN6constrS32584 = "reviews";
-var _M0FP37xmatrix8hub__mbt16domain__policies36github__feature__for__webhook__eventN6constrS32585 = "comments";
-var _M0FP37xmatrix8hub__mbt16domain__policies36github__feature__for__webhook__eventN6constrS32586 = "commits";
-var _M0FP37xmatrix8hub__mbt16domain__policies36github__feature__for__webhook__eventN6constrS32587 = "issues";
-var _M0FP37xmatrix8hub__mbt16domain__policies36github__feature__for__webhook__eventN6constrS32588 = "pulls";
-var _M0FP37xmatrix8hub__mbt16domain__policies36github__feature__for__webhook__eventN6constrS32589 = "releases";
-var _M0FP37xmatrix8hub__mbt16domain__policies36github__feature__for__webhook__eventN6constrS32590 = "code-scanning";
-var _M0FP37xmatrix8hub__mbt16domain__policies31format__memory__organizer__treeN9root__keyS32039 = "\u0000__root__";
-var _M0FP37xmatrix8hub__mbt16domain__policies13pg__retentionN5tupleS31714 = { _0: "error", _1: 1 };
-var _M0FP37xmatrix8hub__mbt16domain__policies13pg__retentionN6constrS31715 = _M0FP37xmatrix8hub__mbt16domain__policies13pg__retentionN5tupleS31714;
-var _M0FP37xmatrix8hub__mbt16domain__policies13pg__retentionN5tupleS31716 = { _0: "slow", _1: 1 };
-var _M0FP37xmatrix8hub__mbt16domain__policies13pg__retentionN6constrS31717 = _M0FP37xmatrix8hub__mbt16domain__policies13pg__retentionN5tupleS31716;
-var _M0FP37xmatrix8hub__mbt16domain__policies13pg__retentionN5tupleS31718 = { _0: "all", _1: 1 };
-var _M0FP37xmatrix8hub__mbt16domain__policies13pg__retentionN6constrS31719 = _M0FP37xmatrix8hub__mbt16domain__policies13pg__retentionN5tupleS31718;
-var _M0FP37xmatrix8hub__mbt16domain__policies31build__postgres__session__pointN5tupleS31741 = { _0: "nested", _1: 1 };
-var _M0FP37xmatrix8hub__mbt16domain__policies16x__parse__inlineN6constrS31293 = "bold";
-var _M0FP37xmatrix8hub__mbt16domain__policies16x__parse__inlineN6constrS31294 = "strikethrough";
-var _M0FP37xmatrix8hub__mbt16domain__policies16x__parse__inlineN6constrS31295 = "italic";
-var _M0FP37xmatrix8hub__mbt16domain__policies37github__webhook__issue__numbers__jsonN6recordS32781 = new _M0TPC16string10StringView("pull_request", 0, 12);
-var _M0FP37xmatrix8hub__mbt16domain__policies40github__pull__request__event__by__authorN6recordS32832 = new _M0TPC16string10StringView("pull_request", 0, 12);
-var _M0FP37xmatrix8hub__mbt16domain__policies43github__pull__request__event__message__jsonN6recordS32865 = new _M0TPC16string10StringView("pull_request", 0, 12);
-var _M0FP37xmatrix8hub__mbt16domain__policies43github__pull__request__event__message__jsonN6recordS32866 = new _M0TPC16string10StringView("[bot]", 0, 5);
-var _M0FP37xmatrix8hub__mbt16domain__policies43github__pull__request__event__message__jsonN6recordS32867 = new _M0TPC16string10StringView(", ", 0, 2);
-var _M0FP37xmatrix8hub__mbt15doc__connectors33admin__activity__utc__window__mbtN6recordS30698 = new _M0TP37xmatrix8hub__mbt15doc__connectors25AdminActivityWindowResult(false, "", "", "", "");
-var _M0FP37xmatrix8hub__mbt15doc__connectors23admin__day__number__mbtN6recordS30708 = new _M0TP37xmatrix8hub__mbt15doc__connectors20AdminDayNumberResult(false, 0);
-var _M0FP37xmatrix8hub__mbt15doc__connectors22admin__day__after__mbtN6recordS30713 = new _M0TP37xmatrix8hub__mbt15doc__connectors19AdminDayAfterResult(false, "");
+var _M0FP37xmatrix8hub__mbt16domain__policies18match__fence__openN5tupleS33621 = { _0: 0, _1: 0, _2: 0 };
+var _M0FP37xmatrix8hub__mbt16domain__policies18match__fence__openN5tupleS33622 = { _0: 0, _1: 0, _2: 0 };
+var _M0FP37xmatrix8hub__mbt16domain__policies18match__fence__openN5tupleS33623 = { _0: 0, _1: 0, _2: 0 };
+var _M0FP37xmatrix8hub__mbt16domain__policies30find__attachment__ref__matchesN6prefixS33663 = "](attachment:";
+var _M0FP37xmatrix8hub__mbt16domain__policies31effective__edit__mention__scopeN6recordS33503 = new _M0TP37xmatrix8hub__mbt16domain__policies19MbtEditMentionScope("", false, false);
+var _M0FP37xmatrix8hub__mbt16domain__policies14json__num__optN5tupleS33067 = { _0: false, _1: 0 };
+var _M0FP37xmatrix8hub__mbt16domain__policies31prepare__pr__status__transitionN6constrS33157 = "changes_requested";
+var _M0FP37xmatrix8hub__mbt16domain__policies31prepare__pr__status__transitionN6constrS33158 = "approved";
+var _M0FP37xmatrix8hub__mbt16domain__policies29gh__find__repo__command__tailN11sub__prefixS32368 = "github:subscribe:";
+var _M0FP37xmatrix8hub__mbt16domain__policies29gh__find__repo__command__tailN13unsub__prefixS32369 = "github:unsubscribe:";
+var _M0FP37xmatrix8hub__mbt16domain__policies34gh__find__issue__unsubscribe__tailN6prefixS32412 = "github:unsubscribe:";
+var _M0FP37xmatrix8hub__mbt16domain__policies34gh__find__issue__unsubscribe__tailN7gh__urlS32413 = "https://github.com/";
+var _M0FP37xmatrix8hub__mbt16domain__policies36github__feature__for__webhook__eventN6constrS32584 = "commits";
+var _M0FP37xmatrix8hub__mbt16domain__policies36github__feature__for__webhook__eventN6constrS32585 = "status";
+var _M0FP37xmatrix8hub__mbt16domain__policies36github__feature__for__webhook__eventN6constrS32586 = "checks";
+var _M0FP37xmatrix8hub__mbt16domain__policies36github__feature__for__webhook__eventN6constrS32587 = "reviews";
+var _M0FP37xmatrix8hub__mbt16domain__policies36github__feature__for__webhook__eventN6constrS32588 = "comments";
+var _M0FP37xmatrix8hub__mbt16domain__policies36github__feature__for__webhook__eventN6constrS32589 = "commits";
+var _M0FP37xmatrix8hub__mbt16domain__policies36github__feature__for__webhook__eventN6constrS32590 = "issues";
+var _M0FP37xmatrix8hub__mbt16domain__policies36github__feature__for__webhook__eventN6constrS32591 = "pulls";
+var _M0FP37xmatrix8hub__mbt16domain__policies36github__feature__for__webhook__eventN6constrS32592 = "releases";
+var _M0FP37xmatrix8hub__mbt16domain__policies36github__feature__for__webhook__eventN6constrS32593 = "code-scanning";
+var _M0FP37xmatrix8hub__mbt16domain__policies31format__memory__organizer__treeN9root__keyS32042 = "\u0000__root__";
+var _M0FP37xmatrix8hub__mbt16domain__policies13pg__retentionN5tupleS31717 = { _0: "error", _1: 1 };
+var _M0FP37xmatrix8hub__mbt16domain__policies13pg__retentionN6constrS31718 = _M0FP37xmatrix8hub__mbt16domain__policies13pg__retentionN5tupleS31717;
+var _M0FP37xmatrix8hub__mbt16domain__policies13pg__retentionN5tupleS31719 = { _0: "slow", _1: 1 };
+var _M0FP37xmatrix8hub__mbt16domain__policies13pg__retentionN6constrS31720 = _M0FP37xmatrix8hub__mbt16domain__policies13pg__retentionN5tupleS31719;
+var _M0FP37xmatrix8hub__mbt16domain__policies13pg__retentionN5tupleS31721 = { _0: "all", _1: 1 };
+var _M0FP37xmatrix8hub__mbt16domain__policies13pg__retentionN6constrS31722 = _M0FP37xmatrix8hub__mbt16domain__policies13pg__retentionN5tupleS31721;
+var _M0FP37xmatrix8hub__mbt16domain__policies31build__postgres__session__pointN5tupleS31744 = { _0: "nested", _1: 1 };
+var _M0FP37xmatrix8hub__mbt16domain__policies16x__parse__inlineN6constrS31296 = "bold";
+var _M0FP37xmatrix8hub__mbt16domain__policies16x__parse__inlineN6constrS31297 = "strikethrough";
+var _M0FP37xmatrix8hub__mbt16domain__policies16x__parse__inlineN6constrS31298 = "italic";
+var _M0FP37xmatrix8hub__mbt16domain__policies37github__webhook__issue__numbers__jsonN6recordS32784 = new _M0TPC16string10StringView("pull_request", 0, 12);
+var _M0FP37xmatrix8hub__mbt16domain__policies40github__pull__request__event__by__authorN6recordS32835 = new _M0TPC16string10StringView("pull_request", 0, 12);
+var _M0FP37xmatrix8hub__mbt16domain__policies43github__pull__request__event__message__jsonN6recordS32868 = new _M0TPC16string10StringView("pull_request", 0, 12);
+var _M0FP37xmatrix8hub__mbt16domain__policies43github__pull__request__event__message__jsonN6recordS32869 = new _M0TPC16string10StringView("[bot]", 0, 5);
+var _M0FP37xmatrix8hub__mbt16domain__policies43github__pull__request__event__message__jsonN6recordS32870 = new _M0TPC16string10StringView(", ", 0, 2);
+var _M0FP37xmatrix8hub__mbt15doc__connectors33admin__activity__utc__window__mbtN6recordS30701 = new _M0TP37xmatrix8hub__mbt15doc__connectors25AdminActivityWindowResult(false, "", "", "", "");
+var _M0FP37xmatrix8hub__mbt15doc__connectors23admin__day__number__mbtN6recordS30711 = new _M0TP37xmatrix8hub__mbt15doc__connectors20AdminDayNumberResult(false, 0);
+var _M0FP37xmatrix8hub__mbt15doc__connectors22admin__day__after__mbtN6recordS30716 = new _M0TP37xmatrix8hub__mbt15doc__connectors19AdminDayAfterResult(false, "");
 var _M0FP37xmatrix8hub__mbt15doc__connectors12j__get__boolN6constrS27615 = true;
 var _M0FP37xmatrix8hub__mbt15doc__connectors12j__get__boolN6constrS27616 = false;
-var _M0FP37xmatrix8hub__mbt15doc__connectors19with__signups__jsonN6constrS30887 = true;
-var _M0FP37xmatrix8hub__mbt15doc__connectors40is__collaborative__editable__chunk__jsonN6constrS29597 = "system_fact";
-var _M0FP37xmatrix8hub__mbt15doc__connectors40is__collaborative__editable__chunk__jsonN6constrS29598 = true;
-var _M0FP37xmatrix8hub__mbt15doc__connectors31locate__unique__text__span__mbtN6recordS29618 = new _M0TP37xmatrix8hub__mbt15doc__connectors20UniqueTextSpanResult(false, "target_not_found", 0, 0, 0);
-var _M0FP37xmatrix8hub__mbt15doc__connectors31locate__unique__text__span__mbtN6recordS29619 = new _M0TP37xmatrix8hub__mbt15doc__connectors20UniqueTextSpanResult(false, "target_not_found", 0, 0, 0);
-var _M0FP37xmatrix8hub__mbt15doc__connectors40project__channel__document__window__jsonN6constrS29692 = true;
-var _M0FP37xmatrix8hub__mbt15doc__connectors40project__channel__document__window__jsonN6constrS29693 = true;
-var _M0FP37xmatrix8hub__mbt15doc__connectors25resolve__endpoint__offsetN13mismatch__errS29826 = { _0: "window_mismatch", _1: "Endpoint disagrees with the read window." };
-var _M0FP37xmatrix8hub__mbt15doc__connectors25resolve__endpoint__offsetN6constrS29827 = new _M0DTPB6ResultGiUssEE3Err(_M0FP37xmatrix8hub__mbt15doc__connectors25resolve__endpoint__offsetN13mismatch__errS29826);
-var _M0FP37xmatrix8hub__mbt15doc__connectors25resolve__endpoint__offsetN6constrS29828 = new _M0DTPB6ResultGiUssEE3Err(_M0FP37xmatrix8hub__mbt15doc__connectors25resolve__endpoint__offsetN13mismatch__errS29826);
-var _M0FP37xmatrix8hub__mbt15doc__connectors25resolve__endpoint__offsetN5tupleS29829 = { _0: "window_mismatch", _1: "Window-relative docOffset on a partial document requires windowToken or blockId." };
-var _M0FP37xmatrix8hub__mbt15doc__connectors25resolve__endpoint__offsetN6constrS29830 = new _M0DTPB6ResultGiUssEE3Err(_M0FP37xmatrix8hub__mbt15doc__connectors25resolve__endpoint__offsetN5tupleS29829);
-var _M0FP37xmatrix8hub__mbt15doc__connectors25resolve__endpoint__offsetN6constrS29831 = new _M0DTPB6ResultGiUssEE3Err(_M0FP37xmatrix8hub__mbt15doc__connectors25resolve__endpoint__offsetN13mismatch__errS29826);
-var _M0FP37xmatrix8hub__mbt15doc__connectors25resolve__endpoint__offsetN5tupleS29832 = { _0: "target_not_found", _1: "Document endpoint is missing blockId or docOffset." };
+var _M0FP37xmatrix8hub__mbt15doc__connectors19with__signups__jsonN6constrS30890 = true;
+var _M0FP37xmatrix8hub__mbt15doc__connectors40is__collaborative__editable__chunk__jsonN6constrS29600 = "system_fact";
+var _M0FP37xmatrix8hub__mbt15doc__connectors40is__collaborative__editable__chunk__jsonN6constrS29601 = true;
+var _M0FP37xmatrix8hub__mbt15doc__connectors31locate__unique__text__span__mbtN6recordS29621 = new _M0TP37xmatrix8hub__mbt15doc__connectors20UniqueTextSpanResult(false, "target_not_found", 0, 0, 0);
+var _M0FP37xmatrix8hub__mbt15doc__connectors31locate__unique__text__span__mbtN6recordS29622 = new _M0TP37xmatrix8hub__mbt15doc__connectors20UniqueTextSpanResult(false, "target_not_found", 0, 0, 0);
+var _M0FP37xmatrix8hub__mbt15doc__connectors40project__channel__document__window__jsonN6constrS29695 = true;
+var _M0FP37xmatrix8hub__mbt15doc__connectors40project__channel__document__window__jsonN6constrS29696 = true;
+var _M0FP37xmatrix8hub__mbt15doc__connectors25resolve__endpoint__offsetN13mismatch__errS29829 = { _0: "window_mismatch", _1: "Endpoint disagrees with the read window." };
+var _M0FP37xmatrix8hub__mbt15doc__connectors25resolve__endpoint__offsetN6constrS29830 = new _M0DTPB6ResultGiUssEE3Err(_M0FP37xmatrix8hub__mbt15doc__connectors25resolve__endpoint__offsetN13mismatch__errS29829);
+var _M0FP37xmatrix8hub__mbt15doc__connectors25resolve__endpoint__offsetN6constrS29831 = new _M0DTPB6ResultGiUssEE3Err(_M0FP37xmatrix8hub__mbt15doc__connectors25resolve__endpoint__offsetN13mismatch__errS29829);
+var _M0FP37xmatrix8hub__mbt15doc__connectors25resolve__endpoint__offsetN5tupleS29832 = { _0: "window_mismatch", _1: "Window-relative docOffset on a partial document requires windowToken or blockId." };
 var _M0FP37xmatrix8hub__mbt15doc__connectors25resolve__endpoint__offsetN6constrS29833 = new _M0DTPB6ResultGiUssEE3Err(_M0FP37xmatrix8hub__mbt15doc__connectors25resolve__endpoint__offsetN5tupleS29832);
-var _M0FP37xmatrix8hub__mbt15doc__connectors17dt__parse__stringN6constrS29094 = new _M0DTPB6ResultGsRP37xmatrix8hub__mbt15doc__connectors5DtErrE3Err(1);
-var _M0FP37xmatrix8hub__mbt15doc__connectors17dt__parse__stringN6constrS29095 = new _M0DTPB6ResultGsRP37xmatrix8hub__mbt15doc__connectors5DtErrE3Err(1);
-var _M0FP37xmatrix8hub__mbt15doc__connectors17dt__parse__stringN6constrS29096 = new _M0DTPB6ResultGsRP37xmatrix8hub__mbt15doc__connectors5DtErrE3Err(1);
+var _M0FP37xmatrix8hub__mbt15doc__connectors25resolve__endpoint__offsetN6constrS29834 = new _M0DTPB6ResultGiUssEE3Err(_M0FP37xmatrix8hub__mbt15doc__connectors25resolve__endpoint__offsetN13mismatch__errS29829);
+var _M0FP37xmatrix8hub__mbt15doc__connectors25resolve__endpoint__offsetN5tupleS29835 = { _0: "target_not_found", _1: "Document endpoint is missing blockId or docOffset." };
+var _M0FP37xmatrix8hub__mbt15doc__connectors25resolve__endpoint__offsetN6constrS29836 = new _M0DTPB6ResultGiUssEE3Err(_M0FP37xmatrix8hub__mbt15doc__connectors25resolve__endpoint__offsetN5tupleS29835);
 var _M0FP37xmatrix8hub__mbt15doc__connectors17dt__parse__stringN6constrS29097 = new _M0DTPB6ResultGsRP37xmatrix8hub__mbt15doc__connectors5DtErrE3Err(1);
 var _M0FP37xmatrix8hub__mbt15doc__connectors17dt__parse__stringN6constrS29098 = new _M0DTPB6ResultGsRP37xmatrix8hub__mbt15doc__connectors5DtErrE3Err(1);
 var _M0FP37xmatrix8hub__mbt15doc__connectors17dt__parse__stringN6constrS29099 = new _M0DTPB6ResultGsRP37xmatrix8hub__mbt15doc__connectors5DtErrE3Err(1);
@@ -3548,9 +3545,9 @@ var _M0FP37xmatrix8hub__mbt15doc__connectors17dt__parse__stringN6constrS29100 = 
 var _M0FP37xmatrix8hub__mbt15doc__connectors17dt__parse__stringN6constrS29101 = new _M0DTPB6ResultGsRP37xmatrix8hub__mbt15doc__connectors5DtErrE3Err(1);
 var _M0FP37xmatrix8hub__mbt15doc__connectors17dt__parse__stringN6constrS29102 = new _M0DTPB6ResultGsRP37xmatrix8hub__mbt15doc__connectors5DtErrE3Err(1);
 var _M0FP37xmatrix8hub__mbt15doc__connectors17dt__parse__stringN6constrS29103 = new _M0DTPB6ResultGsRP37xmatrix8hub__mbt15doc__connectors5DtErrE3Err(1);
-var _M0FP37xmatrix8hub__mbt15doc__connectors16dt__parse__valueN6constrS29122 = new _M0DTPB6ResultGRPC14json4JsonRP37xmatrix8hub__mbt15doc__connectors5DtErrE3Err(1);
-var _M0FP37xmatrix8hub__mbt15doc__connectors16dt__parse__valueN6constrS29123 = new _M0DTPB6ResultGRPC14json4JsonRP37xmatrix8hub__mbt15doc__connectors5DtErrE3Err(1);
-var _M0FP37xmatrix8hub__mbt15doc__connectors16dt__parse__valueN6constrS29124 = new _M0DTPB6ResultGRPC14json4JsonRP37xmatrix8hub__mbt15doc__connectors5DtErrE3Err(1);
+var _M0FP37xmatrix8hub__mbt15doc__connectors17dt__parse__stringN6constrS29104 = new _M0DTPB6ResultGsRP37xmatrix8hub__mbt15doc__connectors5DtErrE3Err(1);
+var _M0FP37xmatrix8hub__mbt15doc__connectors17dt__parse__stringN6constrS29105 = new _M0DTPB6ResultGsRP37xmatrix8hub__mbt15doc__connectors5DtErrE3Err(1);
+var _M0FP37xmatrix8hub__mbt15doc__connectors17dt__parse__stringN6constrS29106 = new _M0DTPB6ResultGsRP37xmatrix8hub__mbt15doc__connectors5DtErrE3Err(1);
 var _M0FP37xmatrix8hub__mbt15doc__connectors16dt__parse__valueN6constrS29125 = new _M0DTPB6ResultGRPC14json4JsonRP37xmatrix8hub__mbt15doc__connectors5DtErrE3Err(1);
 var _M0FP37xmatrix8hub__mbt15doc__connectors16dt__parse__valueN6constrS29126 = new _M0DTPB6ResultGRPC14json4JsonRP37xmatrix8hub__mbt15doc__connectors5DtErrE3Err(1);
 var _M0FP37xmatrix8hub__mbt15doc__connectors16dt__parse__valueN6constrS29127 = new _M0DTPB6ResultGRPC14json4JsonRP37xmatrix8hub__mbt15doc__connectors5DtErrE3Err(1);
@@ -3561,37 +3558,40 @@ var _M0FP37xmatrix8hub__mbt15doc__connectors16dt__parse__valueN6constrS29131 = n
 var _M0FP37xmatrix8hub__mbt15doc__connectors16dt__parse__valueN6constrS29132 = new _M0DTPB6ResultGRPC14json4JsonRP37xmatrix8hub__mbt15doc__connectors5DtErrE3Err(1);
 var _M0FP37xmatrix8hub__mbt15doc__connectors16dt__parse__valueN6constrS29133 = new _M0DTPB6ResultGRPC14json4JsonRP37xmatrix8hub__mbt15doc__connectors5DtErrE3Err(1);
 var _M0FP37xmatrix8hub__mbt15doc__connectors16dt__parse__valueN6constrS29134 = new _M0DTPB6ResultGRPC14json4JsonRP37xmatrix8hub__mbt15doc__connectors5DtErrE3Err(1);
-var _M0FP37xmatrix8hub__mbt15doc__connectors30dt__structured__json__internalN6constrS29174 = new _M0DTPB6ResultGRPC14json4JsonRP37xmatrix8hub__mbt15doc__connectors5DtErrE3Err(0);
-var _M0FP37xmatrix8hub__mbt15doc__connectors30dt__structured__json__internalN6constrS29175 = new _M0DTPB6ResultGRPC14json4JsonRP37xmatrix8hub__mbt15doc__connectors5DtErrE3Err(1);
-var _M0FP37xmatrix8hub__mbt15doc__connectors22dt__parse__identifiersN6constrS29237 = new _M0DTPB6ResultGRPB5ArrayGRPC14json4JsonERP37xmatrix8hub__mbt15doc__connectors5DtErrE3Err(2);
-var _M0FP37xmatrix8hub__mbt15doc__connectors22dt__parse__identifiersN6constrS29238 = new _M0DTPB6ResultGRPB5ArrayGRPC14json4JsonERP37xmatrix8hub__mbt15doc__connectors5DtErrE3Err(1);
-var _M0FP37xmatrix8hub__mbt15doc__connectors22dt__parse__identifiersN6constrS29239 = new _M0DTPB6ResultGRPB5ArrayGRPC14json4JsonERP37xmatrix8hub__mbt15doc__connectors5DtErrE3Err(1);
-var _M0FP37xmatrix8hub__mbt15doc__connectors22dt__parse__identifiersN6constrS29240 = new _M0DTPB6ResultGRPB5ArrayGRPC14json4JsonERP37xmatrix8hub__mbt15doc__connectors5DtErrE3Err(1);
+var _M0FP37xmatrix8hub__mbt15doc__connectors16dt__parse__valueN6constrS29135 = new _M0DTPB6ResultGRPC14json4JsonRP37xmatrix8hub__mbt15doc__connectors5DtErrE3Err(1);
+var _M0FP37xmatrix8hub__mbt15doc__connectors16dt__parse__valueN6constrS29136 = new _M0DTPB6ResultGRPC14json4JsonRP37xmatrix8hub__mbt15doc__connectors5DtErrE3Err(1);
+var _M0FP37xmatrix8hub__mbt15doc__connectors16dt__parse__valueN6constrS29137 = new _M0DTPB6ResultGRPC14json4JsonRP37xmatrix8hub__mbt15doc__connectors5DtErrE3Err(1);
+var _M0FP37xmatrix8hub__mbt15doc__connectors30dt__structured__json__internalN6constrS29177 = new _M0DTPB6ResultGRPC14json4JsonRP37xmatrix8hub__mbt15doc__connectors5DtErrE3Err(0);
+var _M0FP37xmatrix8hub__mbt15doc__connectors30dt__structured__json__internalN6constrS29178 = new _M0DTPB6ResultGRPC14json4JsonRP37xmatrix8hub__mbt15doc__connectors5DtErrE3Err(1);
+var _M0FP37xmatrix8hub__mbt15doc__connectors22dt__parse__identifiersN6constrS29240 = new _M0DTPB6ResultGRPB5ArrayGRPC14json4JsonERP37xmatrix8hub__mbt15doc__connectors5DtErrE3Err(2);
 var _M0FP37xmatrix8hub__mbt15doc__connectors22dt__parse__identifiersN6constrS29241 = new _M0DTPB6ResultGRPB5ArrayGRPC14json4JsonERP37xmatrix8hub__mbt15doc__connectors5DtErrE3Err(1);
-var _M0FP37xmatrix8hub__mbt15doc__connectors15dt__event__timeN6constrS29222 = new _M0DTPB6ResultGdRP37xmatrix8hub__mbt15doc__connectors5DtErrE3Err(1);
-var _M0FP37xmatrix8hub__mbt15doc__connectors15dt__event__timeN6constrS29223 = new _M0DTPB6ResultGdRP37xmatrix8hub__mbt15doc__connectors5DtErrE3Err(1);
-var _M0FP37xmatrix8hub__mbt15doc__connectors15dt__event__timeN6constrS29224 = new _M0DTPB6ResultGdRP37xmatrix8hub__mbt15doc__connectors5DtErrE3Err(1);
+var _M0FP37xmatrix8hub__mbt15doc__connectors22dt__parse__identifiersN6constrS29242 = new _M0DTPB6ResultGRPB5ArrayGRPC14json4JsonERP37xmatrix8hub__mbt15doc__connectors5DtErrE3Err(1);
+var _M0FP37xmatrix8hub__mbt15doc__connectors22dt__parse__identifiersN6constrS29243 = new _M0DTPB6ResultGRPB5ArrayGRPC14json4JsonERP37xmatrix8hub__mbt15doc__connectors5DtErrE3Err(1);
+var _M0FP37xmatrix8hub__mbt15doc__connectors22dt__parse__identifiersN6constrS29244 = new _M0DTPB6ResultGRPB5ArrayGRPC14json4JsonERP37xmatrix8hub__mbt15doc__connectors5DtErrE3Err(1);
 var _M0FP37xmatrix8hub__mbt15doc__connectors15dt__event__timeN6constrS29225 = new _M0DTPB6ResultGdRP37xmatrix8hub__mbt15doc__connectors5DtErrE3Err(1);
-var _M0FP37xmatrix8hub__mbt15doc__connectors33parse__dingtalk__sync__http__jsonN6constrS29277 = new _M0DTPC16option6OptionGdE4Some(2);
-var _M0FP37xmatrix8hub__mbt15doc__connectors33parse__dingtalk__sync__http__jsonN6constrS29278 = new _M0DTPC16option6OptionGdE4Some(7);
-var _M0FP37xmatrix8hub__mbt15doc__connectors33parse__dingtalk__sync__http__jsonN6constrS29279 = new _M0DTPC16option6OptionGdE4Some(4);
-var _M0FP37xmatrix8hub__mbt15doc__connectors33parse__dingtalk__sync__http__jsonN6constrS29280 = new _M0DTPC16option6OptionGdE4Some(13);
-var _M0FP37xmatrix8hub__mbt15doc__connectors19js__to__number__optN6constrS28703 = new _M0DTPC16option6OptionGdE4Some(0);
-var _M0FP37xmatrix8hub__mbt15doc__connectors19js__to__number__optN6constrS28704 = new _M0DTPC16option6OptionGdE4Some(0);
-var _M0FP37xmatrix8hub__mbt15doc__connectors19js__to__number__optN6constrS28705 = new _M0DTPC16option6OptionGdE4Some(1);
+var _M0FP37xmatrix8hub__mbt15doc__connectors15dt__event__timeN6constrS29226 = new _M0DTPB6ResultGdRP37xmatrix8hub__mbt15doc__connectors5DtErrE3Err(1);
+var _M0FP37xmatrix8hub__mbt15doc__connectors15dt__event__timeN6constrS29227 = new _M0DTPB6ResultGdRP37xmatrix8hub__mbt15doc__connectors5DtErrE3Err(1);
+var _M0FP37xmatrix8hub__mbt15doc__connectors15dt__event__timeN6constrS29228 = new _M0DTPB6ResultGdRP37xmatrix8hub__mbt15doc__connectors5DtErrE3Err(1);
+var _M0FP37xmatrix8hub__mbt15doc__connectors33parse__dingtalk__sync__http__jsonN6constrS29280 = new _M0DTPC16option6OptionGdE4Some(2);
+var _M0FP37xmatrix8hub__mbt15doc__connectors33parse__dingtalk__sync__http__jsonN6constrS29281 = new _M0DTPC16option6OptionGdE4Some(7);
+var _M0FP37xmatrix8hub__mbt15doc__connectors33parse__dingtalk__sync__http__jsonN6constrS29282 = new _M0DTPC16option6OptionGdE4Some(4);
+var _M0FP37xmatrix8hub__mbt15doc__connectors33parse__dingtalk__sync__http__jsonN6constrS29283 = new _M0DTPC16option6OptionGdE4Some(13);
 var _M0FP37xmatrix8hub__mbt15doc__connectors19js__to__number__optN6constrS28706 = new _M0DTPC16option6OptionGdE4Some(0);
-var _M0FP37xmatrix8hub__mbt15doc__connectors23is__sentinel__undefinedN6constrS28724 = "u";
-var _M0FP37xmatrix8hub__mbt15doc__connectors30find__forbidden__key__in__jsonN6constrS28135 = "__depth__";
-var _M0FP37xmatrix8hub__mbt15doc__connectors20parse__json__checkedN6constrS28339 = new _M0DTPB6ResultGRPC14json4JsonsE3Err("Input JSON is too deeply nested");
-var _M0FP37xmatrix8hub__mbt15doc__connectors26format__database__failuresN5tupleS27777 = { _0: "lock wait", _1: "lockWait" };
-var _M0FP37xmatrix8hub__mbt15doc__connectors26format__database__failuresN5tupleS27778 = { _0: "read wait", _1: "queryWait" };
-var _M0FP37xmatrix8hub__mbt15doc__connectors29sentry__event__metadata__jsonN6constrS27854 = true;
-var _M0FP37xmatrix8hub__mbt15doc__connectors29sentry__event__metadata__jsonN6constrS27855 = true;
-var _M0FP37xmatrix8hub__mbt15doc__connectors29sentry__event__metadata__jsonN6constrS27856 = true;
+var _M0FP37xmatrix8hub__mbt15doc__connectors19js__to__number__optN6constrS28707 = new _M0DTPC16option6OptionGdE4Some(0);
+var _M0FP37xmatrix8hub__mbt15doc__connectors19js__to__number__optN6constrS28708 = new _M0DTPC16option6OptionGdE4Some(1);
+var _M0FP37xmatrix8hub__mbt15doc__connectors19js__to__number__optN6constrS28709 = new _M0DTPC16option6OptionGdE4Some(0);
+var _M0FP37xmatrix8hub__mbt15doc__connectors23is__sentinel__undefinedN6constrS28727 = "u";
+var _M0FP37xmatrix8hub__mbt15doc__connectors30find__forbidden__key__in__jsonN6constrS28138 = "__depth__";
+var _M0FP37xmatrix8hub__mbt15doc__connectors20parse__json__checkedN6constrS28342 = new _M0DTPB6ResultGRPC14json4JsonsE3Err("Input JSON is too deeply nested");
+var _M0FP37xmatrix8hub__mbt15doc__connectors26format__database__failuresN5tupleS27780 = { _0: "lock wait", _1: "lockWait" };
+var _M0FP37xmatrix8hub__mbt15doc__connectors26format__database__failuresN5tupleS27781 = { _0: "read wait", _1: "queryWait" };
 var _M0FP37xmatrix8hub__mbt15doc__connectors29sentry__event__metadata__jsonN6constrS27857 = true;
 var _M0FP37xmatrix8hub__mbt15doc__connectors29sentry__event__metadata__jsonN6constrS27858 = true;
 var _M0FP37xmatrix8hub__mbt15doc__connectors29sentry__event__metadata__jsonN6constrS27859 = true;
-var _M0FP37xmatrix8hub__mbt15doc__connectors33sentry__exception__mechanism__strN6constrS28105 = "capture_boundary";
+var _M0FP37xmatrix8hub__mbt15doc__connectors29sentry__event__metadata__jsonN6constrS27860 = true;
+var _M0FP37xmatrix8hub__mbt15doc__connectors29sentry__event__metadata__jsonN6constrS27861 = true;
+var _M0FP37xmatrix8hub__mbt15doc__connectors29sentry__event__metadata__jsonN6constrS27862 = true;
+var _M0FP37xmatrix8hub__mbt15doc__connectors33sentry__exception__mechanism__strN6constrS28108 = "capture_boundary";
 var _M0FP37xmatrix8hub__mbt16connectors__core37asc__validate__relationship__snapshotN15incomplete__msgS27227 = "Apple did not return a complete, unambiguous relationship snapshot; inspect the full relationship before planning a write";
 var _M0FP37xmatrix8hub__mbt16connectors__core12j__bool__optN6constrS21731 = true;
 var _M0FP37xmatrix8hub__mbt16connectors__core12j__bool__optN6constrS21732 = false;
@@ -61405,6 +61405,15 @@ function _M0FP37xmatrix8hub__mbt15doc__connectors36collect__browser__error__diag
       _M0MPC15array5Array4pushGRP37xmatrix8hub__mbt16domain__policies15TextReplacementE(facts, `digest=${_d}`);
     }
   }
+  const _bind$15 = _M0FP37xmatrix8hub__mbt15doc__connectors11j__get__str(extra, "componentTrail");
+  if (_bind$15 === undefined) {
+  } else {
+    const _Some = _bind$15;
+    const _trail = _Some;
+    if (_M0FP37xmatrix8hub__mbt15doc__connectors26is__sentry__diagnostic__id(_trail)) {
+      _M0MPC15array5Array4pushGRP37xmatrix8hub__mbt16domain__policies15TextReplacementE(facts, `componentTrail=${_trail}`);
+    }
+  }
   if (facts.len > 0) {
     _M0MPC15array5Array4pushGRP37xmatrix8hub__mbt16domain__policies15TextReplacementE(lines, `Browser error facts: ${_M0FP37xmatrix8hub__mbt15doc__connectors13join__strings(facts, " · ")}`);
   }
@@ -61534,7 +61543,7 @@ function _M0FP37xmatrix8hub__mbt15doc__connectors11j__get__obj(m, key) {
     return _M0FP37xmatrix8hub__mbt15doc__connectors6j__obj(_v);
   }
 }
-function _M0FP37xmatrix8hub__mbt15doc__connectors26format__database__failuresN1gS27776(_s, k) {
+function _M0FP37xmatrix8hub__mbt15doc__connectors26format__database__failuresN1gS27779(_s, k) {
   const _bind = _M0FP37xmatrix8hub__mbt15doc__connectors11j__get__num(_s, k);
   if (_bind.$tag === 1) {
     const _Some = _bind;
@@ -61595,9 +61604,9 @@ function _M0FP37xmatrix8hub__mbt15doc__connectors26format__database__failures(fa
         } else {
           const _Some = _bind$5;
           const _s = _Some;
-          _M0MPC15array5Array4pushGRP37xmatrix8hub__mbt16domain__policies15TextReplacementE(lines, `Database session ${num}: wall=${_M0FP37xmatrix8hub__mbt15doc__connectors26format__database__failuresN1gS27776(_s, "wallMs")} ms · queue=${_M0FP37xmatrix8hub__mbt15doc__connectors26format__database__failuresN1gS27776(_s, "queueMs")} ms · checkout=${_M0FP37xmatrix8hub__mbt15doc__connectors26format__database__failuresN1gS27776(_s, "checkoutMs")} ms · begin=${_M0FP37xmatrix8hub__mbt15doc__connectors26format__database__failuresN1gS27776(_s, "beginMs")} ms · sql=${_M0FP37xmatrix8hub__mbt15doc__connectors26format__database__failuresN1gS27776(_s, "sqlMs")} ms · max_sql=${_M0FP37xmatrix8hub__mbt15doc__connectors26format__database__failuresN1gS27776(_s, "sqlMaxMs")} ms · commit=${_M0FP37xmatrix8hub__mbt15doc__connectors26format__database__failuresN1gS27776(_s, "commitMs")} ms · round_trips=${_M0FP37xmatrix8hub__mbt15doc__connectors26format__database__failuresN1gS27776(_s, "roundTrips")} · queries=${_M0FP37xmatrix8hub__mbt15doc__connectors26format__database__failuresN1gS27776(_s, "queries")}`);
+          _M0MPC15array5Array4pushGRP37xmatrix8hub__mbt16domain__policies15TextReplacementE(lines, `Database session ${num}: wall=${_M0FP37xmatrix8hub__mbt15doc__connectors26format__database__failuresN1gS27779(_s, "wallMs")} ms · queue=${_M0FP37xmatrix8hub__mbt15doc__connectors26format__database__failuresN1gS27779(_s, "queueMs")} ms · checkout=${_M0FP37xmatrix8hub__mbt15doc__connectors26format__database__failuresN1gS27779(_s, "checkoutMs")} ms · begin=${_M0FP37xmatrix8hub__mbt15doc__connectors26format__database__failuresN1gS27779(_s, "beginMs")} ms · sql=${_M0FP37xmatrix8hub__mbt15doc__connectors26format__database__failuresN1gS27779(_s, "sqlMs")} ms · max_sql=${_M0FP37xmatrix8hub__mbt15doc__connectors26format__database__failuresN1gS27779(_s, "sqlMaxMs")} ms · commit=${_M0FP37xmatrix8hub__mbt15doc__connectors26format__database__failuresN1gS27779(_s, "commitMs")} ms · round_trips=${_M0FP37xmatrix8hub__mbt15doc__connectors26format__database__failuresN1gS27779(_s, "roundTrips")} · queries=${_M0FP37xmatrix8hub__mbt15doc__connectors26format__database__failuresN1gS27779(_s, "queries")}`);
         }
-        let _bind_buf = [_M0FP37xmatrix8hub__mbt15doc__connectors26format__database__failuresN5tupleS27777, _M0FP37xmatrix8hub__mbt15doc__connectors26format__database__failuresN5tupleS27778];
+        let _bind_buf = [_M0FP37xmatrix8hub__mbt15doc__connectors26format__database__failuresN5tupleS27780, _M0FP37xmatrix8hub__mbt15doc__connectors26format__database__failuresN5tupleS27781];
         let _bind_len = 2;
         const _bind$6 = _bind_len;
         const _bind$7 = _bind_buf;
@@ -62035,7 +62044,7 @@ function _M0FP37xmatrix8hub__mbt15doc__connectors29sentry__event__metadata__json
         } else {
           status_part = "no status";
         }
-        const retry_part = _M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt15doc__connectors12j__get__bool(_ev, "retryRecorded"), _M0FP37xmatrix8hub__mbt15doc__connectors29sentry__event__metadata__jsonN6constrS27854) ? "recorded" : "not recorded";
+        const retry_part = _M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt15doc__connectors12j__get__bool(_ev, "retryRecorded"), _M0FP37xmatrix8hub__mbt15doc__connectors29sentry__event__metadata__jsonN6constrS27857) ? "recorded" : "not recorded";
         _M0MPC15array5Array4pushGRP37xmatrix8hub__mbt16domain__policies15TextReplacementE(lines, `Apple commerce watch failure: ${_M0MPC16option6Option10unwrap__orGlE(_M0FP37xmatrix8hub__mbt15doc__connectors11j__get__str(_ev, "phase"), "")} · ${_M0MPC16option6Option10unwrap__orGlE(_M0FP37xmatrix8hub__mbt15doc__connectors11j__get__str(_ev, "kind"), "")} · ${status_part} · ${_M0MPC16option6Option10unwrap__orGlE(_M0FP37xmatrix8hub__mbt15doc__connectors11j__get__str(_ev, "code"), "")} · retry ${retry_part}`);
       }
       _tmp = _ + 1 | 0;
@@ -62113,8 +62122,8 @@ function _M0FP37xmatrix8hub__mbt15doc__connectors29sentry__event__metadata__json
     } else {
       status_str = "unavailable";
     }
-    const retryable = _M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt15doc__connectors12j__get__bool(_ev, "retryable"), _M0FP37xmatrix8hub__mbt15doc__connectors29sentry__event__metadata__jsonN6constrS27855) ? "true" : "false";
-    const overloaded = _M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt15doc__connectors12j__get__bool(_ev, "overloaded"), _M0FP37xmatrix8hub__mbt15doc__connectors29sentry__event__metadata__jsonN6constrS27856) ? "true" : "false";
+    const retryable = _M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt15doc__connectors12j__get__bool(_ev, "retryable"), _M0FP37xmatrix8hub__mbt15doc__connectors29sentry__event__metadata__jsonN6constrS27858) ? "true" : "false";
+    const overloaded = _M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt15doc__connectors12j__get__bool(_ev, "overloaded"), _M0FP37xmatrix8hub__mbt15doc__connectors29sentry__event__metadata__jsonN6constrS27859) ? "true" : "false";
     _M0MPC15array5Array4pushGRP37xmatrix8hub__mbt16domain__policies15TextReplacementE(lines, `Harness release watch failure: ${_M0MPC16option6Option10unwrap__orGlE(_M0FP37xmatrix8hub__mbt15doc__connectors11j__get__str(_ev, "phase"), "")} · ${dur} ms · HTTP ${status_str} · retryable=${retryable} · overloaded=${overloaded}`);
   }
   const _bind$17 = _M0FP37xmatrix8hub__mbt15doc__connectors11j__get__obj(aux, "scheduledMinute");
@@ -62140,9 +62149,9 @@ function _M0FP37xmatrix8hub__mbt15doc__connectors29sentry__event__metadata__json
     } else {
       status_str = "unavailable";
     }
-    const retryable = _M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt15doc__connectors12j__get__bool(_ev, "retryable"), _M0FP37xmatrix8hub__mbt15doc__connectors29sentry__event__metadata__jsonN6constrS27857) ? "true" : "false";
-    const overloaded = _M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt15doc__connectors12j__get__bool(_ev, "overloaded"), _M0FP37xmatrix8hub__mbt15doc__connectors29sentry__event__metadata__jsonN6constrS27858) ? "true" : "false";
-    const remote = _M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt15doc__connectors12j__get__bool(_ev, "remote"), _M0FP37xmatrix8hub__mbt15doc__connectors29sentry__event__metadata__jsonN6constrS27859) ? "true" : "false";
+    const retryable = _M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt15doc__connectors12j__get__bool(_ev, "retryable"), _M0FP37xmatrix8hub__mbt15doc__connectors29sentry__event__metadata__jsonN6constrS27860) ? "true" : "false";
+    const overloaded = _M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt15doc__connectors12j__get__bool(_ev, "overloaded"), _M0FP37xmatrix8hub__mbt15doc__connectors29sentry__event__metadata__jsonN6constrS27861) ? "true" : "false";
+    const remote = _M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt15doc__connectors12j__get__bool(_ev, "remote"), _M0FP37xmatrix8hub__mbt15doc__connectors29sentry__event__metadata__jsonN6constrS27862) ? "true" : "false";
     _M0MPC15array5Array4pushGRP37xmatrix8hub__mbt16domain__policies15TextReplacementE(lines, `Scheduled minute failure: ${_M0MPC16option6Option10unwrap__orGlE(_M0FP37xmatrix8hub__mbt15doc__connectors11j__get__str(_ev, "phase"), "")} · ${dur} ms · HTTP ${status_str} · retryable=${retryable} · overloaded=${overloaded} · remote=${remote}`);
   }
   _M0FP37xmatrix8hub__mbt15doc__connectors26format__database__failures(_M0MPC16option6Option10unwrap__orGlE(_M0FP37xmatrix8hub__mbt15doc__connectors11j__get__arr(aux, "dbFailures"), new _M0TPB5ArrayGRPC14json4JsonE([], 0)), lines);
@@ -62402,7 +62411,7 @@ function _M0FP37xmatrix8hub__mbt15doc__connectors33sentry__exception__mechanism_
   } else {
     const _Some = _bind$6;
     const _data = _Some;
-    if (_M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt15doc__connectors11j__get__str(_data, "stack_origin"), _M0FP37xmatrix8hub__mbt15doc__connectors33sentry__exception__mechanism__strN6constrS28105)) {
+    if (_M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt15doc__connectors11j__get__str(_data, "stack_origin"), _M0FP37xmatrix8hub__mbt15doc__connectors33sentry__exception__mechanism__strN6constrS28108)) {
       _M0MPC15array5Array4pushGRP37xmatrix8hub__mbt16domain__policies15TextReplacementE(fields, "stack=capture boundary (origin unavailable)");
     }
   }
@@ -62473,7 +62482,7 @@ function _M0FP37xmatrix8hub__mbt15doc__connectors17is__digest__hex64(s) {
 }
 function _M0FP37xmatrix8hub__mbt15doc__connectors30find__forbidden__key__in__json(val, depth) {
   if (depth > 24) {
-    return _M0FP37xmatrix8hub__mbt15doc__connectors30find__forbidden__key__in__jsonN6constrS28135;
+    return _M0FP37xmatrix8hub__mbt15doc__connectors30find__forbidden__key__in__jsonN6constrS28138;
   }
   switch (val.$tag) {
     case 5: {
@@ -63355,7 +63364,7 @@ function _M0FP37xmatrix8hub__mbt15doc__connectors20parse__json__checked(raw, lab
     const _Some = _bind$2;
     const _x = _Some;
     if (_x === "__depth__") {
-      return _M0FP37xmatrix8hub__mbt15doc__connectors20parse__json__checkedN6constrS28339;
+      return _M0FP37xmatrix8hub__mbt15doc__connectors20parse__json__checkedN6constrS28342;
     } else {
       return new _M0DTPB6ResultGRPC14json4JsonsE3Err(`Invalid object field \"${_x}\"`);
     }
@@ -64498,13 +64507,13 @@ function _M0FP37xmatrix8hub__mbt15doc__connectors19js__to__number__opt(val) {
     const _x = _Some;
     switch (_x.$tag) {
       case 0: {
-        return _M0FP37xmatrix8hub__mbt15doc__connectors19js__to__number__optN6constrS28703;
+        return _M0FP37xmatrix8hub__mbt15doc__connectors19js__to__number__optN6constrS28706;
       }
       case 2: {
-        return _M0FP37xmatrix8hub__mbt15doc__connectors19js__to__number__optN6constrS28704;
+        return _M0FP37xmatrix8hub__mbt15doc__connectors19js__to__number__optN6constrS28707;
       }
       case 1: {
-        return _M0FP37xmatrix8hub__mbt15doc__connectors19js__to__number__optN6constrS28705;
+        return _M0FP37xmatrix8hub__mbt15doc__connectors19js__to__number__optN6constrS28708;
       }
       case 3: {
         const _Number = _x;
@@ -64516,7 +64525,7 @@ function _M0FP37xmatrix8hub__mbt15doc__connectors19js__to__number__opt(val) {
         const _s = _String._0;
         const t = _M0FP37xmatrix8hub__mbt15doc__connectors8js__trim(_s);
         if (t.length === 0) {
-          return _M0FP37xmatrix8hub__mbt15doc__connectors19js__to__number__optN6constrS28706;
+          return _M0FP37xmatrix8hub__mbt15doc__connectors19js__to__number__optN6constrS28709;
         }
         let parsed;
         let _try_err;
@@ -64589,7 +64598,7 @@ function _M0FP37xmatrix8hub__mbt15doc__connectors24is__valid__grant__reason(s) {
   }
 }
 function _M0FP37xmatrix8hub__mbt15doc__connectors23is__sentinel__undefined(j) {
-  return _M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt15doc__connectors13sentinel__tag(j), _M0FP37xmatrix8hub__mbt15doc__connectors23is__sentinel__undefinedN6constrS28724);
+  return _M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt15doc__connectors13sentinel__tag(j), _M0FP37xmatrix8hub__mbt15doc__connectors23is__sentinel__undefinedN6constrS28727);
 }
 function _M0FP37xmatrix8hub__mbt15doc__connectors41diagnose__google__grant__validation__json(provider_id, initial, primary_scope, payload_sentinel_json, allowed_scopes_json, required_scopes_json) {
   const _bind = _M0FP37xmatrix8hub__mbt15doc__connectors26unwrap__sentinel__envelope(payload_sentinel_json);
@@ -65883,13 +65892,13 @@ function _M0FP37xmatrix8hub__mbt15doc__connectors17dt__parse__string(p) {
     _tmp = (_p$2 >>> 0 < _p.length ? _p.charCodeAt(_p$2) : $oob()) !== 34;
   }
   if (_tmp) {
-    return _M0FP37xmatrix8hub__mbt15doc__connectors17dt__parse__stringN6constrS29094;
+    return _M0FP37xmatrix8hub__mbt15doc__connectors17dt__parse__stringN6constrS29097;
   }
   p.at = p.at + 1 | 0;
   const units = new _M0TPB5ArrayGiE([], 0);
   while (true) {
     if (p.at >= p.len) {
-      return _M0FP37xmatrix8hub__mbt15doc__connectors17dt__parse__stringN6constrS29095;
+      return _M0FP37xmatrix8hub__mbt15doc__connectors17dt__parse__stringN6constrS29098;
     }
     const _p = p.source;
     const _p$2 = p.at;
@@ -65899,7 +65908,7 @@ function _M0FP37xmatrix8hub__mbt15doc__connectors17dt__parse__string(p) {
       break;
     }
     if (c < 32) {
-      return _M0FP37xmatrix8hub__mbt15doc__connectors17dt__parse__stringN6constrS29096;
+      return _M0FP37xmatrix8hub__mbt15doc__connectors17dt__parse__stringN6constrS29099;
     }
     if (c !== 92) {
       _M0MPC15array5Array4pushGiE(units, c);
@@ -65908,7 +65917,7 @@ function _M0FP37xmatrix8hub__mbt15doc__connectors17dt__parse__string(p) {
     }
     p.at = p.at + 1 | 0;
     if (p.at >= p.len) {
-      return _M0FP37xmatrix8hub__mbt15doc__connectors17dt__parse__stringN6constrS29097;
+      return _M0FP37xmatrix8hub__mbt15doc__connectors17dt__parse__stringN6constrS29100;
     }
     const _p$3 = p.source;
     const _p$4 = p.at;
@@ -65916,7 +65925,7 @@ function _M0FP37xmatrix8hub__mbt15doc__connectors17dt__parse__string(p) {
     if (esc === 117) {
       const _bind = _M0FP37xmatrix8hub__mbt15doc__connectors15dt__parse__hex4(p.source, p.at + 1 | 0);
       if (_bind === undefined) {
-        return _M0FP37xmatrix8hub__mbt15doc__connectors17dt__parse__stringN6constrS29098;
+        return _M0FP37xmatrix8hub__mbt15doc__connectors17dt__parse__stringN6constrS29101;
       } else {
         const _Some = _bind;
         const _u = _Some;
@@ -65959,7 +65968,7 @@ function _M0FP37xmatrix8hub__mbt15doc__connectors17dt__parse__string(p) {
           break;
         }
         default: {
-          return _M0FP37xmatrix8hub__mbt15doc__connectors17dt__parse__stringN6constrS29099;
+          return _M0FP37xmatrix8hub__mbt15doc__connectors17dt__parse__stringN6constrS29102;
         }
       }
       _M0MPC15array5Array4pushGiE(units, decoded);
@@ -65978,11 +65987,11 @@ function _M0FP37xmatrix8hub__mbt15doc__connectors17dt__parse__string(p) {
       }
       const u = units.buf[_bind];
       if (u === 0 || u === 65279) {
-        return _M0FP37xmatrix8hub__mbt15doc__connectors17dt__parse__stringN6constrS29100;
+        return _M0FP37xmatrix8hub__mbt15doc__connectors17dt__parse__stringN6constrS29103;
       }
       if (u >= 55296 && u <= 56319) {
         if ((i + 1 | 0) >= ulen) {
-          return _M0FP37xmatrix8hub__mbt15doc__connectors17dt__parse__stringN6constrS29101;
+          return _M0FP37xmatrix8hub__mbt15doc__connectors17dt__parse__stringN6constrS29104;
         }
         const _bind$2 = i + 1 | 0;
         if (_bind$2 < 0 || _bind$2 >= units.len) {
@@ -65990,14 +65999,14 @@ function _M0FP37xmatrix8hub__mbt15doc__connectors17dt__parse__string(p) {
         }
         const lo = units.buf[_bind$2];
         if (lo < 56320 || lo > 57343) {
-          return _M0FP37xmatrix8hub__mbt15doc__connectors17dt__parse__stringN6constrS29102;
+          return _M0FP37xmatrix8hub__mbt15doc__connectors17dt__parse__stringN6constrS29105;
         }
         const cp = (65536 + (u - 55296 << 10) | 0) + (lo - 56320 | 0) | 0;
         _M0IPB13StringBuilderPB6Logger11write__char(sb, cp);
         i = i + 2 | 0;
       } else {
         if (u >= 56320 && u <= 57343) {
-          return _M0FP37xmatrix8hub__mbt15doc__connectors17dt__parse__stringN6constrS29103;
+          return _M0FP37xmatrix8hub__mbt15doc__connectors17dt__parse__stringN6constrS29106;
         } else {
           _M0IPB13StringBuilderPB6Logger11write__char(sb, u);
           i = i + 1 | 0;
@@ -66013,11 +66022,11 @@ function _M0FP37xmatrix8hub__mbt15doc__connectors17dt__parse__string(p) {
 function _M0FP37xmatrix8hub__mbt15doc__connectors16dt__parse__value(p, depth) {
   p.tokens = p.tokens + 1 | 0;
   if (depth > 8 || p.tokens > 4096) {
-    return _M0FP37xmatrix8hub__mbt15doc__connectors16dt__parse__valueN6constrS29122;
+    return _M0FP37xmatrix8hub__mbt15doc__connectors16dt__parse__valueN6constrS29125;
   }
   _M0FP37xmatrix8hub__mbt15doc__connectors12dt__skip__ws(p);
   if (p.at >= p.len) {
-    return _M0FP37xmatrix8hub__mbt15doc__connectors16dt__parse__valueN6constrS29123;
+    return _M0FP37xmatrix8hub__mbt15doc__connectors16dt__parse__valueN6constrS29126;
   }
   const _p = p.source;
   const _p$2 = p.at;
@@ -66084,7 +66093,7 @@ function _M0FP37xmatrix8hub__mbt15doc__connectors16dt__parse__value(p, depth) {
           _tmp$3 = _tmp$4;
         }
         if (_tmp$3) {
-          return _M0FP37xmatrix8hub__mbt15doc__connectors16dt__parse__valueN6constrS29124;
+          return _M0FP37xmatrix8hub__mbt15doc__connectors16dt__parse__valueN6constrS29127;
         }
         p.at = p.at + 1 | 0;
         const _bind$3 = _M0FP37xmatrix8hub__mbt15doc__connectors16dt__parse__value(p, depth + 1 | 0);
@@ -66100,7 +66109,7 @@ function _M0FP37xmatrix8hub__mbt15doc__connectors16dt__parse__value(p, depth) {
         _M0MPB3Map3setGsRPC14json4JsonE(obj, key, val);
         _M0FP37xmatrix8hub__mbt15doc__connectors12dt__skip__ws(p);
         if (p.at >= p.len) {
-          return _M0FP37xmatrix8hub__mbt15doc__connectors16dt__parse__valueN6constrS29125;
+          return _M0FP37xmatrix8hub__mbt15doc__connectors16dt__parse__valueN6constrS29128;
         }
         const _p$3 = p.source;
         const _p$4 = p.at;
@@ -66110,7 +66119,7 @@ function _M0FP37xmatrix8hub__mbt15doc__connectors16dt__parse__value(p, depth) {
           return new _M0DTPB6ResultGRPC14json4JsonRP37xmatrix8hub__mbt15doc__connectors5DtErrE2Ok(new _M0DTPC14json4Json6Object(obj));
         }
         if (next !== 44) {
-          return _M0FP37xmatrix8hub__mbt15doc__connectors16dt__parse__valueN6constrS29126;
+          return _M0FP37xmatrix8hub__mbt15doc__connectors16dt__parse__valueN6constrS29129;
         }
         _tmp$2 = fields + 1 | 0;
         continue;
@@ -66118,7 +66127,7 @@ function _M0FP37xmatrix8hub__mbt15doc__connectors16dt__parse__value(p, depth) {
         break;
       }
     }
-    return _M0FP37xmatrix8hub__mbt15doc__connectors16dt__parse__valueN6constrS29127;
+    return _M0FP37xmatrix8hub__mbt15doc__connectors16dt__parse__valueN6constrS29130;
   }
   if (c === 91) {
     p.at = p.at + 1 | 0;
@@ -66153,7 +66162,7 @@ function _M0FP37xmatrix8hub__mbt15doc__connectors16dt__parse__value(p, depth) {
         _M0MPC15array5Array4pushGRP37xmatrix8hub__mbt16domain__policies15TextReplacementE(arr, val);
         _M0FP37xmatrix8hub__mbt15doc__connectors12dt__skip__ws(p);
         if (p.at >= p.len) {
-          return _M0FP37xmatrix8hub__mbt15doc__connectors16dt__parse__valueN6constrS29128;
+          return _M0FP37xmatrix8hub__mbt15doc__connectors16dt__parse__valueN6constrS29131;
         }
         const _p$3 = p.source;
         const _p$4 = p.at;
@@ -66163,7 +66172,7 @@ function _M0FP37xmatrix8hub__mbt15doc__connectors16dt__parse__value(p, depth) {
           return new _M0DTPB6ResultGRPC14json4JsonRP37xmatrix8hub__mbt15doc__connectors5DtErrE2Ok(new _M0DTPC14json4Json5Array(arr));
         }
         if (next !== 44) {
-          return _M0FP37xmatrix8hub__mbt15doc__connectors16dt__parse__valueN6constrS29129;
+          return _M0FP37xmatrix8hub__mbt15doc__connectors16dt__parse__valueN6constrS29132;
         }
         _tmp$2 = entries + 1 | 0;
         continue;
@@ -66171,7 +66180,7 @@ function _M0FP37xmatrix8hub__mbt15doc__connectors16dt__parse__value(p, depth) {
         break;
       }
     }
-    return _M0FP37xmatrix8hub__mbt15doc__connectors16dt__parse__valueN6constrS29130;
+    return _M0FP37xmatrix8hub__mbt15doc__connectors16dt__parse__valueN6constrS29133;
   }
   if (_M0FP37xmatrix8hub__mbt15doc__connectors16starts__with__at(p.source, p.at, "true")) {
     p.at = p.at + 4 | 0;
@@ -66192,7 +66201,7 @@ function _M0FP37xmatrix8hub__mbt15doc__connectors16dt__parse__value(p, depth) {
     p.at = p.at + 1 | 0;
   }
   if (p.at >= p.len) {
-    return _M0FP37xmatrix8hub__mbt15doc__connectors16dt__parse__valueN6constrS29131;
+    return _M0FP37xmatrix8hub__mbt15doc__connectors16dt__parse__valueN6constrS29134;
   }
   const _p$5 = p.source;
   const _p$6 = p.at;
@@ -66220,13 +66229,13 @@ function _M0FP37xmatrix8hub__mbt15doc__connectors16dt__parse__value(p, depth) {
         }
       }
     } else {
-      return _M0FP37xmatrix8hub__mbt15doc__connectors16dt__parse__valueN6constrS29132;
+      return _M0FP37xmatrix8hub__mbt15doc__connectors16dt__parse__valueN6constrS29135;
     }
   }
   const token = _M0FP37xmatrix8hub__mbt15doc__connectors8sub__str(p.source, start, p.at);
   const _bind = _M0FP37xmatrix8hub__mbt15doc__connectors20parse__int64__strict(token);
   if (_bind === undefined) {
-    return _M0FP37xmatrix8hub__mbt15doc__connectors16dt__parse__valueN6constrS29134;
+    return _M0FP37xmatrix8hub__mbt15doc__connectors16dt__parse__valueN6constrS29137;
   } else {
     const _Some = _bind;
     const _n = _Some;
@@ -66235,13 +66244,13 @@ function _M0FP37xmatrix8hub__mbt15doc__connectors16dt__parse__value(p, depth) {
       const _p$8 = undefined;
       return new _M0DTPB6ResultGRPC14json4JsonRP37xmatrix8hub__mbt15doc__connectors5DtErrE2Ok(new _M0DTPC14json4Json6Number(_p$7, _p$8));
     } else {
-      return _M0FP37xmatrix8hub__mbt15doc__connectors16dt__parse__valueN6constrS29133;
+      return _M0FP37xmatrix8hub__mbt15doc__connectors16dt__parse__valueN6constrS29136;
     }
   }
 }
 function _M0FP37xmatrix8hub__mbt15doc__connectors30dt__structured__json__internal(source) {
   if (_M0FP37xmatrix8hub__mbt15doc__connectors18utf8__byte__length(source) > 65536) {
-    return _M0FP37xmatrix8hub__mbt15doc__connectors30dt__structured__json__internalN6constrS29174;
+    return _M0FP37xmatrix8hub__mbt15doc__connectors30dt__structured__json__internalN6constrS29177;
   }
   const p = new _M0TP37xmatrix8hub__mbt15doc__connectors8DtParser(source, source.length, 0, 0);
   const _bind = _M0FP37xmatrix8hub__mbt15doc__connectors16dt__parse__value(p, 0);
@@ -66256,7 +66265,7 @@ function _M0FP37xmatrix8hub__mbt15doc__connectors30dt__structured__json__interna
   }
   _M0FP37xmatrix8hub__mbt15doc__connectors12dt__skip__ws(p);
   if (p.at !== p.len) {
-    return _M0FP37xmatrix8hub__mbt15doc__connectors30dt__structured__json__internalN6constrS29175;
+    return _M0FP37xmatrix8hub__mbt15doc__connectors30dt__structured__json__internalN6constrS29178;
   }
   return new _M0DTPB6ResultGRPC14json4JsonRP37xmatrix8hub__mbt15doc__connectors5DtErrE2Ok(parsed);
 }
@@ -66410,7 +66419,7 @@ function _M0FP37xmatrix8hub__mbt15doc__connectors15dt__event__time(val, now) {
   const text = _M0FP37xmatrix8hub__mbt15doc__connectors24dt__json__to__js__string(val);
   const len = text.length;
   if (len !== 10 && len !== 13 || ((0 >>> 0 < text.length ? text.charCodeAt(0) : $oob()) < 49 || (0 >>> 0 < text.length ? text.charCodeAt(0) : $oob()) > 57)) {
-    return _M0FP37xmatrix8hub__mbt15doc__connectors15dt__event__timeN6constrS29222;
+    return _M0FP37xmatrix8hub__mbt15doc__connectors15dt__event__timeN6constrS29225;
   }
   let _tmp = 1;
   while (true) {
@@ -66418,7 +66427,7 @@ function _M0FP37xmatrix8hub__mbt15doc__connectors15dt__event__time(val, now) {
     if (i < len) {
       const _p = i >>> 0 < text.length ? text.charCodeAt(i) : $oob();
       if (!(_p >= 48 && _p <= 57)) {
-        return _M0FP37xmatrix8hub__mbt15doc__connectors15dt__event__timeN6constrS29223;
+        return _M0FP37xmatrix8hub__mbt15doc__connectors15dt__event__timeN6constrS29226;
       }
       _tmp = i + 1 | 0;
       continue;
@@ -66429,7 +66438,7 @@ function _M0FP37xmatrix8hub__mbt15doc__connectors15dt__event__time(val, now) {
   const _bind = _M0FP37xmatrix8hub__mbt15doc__connectors20parse__int64__strict(text);
   let parsed;
   if (_bind === undefined) {
-    return _M0FP37xmatrix8hub__mbt15doc__connectors15dt__event__timeN6constrS29224;
+    return _M0FP37xmatrix8hub__mbt15doc__connectors15dt__event__timeN6constrS29227;
   } else {
     const _Some = _bind;
     const _n = _Some;
@@ -66437,7 +66446,7 @@ function _M0FP37xmatrix8hub__mbt15doc__connectors15dt__event__time(val, now) {
   }
   const at = len === 10 ? parsed * 1000 : parsed;
   if (at < now - 600000 || at > now + 30000) {
-    return _M0FP37xmatrix8hub__mbt15doc__connectors15dt__event__timeN6constrS29225;
+    return _M0FP37xmatrix8hub__mbt15doc__connectors15dt__event__timeN6constrS29228;
   }
   return new _M0DTPB6ResultGdRP37xmatrix8hub__mbt15doc__connectors5DtErrE2Ok(at);
 }
@@ -66459,7 +66468,7 @@ function _M0FP37xmatrix8hub__mbt15doc__connectors22dt__parse__identifiers(val, d
       }
       break _L;
     }
-    return _M0FP37xmatrix8hub__mbt15doc__connectors22dt__parse__identifiersN6constrS29237;
+    return _M0FP37xmatrix8hub__mbt15doc__connectors22dt__parse__identifiersN6constrS29240;
   }
   const _bind = _M0FP37xmatrix8hub__mbt15doc__connectors30dt__structured__json__internal(raw);
   let list;
@@ -66470,7 +66479,7 @@ function _M0FP37xmatrix8hub__mbt15doc__connectors22dt__parse__identifiers(val, d
       const _Array = _x;
       list = _Array._0;
     } else {
-      return _M0FP37xmatrix8hub__mbt15doc__connectors22dt__parse__identifiersN6constrS29238;
+      return _M0FP37xmatrix8hub__mbt15doc__connectors22dt__parse__identifiersN6constrS29241;
     }
   } else {
     const _Err = _bind;
@@ -66478,7 +66487,7 @@ function _M0FP37xmatrix8hub__mbt15doc__connectors22dt__parse__identifiers(val, d
     return new _M0DTPB6ResultGRPB5ArrayGRPC14json4JsonERP37xmatrix8hub__mbt15doc__connectors5DtErrE3Err(_e);
   }
   if (list.len > 1000) {
-    return _M0FP37xmatrix8hub__mbt15doc__connectors22dt__parse__identifiersN6constrS29239;
+    return _M0FP37xmatrix8hub__mbt15doc__connectors22dt__parse__identifiersN6constrS29242;
   }
   const _bind$2 = [];
   const seen = _M0MPB3Map3MapGsbE(new _M0TPB9ArrayViewGUsbEE(_bind$2, 0, 0), undefined);
@@ -66495,11 +66504,11 @@ function _M0FP37xmatrix8hub__mbt15doc__connectors22dt__parse__identifiers(val, d
         const _String = item;
         id = _String._0;
       } else {
-        return _M0FP37xmatrix8hub__mbt15doc__connectors22dt__parse__identifiersN6constrS29240;
+        return _M0FP37xmatrix8hub__mbt15doc__connectors22dt__parse__identifiersN6constrS29243;
       }
       const valid = departments ? _M0FP37xmatrix8hub__mbt15doc__connectors22is__pos__digits__1__16(id) : _M0FP37xmatrix8hub__mbt15doc__connectors20is__dingtalk__member(id);
       if (!valid || (_M0FP37xmatrix8hub__mbt15doc__connectors12ascii__lower(id) === "@all" || _M0MPB3Map8containsGsbE(seen, id))) {
-        return _M0FP37xmatrix8hub__mbt15doc__connectors22dt__parse__identifiersN6constrS29241;
+        return _M0FP37xmatrix8hub__mbt15doc__connectors22dt__parse__identifiersN6constrS29244;
       }
       _M0MPB3Map3setGsbE(seen, id, true);
       _M0MPC15array5Array4pushGRP37xmatrix8hub__mbt16domain__policies15TextReplacementE(out, new _M0DTPC14json4Json6String(id));
@@ -66700,7 +66709,7 @@ function _M0FP37xmatrix8hub__mbt15doc__connectors33parse__dingtalk__sync__http__
         const biz_id = _M0FP37xmatrix8hub__mbt15doc__connectors24dt__json__to__js__string(_M0MPB3Map3getGsRPC14json4JsonE(row, "biz_id"));
         const biz_type = _M0FP37xmatrix8hub__mbt15doc__connectors11j__get__num(row, "biz_type");
         const sync_action = _M0FP37xmatrix8hub__mbt15doc__connectors24dt__json__to__js__string(_M0MPB3Map3getGsRPC14json4JsonE(body, "syncAction"));
-        if (_M0IPC16option6OptionPB2Eq5equalGdE(biz_type, _M0FP37xmatrix8hub__mbt15doc__connectors33parse__dingtalk__sync__http__jsonN6constrS29277) && event_type === "SYNC_HTTP_PUSH_HIGH") {
+        if (_M0IPC16option6OptionPB2Eq5equalGdE(biz_type, _M0FP37xmatrix8hub__mbt15doc__connectors33parse__dingtalk__sync__http__jsonN6constrS29280) && event_type === "SYNC_HTTP_PUSH_HIGH") {
           let _tmp$3;
           if (!(corp_id === developer_corp_id)) {
             _tmp$3 = true;
@@ -66763,7 +66772,7 @@ function _M0FP37xmatrix8hub__mbt15doc__connectors33parse__dingtalk__sync__http__
           _M0MPC15array5Array4pushGRP37xmatrix8hub__mbt16domain__policies15TextReplacementE(events, new _M0DTPC14json4Json6Object(ev));
           break _L;
         }
-        if (_M0IPC16option6OptionPB2Eq5equalGdE(biz_type, _M0FP37xmatrix8hub__mbt15doc__connectors33parse__dingtalk__sync__http__jsonN6constrS29278) && event_type === "SYNC_HTTP_PUSH_HIGH") {
+        if (_M0IPC16option6OptionPB2Eq5equalGdE(biz_type, _M0FP37xmatrix8hub__mbt15doc__connectors33parse__dingtalk__sync__http__jsonN6constrS29281) && event_type === "SYNC_HTTP_PUSH_HIGH") {
           if (sync_action === "org_micro_app_stop" || (sync_action === "org_micro_app_restore" || sync_action === "org_micro_app_remove")) {
             const _bind$12 = _M0FP37xmatrix8hub__mbt15doc__connectors30dt__parse__safe__pos__int__str(biz_id);
             let app_id;
@@ -66871,7 +66880,7 @@ function _M0FP37xmatrix8hub__mbt15doc__connectors33parse__dingtalk__sync__http__
           _M0MPC15array5Array4pushGRP37xmatrix8hub__mbt16domain__policies15TextReplacementE(events, new _M0DTPC14json4Json6Object(ev));
           break _L;
         }
-        if (_M0IPC16option6OptionPB2Eq5equalGdE(biz_type, _M0FP37xmatrix8hub__mbt15doc__connectors33parse__dingtalk__sync__http__jsonN6constrS29279) && event_type === "SYNC_HTTP_PUSH_HIGH") {
+        if (_M0IPC16option6OptionPB2Eq5equalGdE(biz_type, _M0FP37xmatrix8hub__mbt15doc__connectors33parse__dingtalk__sync__http__jsonN6constrS29282) && event_type === "SYNC_HTTP_PUSH_HIGH") {
           let _tmp$3;
           if (!(biz_id === suite_id)) {
             _tmp$3 = true;
@@ -66927,7 +66936,7 @@ function _M0FP37xmatrix8hub__mbt15doc__connectors33parse__dingtalk__sync__http__
           _M0MPC15array5Array4pushGRP37xmatrix8hub__mbt16domain__policies15TextReplacementE(events, new _M0DTPC14json4Json6Object(ev));
           break _L;
         }
-        if (_M0IPC16option6OptionPB2Eq5equalGdE(biz_type, _M0FP37xmatrix8hub__mbt15doc__connectors33parse__dingtalk__sync__http__jsonN6constrS29280) && event_type === "SYNC_HTTP_PUSH_MEDIUM") {
+        if (_M0IPC16option6OptionPB2Eq5equalGdE(biz_type, _M0FP37xmatrix8hub__mbt15doc__connectors33parse__dingtalk__sync__http__jsonN6constrS29283) && event_type === "SYNC_HTTP_PUSH_MEDIUM") {
           let _tmp$3;
           if (!_M0FP37xmatrix8hub__mbt15doc__connectors20is__dingtalk__member(biz_id)) {
             _tmp$3 = true;
@@ -67665,7 +67674,7 @@ function _M0FP37xmatrix8hub__mbt15doc__connectors40is__collaborative__editable__
   } else {
     const _Some = _bind$4;
     const _meta = _Some;
-    if (_M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt15doc__connectors11j__get__str(_meta, "provenance"), _M0FP37xmatrix8hub__mbt15doc__connectors40is__collaborative__editable__chunk__jsonN6constrS29597) || _M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt15doc__connectors12j__get__bool(_meta, "isEvent"), _M0FP37xmatrix8hub__mbt15doc__connectors40is__collaborative__editable__chunk__jsonN6constrS29598)) {
+    if (_M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt15doc__connectors11j__get__str(_meta, "provenance"), _M0FP37xmatrix8hub__mbt15doc__connectors40is__collaborative__editable__chunk__jsonN6constrS29600) || _M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt15doc__connectors12j__get__bool(_meta, "isEvent"), _M0FP37xmatrix8hub__mbt15doc__connectors40is__collaborative__editable__chunk__jsonN6constrS29601)) {
       return false;
     }
     const _bind$5 = _M0MPB3Map3getGsRPC14json4JsonE(_meta, "xmatrixQuestionnaire");
@@ -67683,7 +67692,7 @@ function _M0FP37xmatrix8hub__mbt15doc__connectors40is__collaborative__editable__
 function _M0FP37xmatrix8hub__mbt15doc__connectors31locate__unique__text__span__mbt(text, needle, has_before, context_before, has_after, context_after) {
   const nlen = needle.length;
   if (nlen === 0) {
-    return _M0FP37xmatrix8hub__mbt15doc__connectors31locate__unique__text__span__mbtN6recordS29618;
+    return _M0FP37xmatrix8hub__mbt15doc__connectors31locate__unique__text__span__mbtN6recordS29621;
   }
   const tlen = text.length;
   const matches = new _M0TPB5ArrayGiE([], 0);
@@ -67718,7 +67727,7 @@ function _M0FP37xmatrix8hub__mbt15doc__connectors31locate__unique__text__span__m
     }
   }
   if (matches.len === 0) {
-    return _M0FP37xmatrix8hub__mbt15doc__connectors31locate__unique__text__span__mbtN6recordS29619;
+    return _M0FP37xmatrix8hub__mbt15doc__connectors31locate__unique__text__span__mbtN6recordS29622;
   }
   if (matches.len > 1) {
     return new _M0TP37xmatrix8hub__mbt15doc__connectors20UniqueTextSpanResult(false, "ambiguous_match", 0, 0, matches.len);
@@ -67809,7 +67818,7 @@ function _M0FP37xmatrix8hub__mbt15doc__connectors33prepare__window__token__align
 function _M0FP37xmatrix8hub__mbt15doc__connectors31find__chunk__indices__for__span(chunk_starts, chunk_ends, start_doc, end_doc) {
   const n = chunk_starts.length;
   if (n === 0) {
-    return _M0FP37xmatrix8hub__mbt15doc__connectors31find__chunk__indices__for__spanN6recordS29656;
+    return _M0FP37xmatrix8hub__mbt15doc__connectors31find__chunk__indices__for__spanN6recordS29659;
   }
   let start_idx = 0;
   let _tmp = 0;
@@ -67990,7 +67999,7 @@ function _M0FP37xmatrix8hub__mbt15doc__connectors40project__channel__document__w
         if (recalled && (!deleted && (message_id.length > 0 && editable))) {
           recalled_carrier = message_id;
         }
-        if (_M0IP016_24default__implPB2Eq10not__equalGObE(_M0FP37xmatrix8hub__mbt15doc__connectors12j__get__bool(msg, "visible"), _M0FP37xmatrix8hub__mbt15doc__connectors40project__channel__document__window__jsonN6constrS29692)) {
+        if (_M0IP016_24default__implPB2Eq10not__equalGObE(_M0FP37xmatrix8hub__mbt15doc__connectors12j__get__bool(msg, "visible"), _M0FP37xmatrix8hub__mbt15doc__connectors40project__channel__document__window__jsonN6constrS29695)) {
           break _L$2;
         }
         if (chunks.len > 0) {
@@ -68090,7 +68099,7 @@ function _M0FP37xmatrix8hub__mbt15doc__connectors40project__channel__document__w
             break;
           }
         }
-        const has_attachments = _M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt15doc__connectors12j__get__bool(msg, "hasAttachments"), _M0FP37xmatrix8hub__mbt15doc__connectors40project__channel__document__window__jsonN6constrS29693) || raw_atts.len > 0;
+        const has_attachments = _M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt15doc__connectors12j__get__bool(msg, "hasAttachments"), _M0FP37xmatrix8hub__mbt15doc__connectors40project__channel__document__window__jsonN6constrS29696) || raw_atts.len > 0;
         const transclusions = _M0MPC16option6Option10unwrap__orGlE(_M0FP37xmatrix8hub__mbt15doc__connectors11j__get__arr(msg, "transclusions"), new _M0TPB5ArrayGRPC14json4JsonE([], 0));
         const _bind$5 = _M0FP37xmatrix8hub__mbt15doc__connectors11j__get__num(msg, "entityVersion");
         let entity_version;
@@ -68311,15 +68320,15 @@ function _M0FP37xmatrix8hub__mbt15doc__connectors25resolve__endpoint__offset(chu
       const _Some = _bind$2;
       const _doff = _Some._0;
       if (has_older && !has_validated_token) {
-        return _M0FP37xmatrix8hub__mbt15doc__connectors25resolve__endpoint__offsetN6constrS29830;
+        return _M0FP37xmatrix8hub__mbt15doc__connectors25resolve__endpoint__offsetN6constrS29833;
       }
       const shifted = offset_shift + 0 + _doff;
       if (!_M0FP37xmatrix8hub__mbt15doc__connectors21is__safe__int__double(shifted) || (shifted < slice_start + 0 || shifted > slice_end + 0)) {
-        return _M0FP37xmatrix8hub__mbt15doc__connectors25resolve__endpoint__offsetN6constrS29831;
+        return _M0FP37xmatrix8hub__mbt15doc__connectors25resolve__endpoint__offsetN6constrS29834;
       }
       return new _M0DTPB6ResultGiUssEE2Ok(_M0MPC16double6Double7to__int(shifted));
     } else {
-      return _M0FP37xmatrix8hub__mbt15doc__connectors25resolve__endpoint__offsetN6constrS29833;
+      return _M0FP37xmatrix8hub__mbt15doc__connectors25resolve__endpoint__offsetN6constrS29836;
     }
   } else {
     const _Some = _bind;
@@ -68355,7 +68364,7 @@ function _M0FP37xmatrix8hub__mbt15doc__connectors25resolve__endpoint__offset(chu
     const c_start = _M0MPC16double6Double7to__int(_M0MPC16option6Option10unwrap__orGdE(_M0FP37xmatrix8hub__mbt15doc__connectors11j__get__num(chunk, "start"), 0));
     const c_end = _M0MPC16double6Double7to__int(_M0MPC16option6Option10unwrap__orGdE(_M0FP37xmatrix8hub__mbt15doc__connectors11j__get__num(chunk, "end"), 0));
     if (!_M0FP37xmatrix8hub__mbt15doc__connectors21is__safe__int__double(local_d) || (local_d < 0 || (local_d > body_len + 0 || (c_start < slice_start || c_end > slice_end)))) {
-      return _M0FP37xmatrix8hub__mbt15doc__connectors25resolve__endpoint__offsetN6constrS29827;
+      return _M0FP37xmatrix8hub__mbt15doc__connectors25resolve__endpoint__offsetN6constrS29830;
     }
     const doc_offset = c_start + _M0MPC16double6Double7to__int(local_d) | 0;
     const _bind$5 = _M0FP37xmatrix8hub__mbt15doc__connectors11j__get__num(endpoint, "docOffset");
@@ -68363,13 +68372,13 @@ function _M0FP37xmatrix8hub__mbt15doc__connectors25resolve__endpoint__offset(chu
       const _Some$2 = _bind$5;
       const _doff = _Some$2._0;
       if (offset_shift + 0 + _doff !== doc_offset + 0) {
-        return _M0FP37xmatrix8hub__mbt15doc__connectors25resolve__endpoint__offsetN6constrS29828;
+        return _M0FP37xmatrix8hub__mbt15doc__connectors25resolve__endpoint__offsetN6constrS29831;
       }
     }
     return new _M0DTPB6ResultGiUssEE2Ok(doc_offset);
   }
 }
-function _M0FP37xmatrix8hub__mbt15doc__connectors36plan__locate__document__anchor__jsonN9err__respS29865(code, msg) {
+function _M0FP37xmatrix8hub__mbt15doc__connectors36plan__locate__document__anchor__jsonN9err__respS29868(code, msg) {
   const _bind = [];
   const m = _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind, 0, 0), undefined);
   _M0MPB3Map3setGsRPC14json4JsonE(m, "ok", _M0DTPC14json4Json5False__);
@@ -68396,11 +68405,11 @@ function _M0FP37xmatrix8hub__mbt15doc__connectors36plan__locate__document__ancho
       }
       break _L;
     }
-    return _M0FP37xmatrix8hub__mbt15doc__connectors36plan__locate__document__anchor__jsonN9err__respS29865("target_not_found", "Document has no visible content yet.");
+    return _M0FP37xmatrix8hub__mbt15doc__connectors36plan__locate__document__anchor__jsonN9err__respS29868("target_not_found", "Document has no visible content yet.");
   }
   const chunks_arr = _M0MPC16option6Option10unwrap__orGlE(_M0FP37xmatrix8hub__mbt15doc__connectors11j__get__arr(win, "chunks"), new _M0TPB5ArrayGRPC14json4JsonE([], 0));
   if (chunks_arr.len === 0) {
-    return _M0FP37xmatrix8hub__mbt15doc__connectors36plan__locate__document__anchor__jsonN9err__respS29865("target_not_found", "Document has no visible content yet.");
+    return _M0FP37xmatrix8hub__mbt15doc__connectors36plan__locate__document__anchor__jsonN9err__respS29868("target_not_found", "Document has no visible content yet.");
   }
   const chunks = new _M0TPB5ArrayGRPB3MapGsRPC14json4JsonEE([], 0);
   const _bind = chunks_arr.len;
@@ -68500,7 +68509,7 @@ function _M0FP37xmatrix8hub__mbt15doc__connectors36plan__locate__document__ancho
       const _x = _Err._0;
       const _code = _x._0;
       const _msg = _x._1;
-      return _M0FP37xmatrix8hub__mbt15doc__connectors36plan__locate__document__anchor__jsonN9err__respS29865(_code, _msg);
+      return _M0FP37xmatrix8hub__mbt15doc__connectors36plan__locate__document__anchor__jsonN9err__respS29868(_code, _msg);
     }
     const _bind$8 = _M0FP37xmatrix8hub__mbt15doc__connectors25resolve__endpoint__offset(chunks, has_older, focus_ep, offset_shift, has_validated_token, slice_start, slice_end);
     let b;
@@ -68512,7 +68521,7 @@ function _M0FP37xmatrix8hub__mbt15doc__connectors36plan__locate__document__ancho
       const _x = _Err._0;
       const _code = _x._0;
       const _msg = _x._1;
-      return _M0FP37xmatrix8hub__mbt15doc__connectors36plan__locate__document__anchor__jsonN9err__respS29865(_code, _msg);
+      return _M0FP37xmatrix8hub__mbt15doc__connectors36plan__locate__document__anchor__jsonN9err__respS29868(_code, _msg);
     }
     const quotes = new _M0TPB5ArrayGRPC14json4JsonE([], 0);
     const _bind$9 = _M0FP37xmatrix8hub__mbt15doc__connectors11j__get__str(_range, "quote");
@@ -68569,7 +68578,7 @@ function _M0FP37xmatrix8hub__mbt15doc__connectors36plan__locate__document__ancho
       const found = _M0FP37xmatrix8hub__mbt15doc__connectors31locate__unique__text__span__mbt(target_text, _quote, !(cb === undefined), _M0MPC16option6Option10unwrap__orGlE(cb, ""), !(ca === undefined), _M0MPC16option6Option10unwrap__orGlE(ca, ""));
       if (!found.ok) {
         const msg = found.code === "ambiguous_match" ? "Quote matches multiple passages in the document; include more surrounding text." : "Quote was not found in the current document window.";
-        return _M0FP37xmatrix8hub__mbt15doc__connectors36plan__locate__document__anchor__jsonN9err__respS29865(found.code, msg);
+        return _M0FP37xmatrix8hub__mbt15doc__connectors36plan__locate__document__anchor__jsonN9err__respS29868(found.code, msg);
       }
       const _bind$7 = [];
       const out = _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind$7, 0, 0), undefined);
@@ -68589,14 +68598,14 @@ function _M0FP37xmatrix8hub__mbt15doc__connectors36plan__locate__document__ancho
     }
   }
   if (has_older && !has_validated_token) {
-    return _M0FP37xmatrix8hub__mbt15doc__connectors36plan__locate__document__anchor__jsonN9err__respS29865("window_mismatch", "Bare docOffset on a paginated document window requires windowToken so offsets never bind to the wrong passage.");
+    return _M0FP37xmatrix8hub__mbt15doc__connectors36plan__locate__document__anchor__jsonN9err__respS29868("window_mismatch", "Bare docOffset on a paginated document window requires windowToken so offsets never bind to the wrong passage.");
   }
   const q_off = _M0MPC16double6Double7to__int(_M0MPC16option6Option10unwrap__orGdE(_M0FP37xmatrix8hub__mbt15doc__connectors11j__get__num(query, "docOffset"), 0));
   const q_end = _M0MPC16double6Double7to__int(_M0MPC16option6Option10unwrap__orGdE(_M0FP37xmatrix8hub__mbt15doc__connectors11j__get__num(query, "docEnd"), q_off + 0));
   const raw_start = offset_shift + q_off | 0;
   const raw_end = offset_shift + q_end | 0;
   if (has_validated_token && (raw_start < slice_start || (raw_end > slice_end || raw_end < raw_start))) {
-    return _M0FP37xmatrix8hub__mbt15doc__connectors36plan__locate__document__anchor__jsonN9err__respS29865("window_mismatch", "Document offsets exceed the validated windowToken bounds.");
+    return _M0FP37xmatrix8hub__mbt15doc__connectors36plan__locate__document__anchor__jsonN9err__respS29868("window_mismatch", "Document offsets exceed the validated windowToken bounds.");
   }
   const quotes = new _M0TPB5ArrayGRPC14json4JsonE([], 0);
   const _bind$7 = _M0FP37xmatrix8hub__mbt15doc__connectors11j__get__str(query, "quote");
@@ -71012,7 +71021,7 @@ function _M0FP37xmatrix8hub__mbt15doc__connectors23parse__ymd__day__number(date)
 }
 function _M0FP37xmatrix8hub__mbt15doc__connectors33admin__activity__utc__window__mbt(now_ms, days) {
   if (!_M0FP37xmatrix8hub__mbt15doc__connectors18is__finite__double(now_ms) || (Math.abs(now_ms) > 8.64e+15 || (!_M0FP37xmatrix8hub__mbt15doc__connectors21is__safe__int__double(days) || days < 1))) {
-    return _M0FP37xmatrix8hub__mbt15doc__connectors33admin__activity__utc__window__mbtN6recordS30698;
+    return _M0FP37xmatrix8hub__mbt15doc__connectors33admin__activity__utc__window__mbtN6recordS30701;
   }
   const today_day = _M0MPC16double6Double7to__int(_M0MPC16double6Double5floor(now_ms / 86400000));
   const d = _M0MPC16double6Double7to__int(days);
@@ -71026,7 +71035,7 @@ function _M0FP37xmatrix8hub__mbt15doc__connectors33admin__activity__utc__window_
 function _M0FP37xmatrix8hub__mbt15doc__connectors23admin__day__number__mbt(date) {
   const _bind = _M0FP37xmatrix8hub__mbt15doc__connectors23parse__ymd__day__number(date);
   if (_bind === undefined) {
-    return _M0FP37xmatrix8hub__mbt15doc__connectors23admin__day__number__mbtN6recordS30708;
+    return _M0FP37xmatrix8hub__mbt15doc__connectors23admin__day__number__mbtN6recordS30711;
   } else {
     const _Some = _bind;
     const _day = _Some;
@@ -71036,7 +71045,7 @@ function _M0FP37xmatrix8hub__mbt15doc__connectors23admin__day__number__mbt(date)
 function _M0FP37xmatrix8hub__mbt15doc__connectors22admin__day__after__mbt(date) {
   const _bind = _M0FP37xmatrix8hub__mbt15doc__connectors23parse__ymd__day__number(date);
   if (_bind === undefined) {
-    return _M0FP37xmatrix8hub__mbt15doc__connectors22admin__day__after__mbtN6recordS30713;
+    return _M0FP37xmatrix8hub__mbt15doc__connectors22admin__day__after__mbtN6recordS30716;
   } else {
     const _Some = _bind;
     const _day = _Some;
@@ -71552,7 +71561,7 @@ function _M0FP37xmatrix8hub__mbt15doc__connectors19with__signups__json(overview_
   } else {
     const _Some = _bind;
     const _tr = _Some;
-    if (_M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt15doc__connectors12j__get__bool(_tr, "users"), _M0FP37xmatrix8hub__mbt15doc__connectors19with__signups__jsonN6constrS30887)) {
+    if (_M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt15doc__connectors12j__get__bool(_tr, "users"), _M0FP37xmatrix8hub__mbt15doc__connectors19with__signups__jsonN6constrS30890)) {
       return overview_json;
     }
   }
@@ -72217,7 +72226,7 @@ function _M0FP37xmatrix8hub__mbt15doc__connectors40merge__admin__overview__parti
   return _M0MPC14json4Json17stringify_2einner(new _M0DTPC14json4Json6Object(out), false, 0, undefined);
 }
 function _M0FP37xmatrix8hub__mbt16domain__policies21x__expected__category(scheme) {
-  return scheme === "image" ? _M0FP37xmatrix8hub__mbt16domain__policies21x__expected__categoryN6constrS31150 : scheme === "gif" ? _M0FP37xmatrix8hub__mbt16domain__policies21x__expected__categoryN6constrS31151 : scheme === "video" ? _M0FP37xmatrix8hub__mbt16domain__policies21x__expected__categoryN6constrS31152 : undefined;
+  return scheme === "image" ? _M0FP37xmatrix8hub__mbt16domain__policies21x__expected__categoryN6constrS31153 : scheme === "gif" ? _M0FP37xmatrix8hub__mbt16domain__policies21x__expected__categoryN6constrS31154 : scheme === "video" ? _M0FP37xmatrix8hub__mbt16domain__policies21x__expected__categoryN6constrS31155 : undefined;
 }
 function _M0FP37xmatrix8hub__mbt16domain__policies24x__placeholder__category(scheme) {
   const _bind = _M0FP37xmatrix8hub__mbt16domain__policies21x__expected__category(scheme);
@@ -72968,7 +72977,7 @@ function _M0FP37xmatrix8hub__mbt16domain__policies19write__json__string(buf, s) 
   }
   _M0IPB13StringBuilderPB6Logger11write__char(buf, 34);
 }
-function _M0FP37xmatrix8hub__mbt16domain__policies16x__parse__inlineN12append__spanS31292(_env, slice, style, link_url) {
+function _M0FP37xmatrix8hub__mbt16domain__policies16x__parse__inlineN12append__spanS31295(_env, slice, style, link_url) {
   const styles = _env._4;
   const entities_out = _env._3;
   const out_len = _env._2;
@@ -73088,7 +73097,7 @@ function _M0FP37xmatrix8hub__mbt16domain__policies16x__parse__inline(raw, entiti
           if (close_paren > (close_br + 2 | 0)) {
             const url = _M0FP37xmatrix8hub__mbt16domain__policies8trim__js(_M0FP37xmatrix8hub__mbt16domain__policies10slice__str(raw, close_br + 2 | 0, close_paren));
             if (_M0FP37xmatrix8hub__mbt16domain__policies16x__is__http__url(url)) {
-              _M0FP37xmatrix8hub__mbt16domain__policies16x__parse__inlineN12append__spanS31292(_env, _M0FP37xmatrix8hub__mbt16domain__policies10slice__str(raw, i + 1 | 0, close_br), undefined, url);
+              _M0FP37xmatrix8hub__mbt16domain__policies16x__parse__inlineN12append__spanS31295(_env, _M0FP37xmatrix8hub__mbt16domain__policies10slice__str(raw, i + 1 | 0, close_br), undefined, url);
               i = close_paren + 1 | 0;
               continue;
             }
@@ -73109,7 +73118,7 @@ function _M0FP37xmatrix8hub__mbt16domain__policies16x__parse__inline(raw, entiti
       if ((i + 1 | 0) < len) {
         const _tmp$3 = i + 1 | 0;
         const c2 = _tmp$3 >>> 0 < raw.length ? raw.charCodeAt(_tmp$3) : $oob();
-        two_style = c === 42 && c2 === 42 || c === 95 && c2 === 95 ? _M0FP37xmatrix8hub__mbt16domain__policies16x__parse__inlineN6constrS31293 : c === 126 && c2 === 126 ? _M0FP37xmatrix8hub__mbt16domain__policies16x__parse__inlineN6constrS31294 : undefined;
+        two_style = c === 42 && c2 === 42 || c === 95 && c2 === 95 ? _M0FP37xmatrix8hub__mbt16domain__policies16x__parse__inlineN6constrS31296 : c === 126 && c2 === 126 ? _M0FP37xmatrix8hub__mbt16domain__policies16x__parse__inlineN6constrS31297 : undefined;
       } else {
         two_style = undefined;
       }
@@ -73120,7 +73129,7 @@ function _M0FP37xmatrix8hub__mbt16domain__policies16x__parse__inline(raw, entiti
         const marker = _M0FP37xmatrix8hub__mbt16domain__policies10slice__str(raw, i, i + 2 | 0);
         const close = _M0FP37xmatrix8hub__mbt16domain__policies20str__index__of__from(raw, marker, i + 2 | 0);
         if (close > (i + 2 | 0)) {
-          _M0FP37xmatrix8hub__mbt16domain__policies16x__parse__inlineN12append__spanS31292(_env, _M0FP37xmatrix8hub__mbt16domain__policies10slice__str(raw, i + 2 | 0, close), _st, undefined);
+          _M0FP37xmatrix8hub__mbt16domain__policies16x__parse__inlineN12append__spanS31295(_env, _M0FP37xmatrix8hub__mbt16domain__policies10slice__str(raw, i + 2 | 0, close), _st, undefined);
           i = close + 2 | 0;
           continue;
         }
@@ -73138,7 +73147,7 @@ function _M0FP37xmatrix8hub__mbt16domain__policies16x__parse__inline(raw, entiti
             _tmp$4 = false;
           }
           if (_tmp$4) {
-            _M0FP37xmatrix8hub__mbt16domain__policies16x__parse__inlineN12append__spanS31292(_env, _M0FP37xmatrix8hub__mbt16domain__policies10slice__str(raw, i + 1 | 0, close), _M0FP37xmatrix8hub__mbt16domain__policies16x__parse__inlineN6constrS31295, undefined);
+            _M0FP37xmatrix8hub__mbt16domain__policies16x__parse__inlineN12append__spanS31295(_env, _M0FP37xmatrix8hub__mbt16domain__policies10slice__str(raw, i + 1 | 0, close), _M0FP37xmatrix8hub__mbt16domain__policies16x__parse__inlineN6constrS31298, undefined);
             i = close + 1 | 0;
             continue;
           }
@@ -73308,7 +73317,7 @@ function _M0FP37xmatrix8hub__mbt16domain__policies10join__strs(parts, sep) {
 function _M0FP37xmatrix8hub__mbt16domain__policies16to__fixed__array(arr) {
   return _M0MPC15array10FixedArray11from__arrayGRP37xmatrix8hub__mbt12agent__ports23MbtClearedChannelDraftsE(new _M0TPB9ArrayViewGsE(arr.buf, 0, arr.len));
 }
-function _M0FP37xmatrix8hub__mbt16domain__policies29compile__x__article__markdownN17push__text__blockS31372(_env, block_type, raw) {
+function _M0FP37xmatrix8hub__mbt16domain__policies29compile__x__article__markdownN17push__text__blockS31375(_env, block_type, raw) {
   const entities = _env._1;
   const blocks = _env._0;
   const _bind = _M0FP37xmatrix8hub__mbt16domain__policies16x__parse__inline(_M0FP37xmatrix8hub__mbt16domain__policies8trim__js(raw), entities);
@@ -73320,7 +73329,7 @@ function _M0FP37xmatrix8hub__mbt16domain__policies29compile__x__article__markdow
   }
   _M0MPC15array5Array4pushGRP37xmatrix8hub__mbt16domain__policies15TextReplacementE(blocks, new _M0TP37xmatrix8hub__mbt16domain__policies6XBlock(_text, block_type, _styles, _ent_ranges));
 }
-function _M0FP37xmatrix8hub__mbt16domain__policies29compile__x__article__markdownN12push__atomicS31373(_env, entity_type, mutability, data_json, text) {
+function _M0FP37xmatrix8hub__mbt16domain__policies29compile__x__article__markdownN12push__atomicS31376(_env, entity_type, mutability, data_json, text) {
   const entities = _env._1;
   const blocks = _env._0;
   const key = _M0FP37xmatrix8hub__mbt16domain__policies14x__add__entity(entities, entity_type, mutability, data_json);
@@ -73504,7 +73513,7 @@ function _M0FP37xmatrix8hub__mbt16domain__policies29compile__x__article__markdow
         dbuf.val = `${dbuf.val}${_p}`;
         _M0FP37xmatrix8hub__mbt16domain__policies19write__json__string(dbuf, fenced);
         _M0IPB13StringBuilderPB6Logger11write__char(dbuf, 125);
-        _M0FP37xmatrix8hub__mbt16domain__policies29compile__x__article__markdownN12push__atomicS31373(_env$2, "markdown", "mutable", dbuf.val, " ");
+        _M0FP37xmatrix8hub__mbt16domain__policies29compile__x__article__markdownN12push__atomicS31376(_env$2, "markdown", "mutable", dbuf.val, " ");
         i = i + 1 | 0;
         continue;
       }
@@ -73573,7 +73582,7 @@ function _M0FP37xmatrix8hub__mbt16domain__policies29compile__x__article__markdow
         if (tex.length === 0) {
           return _M0FP37xmatrix8hub__mbt16domain__policies6x__err("LaTeX block in article markdown must be nonempty");
         }
-        _M0FP37xmatrix8hub__mbt16domain__policies29compile__x__article__markdownN12push__atomicS31373(_env$2, "latex", "immutable", "{}", tex);
+        _M0FP37xmatrix8hub__mbt16domain__policies29compile__x__article__markdownN12push__atomicS31376(_env$2, "latex", "immutable", "{}", tex);
         i = i + 1 | 0;
         continue;
       }
@@ -73649,11 +73658,11 @@ function _M0FP37xmatrix8hub__mbt16domain__policies29compile__x__article__markdow
         dbuf.val = `${dbuf.val}${_p}`;
         _M0FP37xmatrix8hub__mbt16domain__policies19write__json__string(dbuf, table);
         _M0IPB13StringBuilderPB6Logger11write__char(dbuf, 125);
-        _M0FP37xmatrix8hub__mbt16domain__policies29compile__x__article__markdownN12push__atomicS31373(_env$2, "markdown", "mutable", dbuf.val, " ");
+        _M0FP37xmatrix8hub__mbt16domain__policies29compile__x__article__markdownN12push__atomicS31376(_env$2, "markdown", "mutable", dbuf.val, " ");
         continue;
       }
       if (_M0FP37xmatrix8hub__mbt16domain__policies20x__is__divider__line(trimmed)) {
-        _M0FP37xmatrix8hub__mbt16domain__policies29compile__x__article__markdownN12push__atomicS31373(_env$2, "divider", "immutable", "{}", " ");
+        _M0FP37xmatrix8hub__mbt16domain__policies29compile__x__article__markdownN12push__atomicS31376(_env$2, "divider", "immutable", "{}", " ");
         i = i + 1 | 0;
         continue;
       }
@@ -73759,7 +73768,7 @@ function _M0FP37xmatrix8hub__mbt16domain__policies29compile__x__article__markdow
           _M0FP37xmatrix8hub__mbt16domain__policies19write__json__string(dbuf, _caption);
         }
         _M0IPB13StringBuilderPB6Logger11write__char(dbuf, 125);
-        _M0FP37xmatrix8hub__mbt16domain__policies29compile__x__article__markdownN12push__atomicS31373(_env$2, "image", "immutable", dbuf.val, " ");
+        _M0FP37xmatrix8hub__mbt16domain__policies29compile__x__article__markdownN12push__atomicS31376(_env$2, "image", "immutable", dbuf.val, " ");
         i = i + 1 | 0;
         continue;
       }
@@ -73773,7 +73782,7 @@ function _M0FP37xmatrix8hub__mbt16domain__policies29compile__x__article__markdow
         dbuf.val = `${dbuf.val}${_p}`;
         _M0FP37xmatrix8hub__mbt16domain__policies19write__json__string(dbuf, _post_id);
         _M0IPB13StringBuilderPB6Logger11write__char(dbuf, 125);
-        _M0FP37xmatrix8hub__mbt16domain__policies29compile__x__article__markdownN12push__atomicS31373(_env$2, "post", "immutable", dbuf.val, " ");
+        _M0FP37xmatrix8hub__mbt16domain__policies29compile__x__article__markdownN12push__atomicS31376(_env$2, "post", "immutable", dbuf.val, " ");
         i = i + 1 | 0;
         continue;
       }
@@ -73787,7 +73796,7 @@ function _M0FP37xmatrix8hub__mbt16domain__policies29compile__x__article__markdow
         const _x = _Some;
         const _level = _x._0;
         const _content = _x._1;
-        _M0FP37xmatrix8hub__mbt16domain__policies29compile__x__article__markdownN17push__text__blockS31372(_env, _level === 1 ? "header-one" : "header-two", _content);
+        _M0FP37xmatrix8hub__mbt16domain__policies29compile__x__article__markdownN17push__text__blockS31375(_env, _level === 1 ? "header-one" : "header-two", _content);
         i = i + 1 | 0;
         continue;
       }
@@ -73796,7 +73805,7 @@ function _M0FP37xmatrix8hub__mbt16domain__policies29compile__x__article__markdow
       } else {
         const _Some = _bind$10;
         const _content = _Some;
-        _M0FP37xmatrix8hub__mbt16domain__policies29compile__x__article__markdownN17push__text__blockS31372(_env, "unordered-list-item", _content);
+        _M0FP37xmatrix8hub__mbt16domain__policies29compile__x__article__markdownN17push__text__blockS31375(_env, "unordered-list-item", _content);
         i = i + 1 | 0;
         continue;
       }
@@ -73805,7 +73814,7 @@ function _M0FP37xmatrix8hub__mbt16domain__policies29compile__x__article__markdow
       } else {
         const _Some = _bind$11;
         const _content = _Some;
-        _M0FP37xmatrix8hub__mbt16domain__policies29compile__x__article__markdownN17push__text__blockS31372(_env, "ordered-list-item", _content);
+        _M0FP37xmatrix8hub__mbt16domain__policies29compile__x__article__markdownN17push__text__blockS31375(_env, "ordered-list-item", _content);
         i = i + 1 | 0;
         continue;
       }
@@ -73836,7 +73845,7 @@ function _M0FP37xmatrix8hub__mbt16domain__policies29compile__x__article__markdow
           }
         }
         if (parts.len > 0) {
-          _M0FP37xmatrix8hub__mbt16domain__policies29compile__x__article__markdownN17push__text__blockS31372(_env, "blockquote", _M0FP37xmatrix8hub__mbt16domain__policies10join__strs(parts, " "));
+          _M0FP37xmatrix8hub__mbt16domain__policies29compile__x__article__markdownN17push__text__blockS31375(_env, "blockquote", _M0FP37xmatrix8hub__mbt16domain__policies10join__strs(parts, " "));
         }
         continue;
       }
@@ -73858,7 +73867,7 @@ function _M0FP37xmatrix8hub__mbt16domain__policies29compile__x__article__markdow
         }
       }
       if (para.len > 0) {
-        _M0FP37xmatrix8hub__mbt16domain__policies29compile__x__article__markdownN17push__text__blockS31372(_env, "unstyled", _M0FP37xmatrix8hub__mbt16domain__policies10join__strs(para, " "));
+        _M0FP37xmatrix8hub__mbt16domain__policies29compile__x__article__markdownN17push__text__blockS31375(_env, "unstyled", _M0FP37xmatrix8hub__mbt16domain__policies10join__strs(para, " "));
       }
       continue;
     } else {
@@ -75070,13 +75079,13 @@ function _M0FP37xmatrix8hub__mbt16domain__policies22postgres__sample__rate(raw, 
 function _M0FP37xmatrix8hub__mbt16domain__policies13pg__retention(rate, outcome, slow, sampled) {
   const _p = "ok";
   if (!(outcome === _p)) {
-    return _M0FP37xmatrix8hub__mbt16domain__policies13pg__retentionN6constrS31715;
+    return _M0FP37xmatrix8hub__mbt16domain__policies13pg__retentionN6constrS31718;
   }
   if (slow) {
-    return _M0FP37xmatrix8hub__mbt16domain__policies13pg__retentionN6constrS31717;
+    return _M0FP37xmatrix8hub__mbt16domain__policies13pg__retentionN6constrS31720;
   }
   if (rate === 1) {
-    return _M0FP37xmatrix8hub__mbt16domain__policies13pg__retentionN6constrS31719;
+    return _M0FP37xmatrix8hub__mbt16domain__policies13pg__retentionN6constrS31722;
   }
   return sampled ? { _0: "sampled", _1: rate + 0 } : undefined;
 }
@@ -75133,7 +75142,7 @@ function _M0FP37xmatrix8hub__mbt16domain__policies31build__postgres__session__po
   }
   let _bind$2;
   if (has_nested) {
-    _bind$2 = _M0FP37xmatrix8hub__mbt16domain__policies31build__postgres__session__pointN5tupleS31741;
+    _bind$2 = _M0FP37xmatrix8hub__mbt16domain__policies31build__postgres__session__pointN5tupleS31744;
   } else {
     const rate = _M0FP37xmatrix8hub__mbt16domain__policies22postgres__sample__rate(input.sampleRateRaw, 1);
     const ret_outcome = outcome === "error" ? "error" : "ok";
@@ -75586,7 +75595,7 @@ function _M0FP37xmatrix8hub__mbt16domain__policies15json__bool__val(obj, key) {
     }
   }
 }
-function _M0FP37xmatrix8hub__mbt16domain__policies45prepare__memory__organizer__reconcile__answerN12push__updateS31903(_env, item) {
+function _M0FP37xmatrix8hub__mbt16domain__policies45prepare__memory__organizer__reconcile__answerN12push__updateS31906(_env, item) {
   const seen = _env._1;
   const updates = _env._0;
   if (updates.len >= 8) {
@@ -75707,7 +75716,7 @@ function _M0FP37xmatrix8hub__mbt16domain__policies45prepare__memory__organizer__
             if (_bind$4.$tag === 6) {
               const _Object = _bind$4;
               const _m = _Object._0;
-              _M0FP37xmatrix8hub__mbt16domain__policies45prepare__memory__organizer__reconcile__answerN12push__updateS31903(_env, _m);
+              _M0FP37xmatrix8hub__mbt16domain__policies45prepare__memory__organizer__reconcile__answerN12push__updateS31906(_env, _m);
             }
             _tmp$2 = i + 1 | 0;
             continue;
@@ -75719,7 +75728,7 @@ function _M0FP37xmatrix8hub__mbt16domain__policies45prepare__memory__organizer__
     }
   } else {
     if (raw_action === "update_section") {
-      _M0FP37xmatrix8hub__mbt16domain__policies45prepare__memory__organizer__reconcile__answerN12push__updateS31903(_env, obj);
+      _M0FP37xmatrix8hub__mbt16domain__policies45prepare__memory__organizer__reconcile__answerN12push__updateS31906(_env, obj);
     }
   }
   const has_updates = updates.len > 0;
@@ -76043,7 +76052,7 @@ function _M0FP37xmatrix8hub__mbt16domain__policies19repeat__two__spaces(depth) {
   }
   return buf.val;
 }
-function _M0FP37xmatrix8hub__mbt16domain__policies31format__memory__organizer__treeN4walkS32037(_env, parent_key, depth) {
+function _M0FP37xmatrix8hub__mbt16domain__policies31format__memory__organizer__treeN4walkS32040(_env, parent_key, depth) {
   const children_by_parent = _env._5;
   const pages = _env._4;
   const ordered_idx = _env._3;
@@ -76076,7 +76085,7 @@ function _M0FP37xmatrix8hub__mbt16domain__policies31format__memory__organizer__t
             return undefined;
           }
           if (depth < 8) {
-            _M0FP37xmatrix8hub__mbt16domain__policies31format__memory__organizer__treeN4walkS32037(_env, child.pageId, depth + 1 | 0);
+            _M0FP37xmatrix8hub__mbt16domain__policies31format__memory__organizer__treeN4walkS32040(_env, child.pageId, depth + 1 | 0);
           }
           if (ordered_idx.len >= limit) {
             return undefined;
@@ -76091,7 +76100,7 @@ function _M0FP37xmatrix8hub__mbt16domain__policies31format__memory__organizer__t
     }
   }
 }
-function _M0FP37xmatrix8hub__mbt16domain__policies31format__memory__organizer__treeN11render__allS32038(_env, with_summaries) {
+function _M0FP37xmatrix8hub__mbt16domain__policies31format__memory__organizer__treeN11render__allS32041(_env, with_summaries) {
   const pages = _env._2;
   const ordered_idx = _env._1;
   const ordered_depth = _env._0;
@@ -76148,7 +76157,7 @@ function _M0FP37xmatrix8hub__mbt16domain__policies31format__memory__organizer__t
       const _bind$3 = page.parentPageId;
       let pkey;
       if (_bind$3 === undefined) {
-        pkey = _M0FP37xmatrix8hub__mbt16domain__policies31format__memory__organizer__treeN9root__keyS32039;
+        pkey = _M0FP37xmatrix8hub__mbt16domain__policies31format__memory__organizer__treeN9root__keyS32042;
       } else {
         const _Some = _bind$3;
         const _pid = _Some;
@@ -76168,7 +76177,7 @@ function _M0FP37xmatrix8hub__mbt16domain__policies31format__memory__organizer__t
         if (_tmp$3) {
           pkey = _pid;
         } else {
-          pkey = _M0FP37xmatrix8hub__mbt16domain__policies31format__memory__organizer__treeN9root__keyS32039;
+          pkey = _M0FP37xmatrix8hub__mbt16domain__policies31format__memory__organizer__treeN9root__keyS32042;
         }
       }
       const _bind$4 = _M0MPB3Map3getGsRPB5ArrayGiEE(children_by_parent, pkey);
@@ -76190,7 +76199,7 @@ function _M0FP37xmatrix8hub__mbt16domain__policies31format__memory__organizer__t
   const _bind$3 = [];
   const visited = _M0MPB3Map3MapGsbE(new _M0TPB9ArrayViewGUsbEE(_bind$3, 0, 0), undefined);
   const _env = { _0: limit, _1: visited, _2: ordered_depth, _3: ordered_idx, _4: pages, _5: children_by_parent };
-  _M0FP37xmatrix8hub__mbt16domain__policies31format__memory__organizer__treeN4walkS32037(_env, _M0FP37xmatrix8hub__mbt16domain__policies31format__memory__organizer__treeN9root__keyS32039, 0);
+  _M0FP37xmatrix8hub__mbt16domain__policies31format__memory__organizer__treeN4walkS32040(_env, _M0FP37xmatrix8hub__mbt16domain__policies31format__memory__organizer__treeN9root__keyS32042, 0);
   let _tmp$3 = 0;
   while (true) {
     const i = _tmp$3;
@@ -76211,11 +76220,11 @@ function _M0FP37xmatrix8hub__mbt16domain__policies31format__memory__organizer__t
     }
   }
   const _env$2 = { _0: ordered_depth, _1: ordered_idx, _2: pages };
-  const with_summaries = _M0FP37xmatrix8hub__mbt16domain__policies31format__memory__organizer__treeN11render__allS32038(_env$2, true);
+  const with_summaries = _M0FP37xmatrix8hub__mbt16domain__policies31format__memory__organizer__treeN11render__allS32041(_env$2, true);
   if (_M0FP37xmatrix8hub__mbt16domain__policies18utf8__byte__length(with_summaries) <= maxBytes) {
     return with_summaries;
   }
-  const title_only = _M0FP37xmatrix8hub__mbt16domain__policies31format__memory__organizer__treeN11render__allS32038(_env$2, false);
+  const title_only = _M0FP37xmatrix8hub__mbt16domain__policies31format__memory__organizer__treeN11render__allS32041(_env$2, false);
   if (_M0FP37xmatrix8hub__mbt16domain__policies18utf8__byte__length(title_only) <= maxBytes) {
     return title_only;
   }
@@ -77099,11 +77108,11 @@ function _M0FP37xmatrix8hub__mbt16domain__policies29gh__find__repo__command__tai
             break;
           }
         }
-        if (_M0FP37xmatrix8hub__mbt16domain__policies17str__starts__with(_M0FP37xmatrix8hub__mbt16domain__policies10slice__str(lower, p, len), _M0FP37xmatrix8hub__mbt16domain__policies29gh__find__repo__command__tailN11sub__prefixS32365)) {
-          p = p + _M0FP37xmatrix8hub__mbt16domain__policies29gh__find__repo__command__tailN11sub__prefixS32365.length | 0;
+        if (_M0FP37xmatrix8hub__mbt16domain__policies17str__starts__with(_M0FP37xmatrix8hub__mbt16domain__policies10slice__str(lower, p, len), _M0FP37xmatrix8hub__mbt16domain__policies29gh__find__repo__command__tailN11sub__prefixS32368)) {
+          p = p + _M0FP37xmatrix8hub__mbt16domain__policies29gh__find__repo__command__tailN11sub__prefixS32368.length | 0;
         } else {
-          if (_M0FP37xmatrix8hub__mbt16domain__policies17str__starts__with(_M0FP37xmatrix8hub__mbt16domain__policies10slice__str(lower, p, len), _M0FP37xmatrix8hub__mbt16domain__policies29gh__find__repo__command__tailN13unsub__prefixS32366)) {
-            p = p + _M0FP37xmatrix8hub__mbt16domain__policies29gh__find__repo__command__tailN13unsub__prefixS32366.length | 0;
+          if (_M0FP37xmatrix8hub__mbt16domain__policies17str__starts__with(_M0FP37xmatrix8hub__mbt16domain__policies10slice__str(lower, p, len), _M0FP37xmatrix8hub__mbt16domain__policies29gh__find__repo__command__tailN13unsub__prefixS32369)) {
+            p = p + _M0FP37xmatrix8hub__mbt16domain__policies29gh__find__repo__command__tailN13unsub__prefixS32369.length | 0;
           } else {
             break _L;
           }
@@ -77318,10 +77327,10 @@ function _M0FP37xmatrix8hub__mbt16domain__policies34gh__find__issue__unsubscribe
             break;
           }
         }
-        if (!_M0FP37xmatrix8hub__mbt16domain__policies17str__starts__with(_M0FP37xmatrix8hub__mbt16domain__policies10slice__str(lower, p, len), _M0FP37xmatrix8hub__mbt16domain__policies34gh__find__issue__unsubscribe__tailN6prefixS32409)) {
+        if (!_M0FP37xmatrix8hub__mbt16domain__policies17str__starts__with(_M0FP37xmatrix8hub__mbt16domain__policies10slice__str(lower, p, len), _M0FP37xmatrix8hub__mbt16domain__policies34gh__find__issue__unsubscribe__tailN6prefixS32412)) {
           break _L;
         }
-        p = p + _M0FP37xmatrix8hub__mbt16domain__policies34gh__find__issue__unsubscribe__tailN6prefixS32409.length | 0;
+        p = p + _M0FP37xmatrix8hub__mbt16domain__policies34gh__find__issue__unsubscribe__tailN6prefixS32412.length | 0;
         const repo_start = p;
         while (true) {
           if (p < len) {
@@ -77378,11 +77387,11 @@ function _M0FP37xmatrix8hub__mbt16domain__policies34gh__find__issue__unsubscribe
   let search = 0;
   while (true) {
     if (search < len) {
-      const idx = _M0FP37xmatrix8hub__mbt16domain__policies20str__index__of__from(lower, _M0FP37xmatrix8hub__mbt16domain__policies34gh__find__issue__unsubscribe__tailN7gh__urlS32410, search);
+      const idx = _M0FP37xmatrix8hub__mbt16domain__policies20str__index__of__from(lower, _M0FP37xmatrix8hub__mbt16domain__policies34gh__find__issue__unsubscribe__tailN7gh__urlS32413, search);
       if (idx < 0) {
         break;
       }
-      let p = idx + _M0FP37xmatrix8hub__mbt16domain__policies34gh__find__issue__unsubscribe__tailN7gh__urlS32410.length | 0;
+      let p = idx + _M0FP37xmatrix8hub__mbt16domain__policies34gh__find__issue__unsubscribe__tailN7gh__urlS32413.length | 0;
       const o_start = p;
       while (true) {
         let _tmp$2;
@@ -77982,13 +77991,13 @@ function _M0FP37xmatrix8hub__mbt16domain__policies36github__feature__for__webhoo
           _L$5: {
             switch (event) {
               case "push": {
-                return _M0FP37xmatrix8hub__mbt16domain__policies36github__feature__for__webhook__eventN6constrS32586;
+                return _M0FP37xmatrix8hub__mbt16domain__policies36github__feature__for__webhook__eventN6constrS32589;
               }
               case "issues": {
-                return _M0FP37xmatrix8hub__mbt16domain__policies36github__feature__for__webhook__eventN6constrS32587;
+                return _M0FP37xmatrix8hub__mbt16domain__policies36github__feature__for__webhook__eventN6constrS32590;
               }
               case "pull_request": {
-                return _M0FP37xmatrix8hub__mbt16domain__policies36github__feature__for__webhook__eventN6constrS32588;
+                return _M0FP37xmatrix8hub__mbt16domain__policies36github__feature__for__webhook__eventN6constrS32591;
               }
               case "issue_comment": {
                 break _L$5;
@@ -78009,10 +78018,10 @@ function _M0FP37xmatrix8hub__mbt16domain__policies36github__feature__for__webhoo
                 break _L$3;
               }
               case "release": {
-                return _M0FP37xmatrix8hub__mbt16domain__policies36github__feature__for__webhook__eventN6constrS32589;
+                return _M0FP37xmatrix8hub__mbt16domain__policies36github__feature__for__webhook__eventN6constrS32592;
               }
               case "code_scanning_alert": {
-                return _M0FP37xmatrix8hub__mbt16domain__policies36github__feature__for__webhook__eventN6constrS32590;
+                return _M0FP37xmatrix8hub__mbt16domain__policies36github__feature__for__webhook__eventN6constrS32593;
               }
               case "status": {
                 break _L$2;
@@ -78037,15 +78046,15 @@ function _M0FP37xmatrix8hub__mbt16domain__policies36github__feature__for__webhoo
               }
             }
           }
-          return _M0FP37xmatrix8hub__mbt16domain__policies36github__feature__for__webhook__eventN6constrS32585;
+          return _M0FP37xmatrix8hub__mbt16domain__policies36github__feature__for__webhook__eventN6constrS32588;
         }
-        return _M0FP37xmatrix8hub__mbt16domain__policies36github__feature__for__webhook__eventN6constrS32584;
+        return _M0FP37xmatrix8hub__mbt16domain__policies36github__feature__for__webhook__eventN6constrS32587;
       }
-      return _M0FP37xmatrix8hub__mbt16domain__policies36github__feature__for__webhook__eventN6constrS32583;
+      return _M0FP37xmatrix8hub__mbt16domain__policies36github__feature__for__webhook__eventN6constrS32586;
     }
-    return _M0FP37xmatrix8hub__mbt16domain__policies36github__feature__for__webhook__eventN6constrS32582;
+    return _M0FP37xmatrix8hub__mbt16domain__policies36github__feature__for__webhook__eventN6constrS32585;
   }
-  return _M0FP37xmatrix8hub__mbt16domain__policies8trim__js(refType) === "repository" ? undefined : _M0FP37xmatrix8hub__mbt16domain__policies36github__feature__for__webhook__eventN6constrS32581;
+  return _M0FP37xmatrix8hub__mbt16domain__policies8trim__js(refType) === "repository" ? undefined : _M0FP37xmatrix8hub__mbt16domain__policies36github__feature__for__webhook__eventN6constrS32584;
 }
 function _M0FP37xmatrix8hub__mbt16domain__policies26gh__is__issue__like__event(event) {
   switch (event) {
@@ -78707,7 +78716,7 @@ function _M0FP37xmatrix8hub__mbt16domain__policies37github__webhook__issue__numb
     }
     return _M0MPC14json4Json17stringify_2einner(new _M0DTPC14json4Json5Array(nums), false, 0, undefined);
   }
-  const subject = _M0MPC16string6String11has__prefix(event, _M0FP37xmatrix8hub__mbt16domain__policies37github__webhook__issue__numbers__jsonN6recordS32781) ? _M0MPB3Map3getGsRPC14json4JsonE(payload, "pull_request") : _M0MPB3Map3getGsRPC14json4JsonE(payload, "issue");
+  const subject = _M0MPC16string6String11has__prefix(event, _M0FP37xmatrix8hub__mbt16domain__policies37github__webhook__issue__numbers__jsonN6recordS32784) ? _M0MPB3Map3getGsRPC14json4JsonE(payload, "pull_request") : _M0MPB3Map3getGsRPC14json4JsonE(payload, "issue");
   const _bind = _M0FP37xmatrix8hub__mbt16domain__policies19ghpr__issue__number(subject);
   if (_bind === undefined) {
     return "[]";
@@ -78781,7 +78790,7 @@ function _M0FP37xmatrix8hub__mbt16domain__policies11ghpr__login(value) {
 }
 function _M0FP37xmatrix8hub__mbt16domain__policies40github__pull__request__event__by__author(event, payload_json) {
   const payload = _M0FP37xmatrix8hub__mbt16domain__policies27parse__json__obj__or__empty(payload_json);
-  const subject = _M0MPC16string6String11has__prefix(event, _M0FP37xmatrix8hub__mbt16domain__policies40github__pull__request__event__by__authorN6recordS32832) ? _M0FP37xmatrix8hub__mbt16domain__policies13ghpr__obj__of(_M0MPB3Map3getGsRPC14json4JsonE(payload, "pull_request")) : _M0FP37xmatrix8hub__mbt16domain__policies13ghpr__obj__of(_M0MPB3Map3getGsRPC14json4JsonE(payload, "issue"));
+  const subject = _M0MPC16string6String11has__prefix(event, _M0FP37xmatrix8hub__mbt16domain__policies40github__pull__request__event__by__authorN6recordS32835) ? _M0FP37xmatrix8hub__mbt16domain__policies13ghpr__obj__of(_M0MPB3Map3getGsRPC14json4JsonE(payload, "pull_request")) : _M0FP37xmatrix8hub__mbt16domain__policies13ghpr__obj__of(_M0MPB3Map3getGsRPC14json4JsonE(payload, "issue"));
   const author = _M0FP37xmatrix8hub__mbt16domain__policies11ghpr__login(_M0MPB3Map3getGsRPC14json4JsonE(subject, "user"));
   const sender = _M0FP37xmatrix8hub__mbt16domain__policies11ghpr__login(_M0MPB3Map3getGsRPC14json4JsonE(payload, "sender"));
   return author.length > 0 && sender === author;
@@ -79014,7 +79023,7 @@ function _M0FP37xmatrix8hub__mbt16domain__policies23summarize__review__text(raw,
 function _M0FP37xmatrix8hub__mbt16domain__policies18ghpr__json__string(value) {
   return new _M0DTPC14json4Json6String(value);
 }
-function _M0FP37xmatrix8hub__mbt16domain__policies43github__pull__request__event__message__jsonN11build__factS32863(_env, extra) {
+function _M0FP37xmatrix8hub__mbt16domain__policies43github__pull__request__event__message__jsonN11build__factS32866(_env, extra) {
   const url = _env._2;
   const full_repo = _env._1;
   const number = _env._0;
@@ -79041,7 +79050,7 @@ function _M0FP37xmatrix8hub__mbt16domain__policies43github__pull__request__event
   }
   return new _M0DTPC14json4Json6Object(fact);
 }
-function _M0FP37xmatrix8hub__mbt16domain__policies43github__pull__request__event__message__jsonN6resultS32864(body, fact) {
+function _M0FP37xmatrix8hub__mbt16domain__policies43github__pull__request__event__message__jsonN6resultS32867(body, fact) {
   const _bind = [];
   const out = _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind, 0, 0), undefined);
   _M0MPB3Map3setGsRPC14json4JsonE(out, "body", _M0FP37xmatrix8hub__mbt16domain__policies18ghpr__json__string(body));
@@ -79050,7 +79059,7 @@ function _M0FP37xmatrix8hub__mbt16domain__policies43github__pull__request__event
 }
 function _M0FP37xmatrix8hub__mbt16domain__policies43github__pull__request__event__message__json(event, payload_json, owner, repo, repo_url, number, verdict_json) {
   const payload = _M0FP37xmatrix8hub__mbt16domain__policies27parse__json__obj__or__empty(payload_json);
-  const subject = _M0MPC16string6String11has__prefix(event, _M0FP37xmatrix8hub__mbt16domain__policies43github__pull__request__event__message__jsonN6recordS32865) ? _M0FP37xmatrix8hub__mbt16domain__policies13ghpr__obj__of(_M0MPB3Map3getGsRPC14json4JsonE(payload, "pull_request")) : _M0FP37xmatrix8hub__mbt16domain__policies13ghpr__obj__of(_M0MPB3Map3getGsRPC14json4JsonE(payload, "issue"));
+  const subject = _M0MPC16string6String11has__prefix(event, _M0FP37xmatrix8hub__mbt16domain__policies43github__pull__request__event__message__jsonN6recordS32868) ? _M0FP37xmatrix8hub__mbt16domain__policies13ghpr__obj__of(_M0MPB3Map3getGsRPC14json4JsonE(payload, "pull_request")) : _M0FP37xmatrix8hub__mbt16domain__policies13ghpr__obj__of(_M0MPB3Map3getGsRPC14json4JsonE(payload, "issue"));
   const author = _M0FP37xmatrix8hub__mbt16domain__policies11ghpr__login(_M0MPB3Map3getGsRPC14json4JsonE(subject, "user"));
   const sender = _M0FP37xmatrix8hub__mbt16domain__policies13ghpr__obj__of(_M0MPB3Map3getGsRPC14json4JsonE(payload, "sender"));
   const sender_login = _M0FP37xmatrix8hub__mbt16domain__policies17ghpr__text__value(_M0MPB3Map3getGsRPC14json4JsonE(sender, "login"));
@@ -79090,7 +79099,7 @@ function _M0FP37xmatrix8hub__mbt16domain__policies43github__pull__request__event
       }
     }
     const verb = is_merged ? "merged" : "closed";
-    const bot = _M0MPC16string6String11has__suffix(actor, _M0FP37xmatrix8hub__mbt16domain__policies43github__pull__request__event__message__jsonN6recordS32866);
+    const bot = _M0MPC16string6String11has__suffix(actor, _M0FP37xmatrix8hub__mbt16domain__policies43github__pull__request__event__message__jsonN6recordS32869);
     const headline = bot ? `${verb === "merged" ? "Merged " : "Closed "}${link}` : `${actor} ${verb} pull request ${link}`;
     const body = title.length > 0 ? `${headline}: ${title}` : headline;
     const _bind$2 = [];
@@ -79100,7 +79109,7 @@ function _M0FP37xmatrix8hub__mbt16domain__policies43github__pull__request__event
     if (!bot) {
       _M0MPB3Map3setGsRPC14json4JsonE(extra, "actor", _M0FP37xmatrix8hub__mbt16domain__policies18ghpr__json__string(actor));
     }
-    return _M0FP37xmatrix8hub__mbt16domain__policies43github__pull__request__event__message__jsonN6resultS32864(body, _M0FP37xmatrix8hub__mbt16domain__policies43github__pull__request__event__message__jsonN11build__factS32863(_env, extra));
+    return _M0FP37xmatrix8hub__mbt16domain__policies43github__pull__request__event__message__jsonN6resultS32867(body, _M0FP37xmatrix8hub__mbt16domain__policies43github__pull__request__event__message__jsonN11build__factS32866(_env, extra));
   }
   if (event === "pull_request_review") {
     const action = _M0FP37xmatrix8hub__mbt16domain__policies17ghpr__text__value(_M0MPB3Map3getGsRPC14json4JsonE(payload, "action"));
@@ -79144,7 +79153,7 @@ function _M0FP37xmatrix8hub__mbt16domain__policies43github__pull__request__event
     _M0MPB3Map3setGsRPC14json4JsonE(extra, "actor", _M0FP37xmatrix8hub__mbt16domain__policies18ghpr__json__string(actor));
     _M0MPB3Map3setGsRPC14json4JsonE(extra, "verdict", _M0FP37xmatrix8hub__mbt16domain__policies18ghpr__json__string(verdict));
     _M0MPB3Map3setGsRPC14json4JsonE(extra, "words", _M0FP37xmatrix8hub__mbt16domain__policies18ghpr__json__string(words));
-    return _M0FP37xmatrix8hub__mbt16domain__policies43github__pull__request__event__message__jsonN6resultS32864(body, _M0FP37xmatrix8hub__mbt16domain__policies43github__pull__request__event__message__jsonN11build__factS32863(_env, extra));
+    return _M0FP37xmatrix8hub__mbt16domain__policies43github__pull__request__event__message__jsonN6resultS32867(body, _M0FP37xmatrix8hub__mbt16domain__policies43github__pull__request__event__message__jsonN11build__factS32866(_env, extra));
   }
   if (event === "pull_request_review_comment" || event === "issue_comment") {
     const action = _M0FP37xmatrix8hub__mbt16domain__policies17ghpr__text__value(_M0MPB3Map3getGsRPC14json4JsonE(payload, "action"));
@@ -79183,7 +79192,7 @@ function _M0FP37xmatrix8hub__mbt16domain__policies43github__pull__request__event
     if (at.length > 0) {
       _M0MPB3Map3setGsRPC14json4JsonE(extra, "commentUrl", _M0FP37xmatrix8hub__mbt16domain__policies18ghpr__json__string(at));
     }
-    return _M0FP37xmatrix8hub__mbt16domain__policies43github__pull__request__event__message__jsonN6resultS32864(body, _M0FP37xmatrix8hub__mbt16domain__policies43github__pull__request__event__message__jsonN11build__factS32863(_env, extra));
+    return _M0FP37xmatrix8hub__mbt16domain__policies43github__pull__request__event__message__jsonN6resultS32867(body, _M0FP37xmatrix8hub__mbt16domain__policies43github__pull__request__event__message__jsonN11build__factS32866(_env, extra));
   }
   if (event === "check_suite") {
     let verdict;
@@ -79235,7 +79244,7 @@ function _M0FP37xmatrix8hub__mbt16domain__policies43github__pull__request__event
       const extra = _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind, 0, 0), undefined);
       _M0MPB3Map3setGsRPC14json4JsonE(extra, "event", _M0FP37xmatrix8hub__mbt16domain__policies18ghpr__json__string("ci_passed"));
       _M0MPB3Map3setGsRPC14json4JsonE(extra, "sha", _M0FP37xmatrix8hub__mbt16domain__policies18ghpr__json__string(sha));
-      return _M0FP37xmatrix8hub__mbt16domain__policies43github__pull__request__event__message__jsonN6resultS32864(body, _M0FP37xmatrix8hub__mbt16domain__policies43github__pull__request__event__message__jsonN11build__factS32863(_env, extra));
+      return _M0FP37xmatrix8hub__mbt16domain__policies43github__pull__request__event__message__jsonN6resultS32867(body, _M0FP37xmatrix8hub__mbt16domain__policies43github__pull__request__event__message__jsonN11build__factS32866(_env, extra));
     }
     let failed_items;
     _L$3: {
@@ -79285,7 +79294,7 @@ function _M0FP37xmatrix8hub__mbt16domain__policies43github__pull__request__event
     }
     const hidden = failed_items.len - shown.len | 0;
     const more = hidden > 0 ? `, and ${_M0MPC13int3Int18to__string_2einner(hidden, 10)} more` : "";
-    const joined = _M0MPC15array5Array4joinGsE(labels, _M0FP37xmatrix8hub__mbt16domain__policies43github__pull__request__event__message__jsonN6recordS32867);
+    const joined = _M0MPC15array5Array4joinGsE(labels, _M0FP37xmatrix8hub__mbt16domain__policies43github__pull__request__event__message__jsonN6recordS32870);
     const body = `CI failed on ${link} at ${sha}: ${joined}${more}.`;
     const _bind = [];
     const extra = _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind, 0, 0), undefined);
@@ -79295,7 +79304,7 @@ function _M0FP37xmatrix8hub__mbt16domain__policies43github__pull__request__event
     const _p = hidden + 0;
     const _p$2 = undefined;
     _M0MPB3Map3setGsRPC14json4JsonE(extra, "more", new _M0DTPC14json4Json6Number(_p, _p$2));
-    return _M0FP37xmatrix8hub__mbt16domain__policies43github__pull__request__event__message__jsonN6resultS32864(body, _M0FP37xmatrix8hub__mbt16domain__policies43github__pull__request__event__message__jsonN11build__factS32863(_env, extra));
+    return _M0FP37xmatrix8hub__mbt16domain__policies43github__pull__request__event__message__jsonN6resultS32867(body, _M0FP37xmatrix8hub__mbt16domain__policies43github__pull__request__event__message__jsonN11build__factS32866(_env, extra));
   }
   return "null";
 }
@@ -79657,7 +79666,7 @@ function _M0FP37xmatrix8hub__mbt16domain__policies14json__num__opt(obj, key) {
       }
     }
   }
-  return _M0FP37xmatrix8hub__mbt16domain__policies14json__num__optN5tupleS33064;
+  return _M0FP37xmatrix8hub__mbt16domain__policies14json__num__optN5tupleS33067;
 }
 function _M0FP37xmatrix8hub__mbt16domain__policies15same__actor__ci(a, b) {
   return _M0MPC16string6String9to__lower(_M0FP37xmatrix8hub__mbt16domain__policies8trim__js(a)) === _M0MPC16string6String9to__lower(_M0FP37xmatrix8hub__mbt16domain__policies8trim__js(b));
@@ -80178,7 +80187,7 @@ function _M0FP37xmatrix8hub__mbt16domain__policies31prepare__pr__status__transit
       const updated = _M0FP37xmatrix8hub__mbt16domain__policies29upsert__pending__review__json(prior_pending, entry);
       _M0MPB3Map3setGsRPC14json4JsonE(base, "pendingReviews", _M0FP37xmatrix8hub__mbt16domain__policies24pending__array__to__json(updated));
       pending_count = updated.len;
-      explicit_review = _M0FP37xmatrix8hub__mbt16domain__policies31prepare__pr__status__transitionN6constrS33154;
+      explicit_review = _M0FP37xmatrix8hub__mbt16domain__policies31prepare__pr__status__transitionN6constrS33157;
       has_pending_update = true;
       break;
     }
@@ -80210,7 +80219,7 @@ function _M0FP37xmatrix8hub__mbt16domain__policies31prepare__pr__status__transit
       const _p$12 = undefined;
       _M0MPB3Map3setGsRPC14json4JsonE(base, "resolvedReviewCount", new _M0DTPC14json4Json6Number(_p$11, _p$12));
       pending_count = remaining.len;
-      explicit_review = _M0FP37xmatrix8hub__mbt16domain__policies31prepare__pr__status__transitionN6constrS33155;
+      explicit_review = _M0FP37xmatrix8hub__mbt16domain__policies31prepare__pr__status__transitionN6constrS33158;
       has_pending_update = true;
       break;
     }
@@ -80979,7 +80988,7 @@ function _M0FP37xmatrix8hub__mbt16domain__policies31effective__edit__mention__sc
     const _Some = authorKind;
     const _k = _Some;
     if (_k === "agent") {
-      return _M0FP37xmatrix8hub__mbt16domain__policies31effective__edit__mention__scopeN6recordS33500;
+      return _M0FP37xmatrix8hub__mbt16domain__policies31effective__edit__mention__scopeN6recordS33503;
     }
   }
   return new _M0TP37xmatrix8hub__mbt16domain__policies19MbtEditMentionScope(nextBody, nextHasBroadcast, nextExactTokens.length > 0);
@@ -81329,12 +81338,12 @@ function _M0FP37xmatrix8hub__mbt16domain__policies18match__fence__open(line) {
     }
   }
   if (i >= len) {
-    return _M0FP37xmatrix8hub__mbt16domain__policies18match__fence__openN5tupleS33617;
+    return _M0FP37xmatrix8hub__mbt16domain__policies18match__fence__openN5tupleS33620;
   }
   const _tmp = i;
   const ch = _tmp >>> 0 < line.length ? line.charCodeAt(_tmp) : $oob();
   if (ch !== 96 && ch !== 126) {
-    return _M0FP37xmatrix8hub__mbt16domain__policies18match__fence__openN5tupleS33618;
+    return _M0FP37xmatrix8hub__mbt16domain__policies18match__fence__openN5tupleS33621;
   }
   const start = i;
   while (true) {
@@ -81354,10 +81363,10 @@ function _M0FP37xmatrix8hub__mbt16domain__policies18match__fence__open(line) {
   }
   const count = i - start | 0;
   if (count < 3) {
-    return _M0FP37xmatrix8hub__mbt16domain__policies18match__fence__openN5tupleS33619;
+    return _M0FP37xmatrix8hub__mbt16domain__policies18match__fence__openN5tupleS33622;
   }
   if (ch === 96 && _M0FP37xmatrix8hub__mbt16domain__policies26str__index__of__char__from(line, 96, i) >= 0) {
-    return _M0FP37xmatrix8hub__mbt16domain__policies18match__fence__openN5tupleS33620;
+    return _M0FP37xmatrix8hub__mbt16domain__policies18match__fence__openN5tupleS33623;
   }
   return { _0: ch, _1: count, _2: i };
 }
@@ -81627,8 +81636,8 @@ function _M0FP37xmatrix8hub__mbt16domain__policies30find__attachment__ref__match
                 _tmp$4 = false;
               }
               if (_tmp$4) {
-                if ((p + _M0FP37xmatrix8hub__mbt16domain__policies30find__attachment__ref__matchesN6prefixS33660.length | 0) < llen && _M0FP37xmatrix8hub__mbt16domain__policies10slice__str(line, p, p + _M0FP37xmatrix8hub__mbt16domain__policies30find__attachment__ref__matchesN6prefixS33660.length | 0) === _M0FP37xmatrix8hub__mbt16domain__policies30find__attachment__ref__matchesN6prefixS33660) {
-                  const ref_start = p + _M0FP37xmatrix8hub__mbt16domain__policies30find__attachment__ref__matchesN6prefixS33660.length | 0;
+                if ((p + _M0FP37xmatrix8hub__mbt16domain__policies30find__attachment__ref__matchesN6prefixS33663.length | 0) < llen && _M0FP37xmatrix8hub__mbt16domain__policies10slice__str(line, p, p + _M0FP37xmatrix8hub__mbt16domain__policies30find__attachment__ref__matchesN6prefixS33663.length | 0) === _M0FP37xmatrix8hub__mbt16domain__policies30find__attachment__ref__matchesN6prefixS33663) {
+                  const ref_start = p + _M0FP37xmatrix8hub__mbt16domain__policies30find__attachment__ref__matchesN6prefixS33663.length | 0;
                   let r = ref_start;
                   while (true) {
                     if (r < llen) {
@@ -82269,12 +82278,12 @@ function _M0FP37xmatrix8hub__mbt16domain__policies37sanitize__agent__host__trace
       return _M0FP37xmatrix8hub__mbt16domain__policies22invalid__trace__result();
     }
     if (input.availability === "expired") {
-      return new _M0TP37xmatrix8hub__mbt16domain__policies22MbtTraceSanitizeResult(true, "expired", false, [], false, "", false, -1, _M0FP37xmatrix8hub__mbt16domain__policies37sanitize__agent__host__trace__historyN6constrS33873);
+      return new _M0TP37xmatrix8hub__mbt16domain__policies22MbtTraceSanitizeResult(true, "expired", false, [], false, "", false, -1, _M0FP37xmatrix8hub__mbt16domain__policies37sanitize__agent__host__trace__historyN6constrS33876);
     }
-    return new _M0TP37xmatrix8hub__mbt16domain__policies22MbtTraceSanitizeResult(true, "unavailable", false, [], false, "", false, -1, _M0FP37xmatrix8hub__mbt16domain__policies37sanitize__agent__host__trace__historyN6constrS33874);
+    return new _M0TP37xmatrix8hub__mbt16domain__policies22MbtTraceSanitizeResult(true, "unavailable", false, [], false, "", false, -1, _M0FP37xmatrix8hub__mbt16domain__policies37sanitize__agent__host__trace__historyN6constrS33877);
   }
   if (input.hasBefore && !input.pagingHost) {
-    return new _M0TP37xmatrix8hub__mbt16domain__policies22MbtTraceSanitizeResult(true, "available", false, [], false, "", false, -1, _M0FP37xmatrix8hub__mbt16domain__policies37sanitize__agent__host__trace__historyN6constrS33875);
+    return new _M0TP37xmatrix8hub__mbt16domain__policies22MbtTraceSanitizeResult(true, "available", false, [], false, "", false, -1, _M0FP37xmatrix8hub__mbt16domain__policies37sanitize__agent__host__trace__historyN6constrS33878);
   }
   if (input.hasHostNextCursor && !input.hostNextCursorValid) {
     return _M0FP37xmatrix8hub__mbt16domain__policies22invalid__trace__result();
@@ -83071,10 +83080,10 @@ function _M0FP37xmatrix8hub__mbt18http__routes__core12j__get__bool(m, key) {
       const _x = _Some;
       switch (_x.$tag) {
         case 1: {
-          return _M0FP37xmatrix8hub__mbt18http__routes__core12j__get__boolN6constrS34065;
+          return _M0FP37xmatrix8hub__mbt18http__routes__core12j__get__boolN6constrS34068;
         }
         case 2: {
-          return _M0FP37xmatrix8hub__mbt18http__routes__core12j__get__boolN6constrS34066;
+          return _M0FP37xmatrix8hub__mbt18http__routes__core12j__get__boolN6constrS34069;
         }
         default: {
           break _L;
@@ -83285,9 +83294,9 @@ function _M0FP37xmatrix8hub__mbt18http__routes__core22url__encode__component(s) 
             _M0IPB13StringBuilderPB6Logger11write__char(sb, 37);
             const hi = b >> 4 & 15;
             const lo = b & 15;
-            const _p$2 = _M0FP37xmatrix8hub__mbt18http__routes__core8sub__str(_M0FP37xmatrix8hub__mbt18http__routes__core22url__encode__componentN3hexS34131, hi, hi + 1 | 0);
+            const _p$2 = _M0FP37xmatrix8hub__mbt18http__routes__core8sub__str(_M0FP37xmatrix8hub__mbt18http__routes__core22url__encode__componentN3hexS34134, hi, hi + 1 | 0);
             sb.val = `${sb.val}${_p$2}`;
-            const _p$3 = _M0FP37xmatrix8hub__mbt18http__routes__core8sub__str(_M0FP37xmatrix8hub__mbt18http__routes__core22url__encode__componentN3hexS34131, lo, lo + 1 | 0);
+            const _p$3 = _M0FP37xmatrix8hub__mbt18http__routes__core8sub__str(_M0FP37xmatrix8hub__mbt18http__routes__core22url__encode__componentN3hexS34134, lo, lo + 1 | 0);
             sb.val = `${sb.val}${_p$3}`;
             _tmp = _ + 1 | 0;
             continue;
@@ -83727,9 +83736,9 @@ function _M0FP37xmatrix8hub__mbt18http__routes__core33plan__page__live__ticket__
   if (_M0IP016_24default__implPB2Eq10not__equalGOsE(_M0FP37xmatrix8hub__mbt18http__routes__core11j__get__str(req, "document"), expected_fragment)) {
     return _M0FP37xmatrix8hub__mbt18http__routes__core17plan__err_2einner(409, "This page editor is out of date; reload to keep editing", "page_client_outdated");
   }
-  const co_writer = _M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt18http__routes__core12j__get__bool(req, "coWrite"), _M0FP37xmatrix8hub__mbt18http__routes__core33plan__page__live__ticket__requestN6constrS34315);
-  const streams = co_writer && _M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt18http__routes__core12j__get__bool(req, "stream"), _M0FP37xmatrix8hub__mbt18http__routes__core33plan__page__live__ticket__requestN6constrS34316);
-  const ack = _M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt18http__routes__core12j__get__bool(req, "acknowledged"), _M0FP37xmatrix8hub__mbt18http__routes__core33plan__page__live__ticket__requestN6constrS34317);
+  const co_writer = _M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt18http__routes__core12j__get__bool(req, "coWrite"), _M0FP37xmatrix8hub__mbt18http__routes__core33plan__page__live__ticket__requestN6constrS34318);
+  const streams = co_writer && _M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt18http__routes__core12j__get__bool(req, "stream"), _M0FP37xmatrix8hub__mbt18http__routes__core33plan__page__live__ticket__requestN6constrS34319);
+  const ack = _M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt18http__routes__core12j__get__bool(req, "acknowledged"), _M0FP37xmatrix8hub__mbt18http__routes__core33plan__page__live__ticket__requestN6constrS34320);
   if (_M0FP37xmatrix8hub__mbt18http__routes__core6j__has(req, "initialInput")) {
     const _bind$2 = _M0FP37xmatrix8hub__mbt18http__routes__core11j__get__str(req, "initialInput");
     let valid_init;
@@ -83764,7 +83773,7 @@ function _M0FP37xmatrix8hub__mbt18http__routes__core33plan__page__live__ticket__
   if (co_writer && (!streams && ack)) {
     _M0MPB3Map3setGsRPC14json4JsonE(flags, "acknowledged", _M0DTPC14json4Json4True__);
   }
-  if (co_writer && (!streams && _M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt18http__routes__core12j__get__bool(req, "reportsStart"), _M0FP37xmatrix8hub__mbt18http__routes__core33plan__page__live__ticket__requestN6constrS34318))) {
+  if (co_writer && (!streams && _M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt18http__routes__core12j__get__bool(req, "reportsStart"), _M0FP37xmatrix8hub__mbt18http__routes__core33plan__page__live__ticket__requestN6constrS34321))) {
     _M0MPB3Map3setGsRPC14json4JsonE(flags, "reportsStart", _M0DTPC14json4Json4True__);
   }
   const _bind$3 = _M0FP37xmatrix8hub__mbt18http__routes__core11j__get__str(req, "initialInput");
@@ -83852,7 +83861,7 @@ function _M0FP37xmatrix8hub__mbt18http__routes__core23plan__page__patch__body(bo
   _M0MPB3Map3setGsRPC14json4JsonE(out, "structural", _p ? _M0DTPC14json4Json4True__ : _M0DTPC14json4Json5False__);
   _M0MPB3Map3setGsRPC14json4JsonE(out, "update", new _M0DTPC14json4Json6Object(update));
   _M0MPB3Map3setGsRPC14json4JsonE(out, "hasAgentSuggestOnly", has_suggest ? _M0DTPC14json4Json4True__ : _M0DTPC14json4Json5False__);
-  const _p$2 = _M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt18http__routes__core12j__get__bool(body, "agentSuggestOnly"), _M0FP37xmatrix8hub__mbt18http__routes__core23plan__page__patch__bodyN6constrS34341);
+  const _p$2 = _M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt18http__routes__core12j__get__bool(body, "agentSuggestOnly"), _M0FP37xmatrix8hub__mbt18http__routes__core23plan__page__patch__bodyN6constrS34344);
   _M0MPB3Map3setGsRPC14json4JsonE(out, "agentSuggestOnly", _p$2 ? _M0DTPC14json4Json4True__ : _M0DTPC14json4Json5False__);
   const needs_subtree = _M0FP37xmatrix8hub__mbt18http__routes__core6j__has(body, "accessMode") || _M0FP37xmatrix8hub__mbt18http__routes__core6j__has(body, "parentPageId");
   const _p$3 = needs_subtree || has_access_arr;
@@ -84099,7 +84108,7 @@ function _M0FP37xmatrix8hub__mbt18http__routes__core30validate__pre__review__req
   _M0MPB3Map3setGsRPC14json4JsonE(out, "summary", new _M0DTPC14json4Json6String(summary));
   return _M0FP37xmatrix8hub__mbt18http__routes__core21plan__ok__obj_2einner(out, 200);
 }
-function _M0FP37xmatrix8hub__mbt18http__routes__core28build__page__awareness__jsonN8add__bidS34466(_env, bid) {
+function _M0FP37xmatrix8hub__mbt18http__routes__core28build__page__awareness__jsonN8add__bidS34469(_env, bid) {
   const seen = _env._1;
   const block_ids = _env._0;
   if (!_M0MPB3Map8containsGsbE(seen, bid)) {
@@ -84284,7 +84293,7 @@ function _M0FP37xmatrix8hub__mbt18http__routes__core28build__page__awareness__js
       const _ = _tmp$3;
       if (_ < _bind$7) {
         const bid = _bind$8[_];
-        _M0FP37xmatrix8hub__mbt18http__routes__core28build__page__awareness__jsonN8add__bidS34466(_env, bid);
+        _M0FP37xmatrix8hub__mbt18http__routes__core28build__page__awareness__jsonN8add__bidS34469(_env, bid);
         _tmp$3 = _ + 1 | 0;
         continue;
       } else {
@@ -84298,7 +84307,7 @@ function _M0FP37xmatrix8hub__mbt18http__routes__core28build__page__awareness__js
       const _ = _tmp$4;
       if (_ < _bind$9) {
         const d = _bind$10[_];
-        _M0FP37xmatrix8hub__mbt18http__routes__core28build__page__awareness__jsonN8add__bidS34466(_env, _M0MPC16option6Option10unwrap__orGlE(_M0FP37xmatrix8hub__mbt18http__routes__core11j__get__str(d, "blockId"), ""));
+        _M0FP37xmatrix8hub__mbt18http__routes__core28build__page__awareness__jsonN8add__bidS34469(_env, _M0MPC16option6Option10unwrap__orGlE(_M0FP37xmatrix8hub__mbt18http__routes__core11j__get__str(d, "blockId"), ""));
         _tmp$4 = _ + 1 | 0;
         continue;
       } else {
@@ -84312,7 +84321,7 @@ function _M0FP37xmatrix8hub__mbt18http__routes__core28build__page__awareness__js
       const _ = _tmp$5;
       if (_ < _bind$11) {
         const p = _bind$12[_];
-        _M0FP37xmatrix8hub__mbt18http__routes__core28build__page__awareness__jsonN8add__bidS34466(_env, _M0MPC16option6Option10unwrap__orGlE(_M0FP37xmatrix8hub__mbt18http__routes__core11j__get__str(p, "blockId"), ""));
+        _M0FP37xmatrix8hub__mbt18http__routes__core28build__page__awareness__jsonN8add__bidS34469(_env, _M0MPC16option6Option10unwrap__orGlE(_M0FP37xmatrix8hub__mbt18http__routes__core11j__get__str(p, "blockId"), ""));
         _tmp$5 = _ + 1 | 0;
         continue;
       } else {
@@ -84328,7 +84337,7 @@ function _M0FP37xmatrix8hub__mbt18http__routes__core28build__page__awareness__js
         const _Some = _bind$13;
         const _entry = _Some;
         const _k = _entry._0;
-        _M0FP37xmatrix8hub__mbt18http__routes__core28build__page__awareness__jsonN8add__bidS34466(_env, _k);
+        _M0FP37xmatrix8hub__mbt18http__routes__core28build__page__awareness__jsonN8add__bidS34469(_env, _k);
         continue;
       }
     }
@@ -84787,10 +84796,10 @@ function _M0FP37xmatrix8hub__mbt18http__routes__core36build__inline__append__com
       _M0MPB3Map3setGsRPC14json4JsonE(cmd, "finalReplyExecutionId", new _M0DTPC14json4Json6String(_s));
     }
   }
-  if (_M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt18http__routes__core12j__get__bool(obj, "wait"), _M0FP37xmatrix8hub__mbt18http__routes__core36build__inline__append__command__jsonN6constrS34711)) {
+  if (_M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt18http__routes__core12j__get__bool(obj, "wait"), _M0FP37xmatrix8hub__mbt18http__routes__core36build__inline__append__command__jsonN6constrS34714)) {
     _M0MPB3Map3setGsRPC14json4JsonE(cmd, "awaitsResponse", _M0DTPC14json4Json4True__);
   }
-  if (_M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt18http__routes__core12j__get__bool(obj, "launch"), _M0FP37xmatrix8hub__mbt18http__routes__core36build__inline__append__command__jsonN6constrS34712)) {
+  if (_M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt18http__routes__core12j__get__bool(obj, "launch"), _M0FP37xmatrix8hub__mbt18http__routes__core36build__inline__append__command__jsonN6constrS34715)) {
     _M0MPB3Map3setGsRPC14json4JsonE(cmd, "launch", _M0DTPC14json4Json4True__);
   }
   const _bind$7 = _M0FP37xmatrix8hub__mbt18http__routes__core11j__get__obj(obj, "agentRun");
@@ -84948,7 +84957,7 @@ function _M0FP37xmatrix8hub__mbt18http__routes__core39build__inline__post__commi
   if (_bind$11 === undefined) {
     const _bind$12 = [];
     const fb = _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind$12, 0, 0), undefined);
-    const has_agent = _M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt18http__routes__core12j__get__bool(obj, "hasPrincipal"), _M0FP37xmatrix8hub__mbt18http__routes__core39build__inline__post__commit__plan__jsonN6constrS34764);
+    const has_agent = _M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt18http__routes__core12j__get__bool(obj, "hasPrincipal"), _M0FP37xmatrix8hub__mbt18http__routes__core39build__inline__post__commit__plan__jsonN6constrS34767);
     const agent_id = _M0MPC16option6Option10unwrap__orGlE(_M0FP37xmatrix8hub__mbt18http__routes__core11j__get__str(obj, "agentId"), "");
     const user_id = _M0MPC16option6Option10unwrap__orGlE(_M0FP37xmatrix8hub__mbt18http__routes__core11j__get__str(obj, "authUserId"), "");
     const agent_name = _M0MPC16option6Option10unwrap__orGlE(_M0FP37xmatrix8hub__mbt18http__routes__core11j__get__str(obj, "agentName"), "");
@@ -85047,7 +85056,7 @@ function _M0FP37xmatrix8hub__mbt18http__routes__core39build__inline__post__commi
       _M0MPB3Map3setGsRPC14json4JsonE(post, "workTarget", _x);
     }
   }
-  if (_M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt18http__routes__core12j__get__bool(obj, "hasFinalForExecutionId"), _M0FP37xmatrix8hub__mbt18http__routes__core39build__inline__post__commit__plan__jsonN6constrS34765)) {
+  if (_M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt18http__routes__core12j__get__bool(obj, "hasFinalForExecutionId"), _M0FP37xmatrix8hub__mbt18http__routes__core39build__inline__post__commit__plan__jsonN6constrS34768)) {
     _M0MPB3Map3setGsRPC14json4JsonE(post, "isFinalReply", _M0DTPC14json4Json4True__);
   }
   const _bind$21 = [];
@@ -85516,7 +85525,7 @@ function _M0FP37xmatrix8hub__mbt18http__routes__core33validate__append__message_
   if (_M0FP37xmatrix8hub__mbt18http__routes__core6j__has(body, "launch") && _M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt18http__routes__core12j__get__bool(body, "launch"), -1)) {
     return _M0FP37xmatrix8hub__mbt18http__routes__core17plan__err_2einner(400, "launch must be a boolean", "");
   }
-  const launch = _M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt18http__routes__core12j__get__bool(body, "launch"), _M0FP37xmatrix8hub__mbt18http__routes__core33validate__append__message__guardsN6constrS35016) || _M0FP37xmatrix8hub__mbt18http__routes__core6j__has(body, "summonIntents");
+  const launch = _M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt18http__routes__core12j__get__bool(body, "launch"), _M0FP37xmatrix8hub__mbt18http__routes__core33validate__append__message__guardsN6constrS35019) || _M0FP37xmatrix8hub__mbt18http__routes__core6j__has(body, "summonIntents");
   if (_M0FP37xmatrix8hub__mbt18http__routes__core6j__has(body, "awaitsResponse") && _M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt18http__routes__core12j__get__bool(body, "awaitsResponse"), -1)) {
     return _M0FP37xmatrix8hub__mbt18http__routes__core17plan__err_2einner(400, "awaitsResponse must be a boolean", "");
   }
@@ -86018,7 +86027,7 @@ function _M0FP37xmatrix8hub__mbt18http__routes__core28build__append__command__js
       break;
     }
   }
-  if (_M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt18http__routes__core12j__get__bool(obj, "transcript"), _M0FP37xmatrix8hub__mbt18http__routes__core28build__append__command__jsonN6constrS35210)) {
+  if (_M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt18http__routes__core12j__get__bool(obj, "transcript"), _M0FP37xmatrix8hub__mbt18http__routes__core28build__append__command__jsonN6constrS35213)) {
     const _p = "system_fact";
     _M0MPB3Map3setGsRPC14json4JsonE(app_meta, "xmatrixProvenance", new _M0DTPC14json4Json6String(_p));
   }
@@ -86143,10 +86152,10 @@ function _M0FP37xmatrix8hub__mbt18http__routes__core28build__append__command__js
     const _v = _Some;
     _M0MPB3Map3setGsRPC14json4JsonE(cmd, "finalReplyExecutionId", _v);
   }
-  if (_M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt18http__routes__core12j__get__bool(body, "awaitsResponse"), _M0FP37xmatrix8hub__mbt18http__routes__core28build__append__command__jsonN6constrS35211)) {
+  if (_M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt18http__routes__core12j__get__bool(body, "awaitsResponse"), _M0FP37xmatrix8hub__mbt18http__routes__core28build__append__command__jsonN6constrS35214)) {
     _M0MPB3Map3setGsRPC14json4JsonE(cmd, "awaitsResponse", _M0DTPC14json4Json4True__);
   }
-  if (_M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt18http__routes__core12j__get__bool(obj, "launch"), _M0FP37xmatrix8hub__mbt18http__routes__core28build__append__command__jsonN6constrS35212)) {
+  if (_M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt18http__routes__core12j__get__bool(obj, "launch"), _M0FP37xmatrix8hub__mbt18http__routes__core28build__append__command__jsonN6constrS35215)) {
     _M0MPB3Map3setGsRPC14json4JsonE(cmd, "launch", _M0DTPC14json4Json4True__);
   }
   const _bind$20 = _M0MPB3Map3getGsRPC14json4JsonE(body, "readThroughSequence");
@@ -86453,14 +86462,14 @@ function _M0FP37xmatrix8hub__mbt18http__routes__core33build__append__commit__pla
   }
   const _p$8 = undefined;
   _M0MPB3Map3setGsRPC14json4JsonE(post, "sequence", new _M0DTPC14json4Json6Number(seq, _p$8));
-  const is_voice = _M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt18http__routes__core12j__get__bool(obj, "isVoice"), _M0FP37xmatrix8hub__mbt18http__routes__core33build__append__commit__plan__jsonN6constrS35320);
-  if (_M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt18http__routes__core12j__get__bool(body, "launch"), _M0FP37xmatrix8hub__mbt18http__routes__core33build__append__commit__plan__jsonN6constrS35321) || is_voice) {
+  const is_voice = _M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt18http__routes__core12j__get__bool(obj, "isVoice"), _M0FP37xmatrix8hub__mbt18http__routes__core33build__append__commit__plan__jsonN6constrS35323);
+  if (_M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt18http__routes__core12j__get__bool(body, "launch"), _M0FP37xmatrix8hub__mbt18http__routes__core33build__append__commit__plan__jsonN6constrS35324) || is_voice) {
     _M0MPB3Map3setGsRPC14json4JsonE(post, "skipFirstMessageAutoStart", _M0DTPC14json4Json4True__);
   }
   if (is_voice) {
     _M0MPB3Map3setGsRPC14json4JsonE(post, "voiceHandoff", _M0DTPC14json4Json4True__);
   }
-  if (_M0IP016_24default__implPB2Eq10not__equalGObE(_M0FP37xmatrix8hub__mbt18http__routes__core12j__get__bool(committed, "reused"), _M0FP37xmatrix8hub__mbt18http__routes__core33build__append__commit__plan__jsonN6constrS35322) && !_M0FP37xmatrix8hub__mbt18http__routes__core6j__has(body, "invocationSelections")) {
+  if (_M0IP016_24default__implPB2Eq10not__equalGObE(_M0FP37xmatrix8hub__mbt18http__routes__core12j__get__bool(committed, "reused"), _M0FP37xmatrix8hub__mbt18http__routes__core33build__append__commit__plan__jsonN6constrS35325) && !_M0FP37xmatrix8hub__mbt18http__routes__core6j__has(body, "invocationSelections")) {
     _M0MPB3Map3setGsRPC14json4JsonE(post, "hasInvocationSelections", _M0DTPC14json4Json5False__);
   }
   if (has_atts) {
@@ -86650,7 +86659,7 @@ function _M0FP37xmatrix8hub__mbt18http__routes__core33build__append__commit__pla
   }
   const _bind$26 = [];
   const resp = _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind$26, 0, 0), undefined);
-  if (_M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt18http__routes__core12j__get__bool(obj, "isDocument"), _M0FP37xmatrix8hub__mbt18http__routes__core33build__append__commit__plan__jsonN6constrS35323)) {
+  if (_M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt18http__routes__core12j__get__bool(obj, "isDocument"), _M0FP37xmatrix8hub__mbt18http__routes__core33build__append__commit__plan__jsonN6constrS35326)) {
     _M0MPB3Map3setGsRPC14json4JsonE(resp, "ok", _M0DTPC14json4Json4True__);
     const _bind$27 = _M0MPB3Map3getGsRPC14json4JsonE(body, "clientMessageId");
     if (_bind$27 === undefined) {
@@ -86667,7 +86676,7 @@ function _M0FP37xmatrix8hub__mbt18http__routes__core33build__append__commit__pla
       const _v = _Some;
       _M0MPB3Map3setGsRPC14json4JsonE(resp, "newRevision", _v);
     }
-    const _p$9 = _M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt18http__routes__core12j__get__bool(committed, "reused"), _M0FP37xmatrix8hub__mbt18http__routes__core33build__append__commit__plan__jsonN6constrS35324);
+    const _p$9 = _M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt18http__routes__core12j__get__bool(committed, "reused"), _M0FP37xmatrix8hub__mbt18http__routes__core33build__append__commit__plan__jsonN6constrS35327);
     _M0MPB3Map3setGsRPC14json4JsonE(resp, "reused", _p$9 ? _M0DTPC14json4Json4True__ : _M0DTPC14json4Json5False__);
     const _bind$29 = [];
     const blk = _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind$29, 0, 0), undefined);
@@ -86701,7 +86710,7 @@ function _M0FP37xmatrix8hub__mbt18http__routes__core33build__append__commit__pla
   _M0MPB3Map3setGsRPC14json4JsonE(resp, "message", new _M0DTPC14json4Json6Object(msg_obj));
   const _bind$27 = [];
   const out = _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind$27, 0, 0), undefined);
-  const _p$9 = !is_voice || _M0IP016_24default__implPB2Eq10not__equalGObE(_M0FP37xmatrix8hub__mbt18http__routes__core12j__get__bool(committed, "reused"), _M0FP37xmatrix8hub__mbt18http__routes__core33build__append__commit__plan__jsonN6constrS35325);
+  const _p$9 = !is_voice || _M0IP016_24default__implPB2Eq10not__equalGObE(_M0FP37xmatrix8hub__mbt18http__routes__core12j__get__bool(committed, "reused"), _M0FP37xmatrix8hub__mbt18http__routes__core33build__append__commit__plan__jsonN6constrS35328);
   _M0MPB3Map3setGsRPC14json4JsonE(out, "shouldDeliverLive", _p$9 ? _M0DTPC14json4Json4True__ : _M0DTPC14json4Json5False__);
   _M0MPB3Map3setGsRPC14json4JsonE(out, "liveDeliveryPayload", new _M0DTPC14json4Json6Object(live));
   _M0MPB3Map3setGsRPC14json4JsonE(out, "postCommitPayload", new _M0DTPC14json4Json6Object(post));
@@ -86838,7 +86847,7 @@ function _M0FP37xmatrix8hub__mbt18http__routes__core35build__document__cursor__p
   const _tmp = _M0FP37xmatrix8hub__mbt18http__routes__core16parse__json__obj(anchor_json);
   const _bind = [];
   const anchor = _M0MPC16option6Option10unwrap__orGlE(_tmp, _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind, 0, 0), undefined));
-  const single = _M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt18http__routes__core12j__get__bool(anchor, "singleChunk"), _M0FP37xmatrix8hub__mbt18http__routes__core35build__document__cursor__plan__jsonN6constrS35551);
+  const single = _M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt18http__routes__core12j__get__bool(anchor, "singleChunk"), _M0FP37xmatrix8hub__mbt18http__routes__core35build__document__cursor__plan__jsonN6constrS35554);
   const char_end = single ? _M0MPC16option6Option10unwrap__orGlE(_M0MPB3Map3getGsRPC14json4JsonE(anchor, "endCharOffset"), _M0FP37xmatrix8hub__mbt18http__routes__core11j__num__int(0)) : _M0MPC16option6Option10unwrap__orGlE(_M0MPB3Map3getGsRPC14json4JsonE(anchor, "charEnd"), _M0FP37xmatrix8hub__mbt18http__routes__core11j__num__int(0));
   const verb = verb_raw.length > 0 ? verb_raw : "reading";
   const source = verb === "reading" ? "explicit_read" : "explicit_write";
@@ -86981,7 +86990,7 @@ function _M0FP37xmatrix8hub__mbt18http__routes__core33build__document__comment__
   if (quote.length > 4000) {
     return _M0FP37xmatrix8hub__mbt18http__routes__core17plan__err_2einner(413, "Quote too long", "document_comment_limit");
   }
-  const single = _M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt18http__routes__core12j__get__bool(anchor, "singleChunk"), _M0FP37xmatrix8hub__mbt18http__routes__core33build__document__comment__payloadN6constrS35614);
+  const single = _M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt18http__routes__core12j__get__bool(anchor, "singleChunk"), _M0FP37xmatrix8hub__mbt18http__routes__core33build__document__comment__payloadN6constrS35617);
   const _bind$2 = [];
   const payload = _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind$2, 0, 0), undefined);
   _M0MPB3Map3setGsRPC14json4JsonE(payload, "charStart", _M0MPC16option6Option10unwrap__orGlE(_M0MPB3Map3getGsRPC14json4JsonE(anchor, "startCharOffset"), _M0FP37xmatrix8hub__mbt18http__routes__core11j__num__int(0)));
@@ -87247,7 +87256,7 @@ function _M0FP37xmatrix8hub__mbt18http__routes__core38build__document__session__
   const _tmp$6 = _M0MPB3Map3getGsRPC14json4JsonE(obj, "label");
   const _p$4 = "";
   _M0MPB3Map3setGsRPC14json4JsonE(principal, "label", _M0MPC16option6Option10unwrap__orGlE(_tmp$6, new _M0DTPC14json4Json6String(_p$4)));
-  if (_M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt18http__routes__core12j__get__bool(obj, "canWrite"), _M0FP37xmatrix8hub__mbt18http__routes__core38build__document__session__ticket__jsonN6constrS35679)) {
+  if (_M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt18http__routes__core12j__get__bool(obj, "canWrite"), _M0FP37xmatrix8hub__mbt18http__routes__core38build__document__session__ticket__jsonN6constrS35682)) {
     const _bind$6 = _M0MPB3Map3getGsRPC14json4JsonE(obj, "actorSnapshot");
     if (_bind$6 === undefined) {
     } else {
@@ -87760,7 +87769,7 @@ function _M0FP37xmatrix8hub__mbt18http__routes__core34plan__channel__create__pos
       }
     }
   }
-  if (_M0FP37xmatrix8hub__mbt18http__routes__core6j__has(body, "parentChannelId") || _M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt18http__routes__core11j__get__str(meta, "kind"), _M0FP37xmatrix8hub__mbt18http__routes__core34plan__channel__create__post__spaceN6constrS35827)) {
+  if (_M0FP37xmatrix8hub__mbt18http__routes__core6j__has(body, "parentChannelId") || _M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt18http__routes__core11j__get__str(meta, "kind"), _M0FP37xmatrix8hub__mbt18http__routes__core34plan__channel__create__post__spaceN6constrS35830)) {
     return _M0FP37xmatrix8hub__mbt18http__routes__core17plan__err_2einner(410, "Channels no longer nest or archive. Organize work on a page, and move a conversation between Spaces with a transfer proposal.", "channel_hierarchy_retired");
   }
   const _bind$7 = [];
@@ -87862,9 +87871,9 @@ function _M0FP37xmatrix8hub__mbt18http__routes__core32validate__channel__open__r
   if (bm.length > 0) {
     _M0MPB3Map3setGsRPC14json4JsonE(out, "beforeMessageId", new _M0DTPC14json4Json6String(bm));
   }
-  const _p = _M0IP016_24default__implPB2Eq10not__equalGObE(_M0FP37xmatrix8hub__mbt18http__routes__core12j__get__bool(body, "includeOpenBundle"), _M0FP37xmatrix8hub__mbt18http__routes__core32validate__channel__open__requestN6constrS35885);
+  const _p = _M0IP016_24default__implPB2Eq10not__equalGObE(_M0FP37xmatrix8hub__mbt18http__routes__core12j__get__bool(body, "includeOpenBundle"), _M0FP37xmatrix8hub__mbt18http__routes__core32validate__channel__open__requestN6constrS35888);
   _M0MPB3Map3setGsRPC14json4JsonE(out, "includeOpenBundle", _p ? _M0DTPC14json4Json4True__ : _M0DTPC14json4Json5False__);
-  const _p$2 = _M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt18http__routes__core12j__get__bool(body, "includeOutline"), _M0FP37xmatrix8hub__mbt18http__routes__core32validate__channel__open__requestN6constrS35886);
+  const _p$2 = _M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt18http__routes__core12j__get__bool(body, "includeOutline"), _M0FP37xmatrix8hub__mbt18http__routes__core32validate__channel__open__requestN6constrS35889);
   _M0MPB3Map3setGsRPC14json4JsonE(out, "includeOutline", _p$2 ? _M0DTPC14json4Json4True__ : _M0DTPC14json4Json5False__);
   return _M0FP37xmatrix8hub__mbt18http__routes__core21plan__ok__obj_2einner(out, 200);
 }
@@ -88141,7 +88150,7 @@ function _M0FP37xmatrix8hub__mbt18http__routes__core24plan__annotation__create(b
   } else {
     const _Some = _bind$3;
     const _t = _Some;
-    target_msg = _M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt18http__routes__core11j__get__str(_t, "kind"), _M0FP37xmatrix8hub__mbt18http__routes__core24plan__annotation__createN6constrS35996) ? _M0FP37xmatrix8hub__mbt18http__routes__core11j__get__str(_t, "messageId") : undefined;
+    target_msg = _M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt18http__routes__core11j__get__str(_t, "kind"), _M0FP37xmatrix8hub__mbt18http__routes__core24plan__annotation__createN6constrS35999) ? _M0FP37xmatrix8hub__mbt18http__routes__core11j__get__str(_t, "messageId") : undefined;
   }
   let message_id;
   if (target_msg === undefined) {
@@ -88183,7 +88192,7 @@ function _M0FP37xmatrix8hub__mbt18http__routes__core34validate__channel__read__a
       }
     }
   }
-  if (_M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt18http__routes__core12j__get__bool(body, "responded"), _M0FP37xmatrix8hub__mbt18http__routes__core34validate__channel__read__ack__bodyN6constrS36016)) {
+  if (_M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt18http__routes__core12j__get__bool(body, "responded"), _M0FP37xmatrix8hub__mbt18http__routes__core34validate__channel__read__ack__bodyN6constrS36019)) {
     _M0MPB3Map3setGsRPC14json4JsonE(out, "responded", _M0DTPC14json4Json4True__);
   }
   if (_M0FP37xmatrix8hub__mbt18http__routes__core6j__has(body, "freshInkSeenAt")) {
@@ -88250,8 +88259,8 @@ function _M0FP37xmatrix8hub__mbt18http__routes__core30plan__channel__read__post_
   } else {
     acked = 0;
   }
-  const notify_others = _M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt18http__routes__core12j__get__bool(payload, "advanced"), _M0FP37xmatrix8hub__mbt18http__routes__core30plan__channel__read__post__ackN6constrS36043) || _M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt18http__routes__core12j__get__bool(payload, "responded"), _M0FP37xmatrix8hub__mbt18http__routes__core30plan__channel__read__post__ackN6constrS36044);
-  const notify_viewer = notify_others || _M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt18http__routes__core12j__get__bool(payload, "freshInkUpdated"), _M0FP37xmatrix8hub__mbt18http__routes__core30plan__channel__read__post__ackN6constrS36045);
+  const notify_others = _M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt18http__routes__core12j__get__bool(payload, "advanced"), _M0FP37xmatrix8hub__mbt18http__routes__core30plan__channel__read__post__ackN6constrS36046) || _M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt18http__routes__core12j__get__bool(payload, "responded"), _M0FP37xmatrix8hub__mbt18http__routes__core30plan__channel__read__post__ackN6constrS36047);
+  const notify_viewer = notify_others || _M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt18http__routes__core12j__get__bool(payload, "freshInkUpdated"), _M0FP37xmatrix8hub__mbt18http__routes__core30plan__channel__read__post__ackN6constrS36048);
   const _bind$3 = [];
   const resp = _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind$3, 0, 0), undefined);
   _M0MPB3Map3setGsRPC14json4JsonE(resp, "ok", _M0DTPC14json4Json4True__);
@@ -88581,7 +88590,7 @@ function _M0FP37xmatrix8hub__mbt18http__routes__core33normalize__enrolled__daemo
   }
   return _M0FP37xmatrix8hub__mbt18http__routes__core21plan__ok__obj_2einner(out, 200);
 }
-function _M0FP37xmatrix8hub__mbt18http__routes__core43validate__machine__daemon__migration__fenceN7boundedS36169(raw, key, max) {
+function _M0FP37xmatrix8hub__mbt18http__routes__core43validate__machine__daemon__migration__fenceN7boundedS36172(raw, key, max) {
   const _bind = _M0FP37xmatrix8hub__mbt18http__routes__core11j__get__str(raw, key);
   if (_bind === undefined) {
     return "";
@@ -88601,11 +88610,11 @@ function _M0FP37xmatrix8hub__mbt18http__routes__core43validate__machine__daemon_
     const _Some = _bind;
     raw = _Some;
   }
-  const machine_id = _M0FP37xmatrix8hub__mbt18http__routes__core43validate__machine__daemon__migration__fenceN7boundedS36169(raw, "machineId", 160);
-  const sha = _M0FP37xmatrix8hub__mbt18http__routes__core43validate__machine__daemon__migration__fenceN7boundedS36169(raw, "artifactSha256", 64);
-  const tx_id = _M0FP37xmatrix8hub__mbt18http__routes__core43validate__machine__daemon__migration__fenceN7boundedS36169(raw, "transactionId", 200);
-  const tx_nonce = _M0FP37xmatrix8hub__mbt18http__routes__core43validate__machine__daemon__migration__fenceN7boundedS36169(raw, "transactionNonce", 512);
-  const fence = _M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt18http__routes__core12j__get__bool(raw, "fence"), _M0FP37xmatrix8hub__mbt18http__routes__core43validate__machine__daemon__migration__fenceN6constrS36170);
+  const machine_id = _M0FP37xmatrix8hub__mbt18http__routes__core43validate__machine__daemon__migration__fenceN7boundedS36172(raw, "machineId", 160);
+  const sha = _M0FP37xmatrix8hub__mbt18http__routes__core43validate__machine__daemon__migration__fenceN7boundedS36172(raw, "artifactSha256", 64);
+  const tx_id = _M0FP37xmatrix8hub__mbt18http__routes__core43validate__machine__daemon__migration__fenceN7boundedS36172(raw, "transactionId", 200);
+  const tx_nonce = _M0FP37xmatrix8hub__mbt18http__routes__core43validate__machine__daemon__migration__fenceN7boundedS36172(raw, "transactionNonce", 512);
+  const fence = _M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt18http__routes__core12j__get__bool(raw, "fence"), _M0FP37xmatrix8hub__mbt18http__routes__core43validate__machine__daemon__migration__fenceN6constrS36173);
   if (machine_id.length === 0 || (!_M0FP37xmatrix8hub__mbt18http__routes__core21is__lower__hex__exact(sha, 64) || (tx_id.length === 0 || tx_nonce.length < 32))) {
     return _M0FP37xmatrix8hub__mbt18http__routes__core17plan__err_2einner(400, "Bridge migration request is invalid", "");
   }
@@ -88652,7 +88661,7 @@ function _M0FP37xmatrix8hub__mbt18http__routes__core34parse__machine__daemon__re
   _M0MPB3Map3setGsRPC14json4JsonE(out, "runId", new _M0DTPC14json4Json6String(_p$3));
   const _p$4 = _M0FP37xmatrix8hub__mbt18http__routes__core15j__get__trimmed(obj, "executionKey");
   _M0MPB3Map3setGsRPC14json4JsonE(out, "executionKey", new _M0DTPC14json4Json6String(_p$4));
-  const _p$5 = _M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt18http__routes__core12j__get__bool(obj, "deferCheckoutRecord"), _M0FP37xmatrix8hub__mbt18http__routes__core34parse__machine__daemon__repo__bodyN6constrS36194);
+  const _p$5 = _M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt18http__routes__core12j__get__bool(obj, "deferCheckoutRecord"), _M0FP37xmatrix8hub__mbt18http__routes__core34parse__machine__daemon__repo__bodyN6constrS36197);
   _M0MPB3Map3setGsRPC14json4JsonE(out, "deferCheckoutRecord", _p$5 ? _M0DTPC14json4Json4True__ : _M0DTPC14json4Json5False__);
   return _M0MPC14json4Json17stringify_2einner(new _M0DTPC14json4Json6Object(out), false, 0, undefined);
 }
@@ -88801,7 +88810,7 @@ function _M0FP37xmatrix8hub__mbt18http__routes__core35plan__daemon__control__res
     }
     const _p = spawn_replica_ch;
     _M0MPB3Map3setGsRPC14json4JsonE(out, "spawnReplicaChannelId", new _M0DTPC14json4Json6String(_p));
-    if (_M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt18http__routes__core12j__get__bool(completed, "runTerminalReportRecorded"), _M0FP37xmatrix8hub__mbt18http__routes__core35plan__daemon__control__result__postN6constrS36241)) {
+    if (_M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt18http__routes__core12j__get__bool(completed, "runTerminalReportRecorded"), _M0FP37xmatrix8hub__mbt18http__routes__core35plan__daemon__control__result__postN6constrS36244)) {
       if (completed_ch.length > 0) {
         wake_channel = completed_ch;
         _M0MPC15array5Array4pushGRP37xmatrix8hub__mbt16domain__policies15TextReplacementE(wake_reasons, "runTerminal");
@@ -88813,7 +88822,7 @@ function _M0FP37xmatrix8hub__mbt18http__routes__core35plan__daemon__control__res
         dispatch_channel = completed_ch;
         if (event_type === "machine_stop_result") {
           wake_channel = completed_ch;
-          if (_M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt18http__routes__core11j__get__str(completed, "runLifecycleStopPurpose"), _M0FP37xmatrix8hub__mbt18http__routes__core35plan__daemon__control__result__postN6constrS36242)) {
+          if (_M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt18http__routes__core11j__get__str(completed, "runLifecycleStopPurpose"), _M0FP37xmatrix8hub__mbt18http__routes__core35plan__daemon__control__result__postN6constrS36245)) {
             _M0MPC15array5Array4pushGRP37xmatrix8hub__mbt16domain__policies15TextReplacementE(wake_reasons, "reborn");
           } else {
             _M0MPC15array5Array4pushGRP37xmatrix8hub__mbt16domain__policies15TextReplacementE(wake_reasons, "registrationStop");
@@ -88871,10 +88880,10 @@ function _M0FP37xmatrix8hub__mbt18message__authority14obj__get__bool(m, key) {
       const _x = _Some;
       switch (_x.$tag) {
         case 1: {
-          return _M0FP37xmatrix8hub__mbt18message__authority14obj__get__boolN6constrS36273;
+          return _M0FP37xmatrix8hub__mbt18message__authority14obj__get__boolN6constrS36276;
         }
         case 2: {
-          return _M0FP37xmatrix8hub__mbt18message__authority14obj__get__boolN6constrS36274;
+          return _M0FP37xmatrix8hub__mbt18message__authority14obj__get__boolN6constrS36277;
         }
         default: {
           break _L;
@@ -90075,7 +90084,7 @@ function _M0FP37xmatrix8hub__mbt18message__authority21is__nonneg__safe__int(d) {
 function _M0FP37xmatrix8hub__mbt18message__authority21parse__finite__double(raw) {
   const t = _M0FP37xmatrix8hub__mbt18message__authority8trim__js(raw);
   if (t.length === 0) {
-    return _M0FP37xmatrix8hub__mbt18message__authority21parse__finite__doubleN6constrS36701;
+    return _M0FP37xmatrix8hub__mbt18message__authority21parse__finite__doubleN6constrS36704;
   }
   let norm = t;
   const _p = norm;
@@ -90665,14 +90674,14 @@ function _M0FP37xmatrix8hub__mbt18message__authority41extract__batch__tail__agen
         } else {
           const _Some = _bind$3;
           const _f = _Some;
-          is_agent = _M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt18message__authority13obj__get__str(_f, "kind"), _M0FP37xmatrix8hub__mbt18message__authority41extract__batch__tail__agent__message__idsN6constrS36911);
+          is_agent = _M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt18message__authority13obj__get__str(_f, "kind"), _M0FP37xmatrix8hub__mbt18message__authority41extract__batch__tail__agent__message__idsN6constrS36914);
         }
         const _bind$4 = _M0FP37xmatrix8hub__mbt18message__authority13obj__get__str(entry, "messageId");
         if (_bind$4 === undefined) {
         } else {
           const _Some = _bind$4;
           const _mid = _Some;
-          if (_mid.length > 0 && (is_agent || _M0MPC16string6String11has__prefix(_mid, _M0FP37xmatrix8hub__mbt18message__authority41extract__batch__tail__agent__message__idsN6recordS36912))) {
+          if (_mid.length > 0 && (is_agent || _M0MPC16string6String11has__prefix(_mid, _M0FP37xmatrix8hub__mbt18message__authority41extract__batch__tail__agent__message__idsN6recordS36915))) {
             _M0MPC15array5Array4pushGRP37xmatrix8hub__mbt16domain__policies15TextReplacementE(ids, _mid);
           }
         }
@@ -90888,7 +90897,7 @@ function _M0FP37xmatrix8hub__mbt18message__authority40plan__channel__command__me
   }
   return _M0FP37xmatrix8hub__mbt18message__authority15stringify__json(_M0FP37xmatrix8hub__mbt18message__authority9json__obj(out));
 }
-function _M0FP37xmatrix8hub__mbt18message__authority34plan__channel__move__updates__jsonN11push__validS37018(_env, m) {
+function _M0FP37xmatrix8hub__mbt18message__authority34plan__channel__move__updates__jsonN11push__validS37021(_env, m) {
   const updates = _env._1;
   const yjs_targets = _env._0;
   _M0MPC15array5Array4pushGRP37xmatrix8hub__mbt16domain__policies15TextReplacementE(updates, _M0FP37xmatrix8hub__mbt18message__authority9json__obj(m));
@@ -90922,7 +90931,7 @@ function _M0FP37xmatrix8hub__mbt18message__authority34plan__channel__move__updat
   } else {
     const _Some = _bind;
     const _mm = _Some;
-    _M0FP37xmatrix8hub__mbt18message__authority34plan__channel__move__updates__jsonN11push__validS37018(_env, _mm);
+    _M0FP37xmatrix8hub__mbt18message__authority34plan__channel__move__updates__jsonN11push__validS37021(_env, _mm);
   }
   const _bind$2 = _M0FP37xmatrix8hub__mbt18message__authority16parse__json__arr(moved_children_json);
   if (_bind$2 === undefined) {
@@ -90940,7 +90949,7 @@ function _M0FP37xmatrix8hub__mbt18message__authority34plan__channel__move__updat
         if (_bind$3.$tag === 6) {
           const _Object = _bind$3;
           const _child = _Object._0;
-          _M0FP37xmatrix8hub__mbt18message__authority34plan__channel__move__updates__jsonN11push__validS37018(_env, _child);
+          _M0FP37xmatrix8hub__mbt18message__authority34plan__channel__move__updates__jsonN11push__validS37021(_env, _child);
         }
         _tmp = i + 1 | 0;
         continue;
@@ -91726,7 +91735,7 @@ function _M0FP37xmatrix8hub__mbt18message__authority19parse__atx__heading(line) 
     }
   }
   if (level < 1 || level > 6) {
-    return _M0FP37xmatrix8hub__mbt18message__authority19parse__atx__headingN5tupleS37329;
+    return _M0FP37xmatrix8hub__mbt18message__authority19parse__atx__headingN5tupleS37332;
   }
   let _tmp;
   if (i < len) {
@@ -91743,7 +91752,7 @@ function _M0FP37xmatrix8hub__mbt18message__authority19parse__atx__heading(line) 
     _tmp = false;
   }
   if (_tmp) {
-    return _M0FP37xmatrix8hub__mbt18message__authority19parse__atx__headingN5tupleS37330;
+    return _M0FP37xmatrix8hub__mbt18message__authority19parse__atx__headingN5tupleS37333;
   }
   let content = _M0FP37xmatrix8hub__mbt18message__authority8trim__js(_M0FP37xmatrix8hub__mbt18message__authority10slice__str(line, i, len));
   const clen = content.length;
@@ -91820,12 +91829,12 @@ function _M0FP37xmatrix8hub__mbt18message__authority18parse__fence__line(line) {
     }
   }
   if (i >= len) {
-    return _M0FP37xmatrix8hub__mbt18message__authority18parse__fence__lineN5tupleS37342;
+    return _M0FP37xmatrix8hub__mbt18message__authority18parse__fence__lineN5tupleS37345;
   }
   const _p = i;
   const ch = _p >>> 0 < line.length ? line.charCodeAt(_p) : $oob();
   if (ch !== 96 && ch !== 126) {
-    return _M0FP37xmatrix8hub__mbt18message__authority18parse__fence__lineN5tupleS37343;
+    return _M0FP37xmatrix8hub__mbt18message__authority18parse__fence__lineN5tupleS37346;
   }
   let run = 0;
   while (true) {
@@ -91845,7 +91854,7 @@ function _M0FP37xmatrix8hub__mbt18message__authority18parse__fence__line(line) {
     }
   }
   if (run < 3) {
-    return _M0FP37xmatrix8hub__mbt18message__authority18parse__fence__lineN5tupleS37344;
+    return _M0FP37xmatrix8hub__mbt18message__authority18parse__fence__lineN5tupleS37347;
   }
   return { _0: ch, _1: run, _2: _M0FP37xmatrix8hub__mbt18message__authority10slice__str(line, i, len) };
 }
@@ -93140,7 +93149,7 @@ function _M0FP37xmatrix8hub__mbt18message__authority34plan__edit__update__dispat
       if (!(sender_kind === _p$2)) {
         _tmp$2 = true;
       } else {
-        _tmp$2 = !(sender_id === actor_id) || (!explicit_expected || (!base_matches_bundle || (has_input_body || (!_M0FP37xmatrix8hub__mbt18message__authority17starts__with__str(bundle_body, _M0FP37xmatrix8hub__mbt18message__authority34plan__edit__update__dispatch__jsonN6prefixS37781) || !_M0FP37xmatrix8hub__mbt18message__authority17starts__with__str(body, _M0FP37xmatrix8hub__mbt18message__authority34plan__edit__update__dispatch__jsonN6prefixS37781)))));
+        _tmp$2 = !(sender_id === actor_id) || (!explicit_expected || (!base_matches_bundle || (has_input_body || (!_M0FP37xmatrix8hub__mbt18message__authority17starts__with__str(bundle_body, _M0FP37xmatrix8hub__mbt18message__authority34plan__edit__update__dispatch__jsonN6prefixS37784) || !_M0FP37xmatrix8hub__mbt18message__authority17starts__with__str(body, _M0FP37xmatrix8hub__mbt18message__authority34plan__edit__update__dispatch__jsonN6prefixS37784)))));
       }
       _tmp = _tmp$2;
     }
@@ -93356,7 +93365,7 @@ function _M0FP37xmatrix8hub__mbt18message__authority32plan__collection__mutation
       expected_ver = 0;
     }
     _M0MPB3Map3setGsRPC14json4JsonE(out, "kind", _M0FP37xmatrix8hub__mbt18message__authority9json__str("document-comment"));
-    if (_M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt18message__authority13obj__get__str(inp, "action"), _M0FP37xmatrix8hub__mbt18message__authority32plan__collection__mutation__jsonN6constrS37833)) {
+    if (_M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt18message__authority13obj__get__str(inp, "action"), _M0FP37xmatrix8hub__mbt18message__authority32plan__collection__mutation__jsonN6constrS37836)) {
       _M0MPB3Map3setGsRPC14json4JsonE(out, "action", _M0FP37xmatrix8hub__mbt18message__authority9json__str("remove"));
     }
     _M0MPB3Map3setGsRPC14json4JsonE(out, "expectedAnnotationVersion", _M0FP37xmatrix8hub__mbt18message__authority9json__num(expected_ver));
@@ -93392,7 +93401,7 @@ function _M0FP37xmatrix8hub__mbt18message__authority32plan__collection__mutation
         }
       }
     }
-    const action = _M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt18message__authority13obj__get__str(inp, "action"), _M0FP37xmatrix8hub__mbt18message__authority32plan__collection__mutation__jsonN6constrS37834) ? "remove" : "upsert";
+    const action = _M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt18message__authority13obj__get__str(inp, "action"), _M0FP37xmatrix8hub__mbt18message__authority32plan__collection__mutation__jsonN6constrS37837) ? "remove" : "upsert";
     const _bind$4 = _M0FP37xmatrix8hub__mbt18message__authority28validate__bounded__text__opt(_M0MPB3Map3getGsRPC14json4JsonE(inp, "annotationId"), "annotationId", 300);
     let ann_id;
     if (_bind$4.$tag === 1) {
@@ -93481,7 +93490,7 @@ function _M0FP37xmatrix8hub__mbt18message__authority32plan__collection__mutation
     }
     return _M0FP37xmatrix8hub__mbt18message__authority12ok__decision(_M0FP37xmatrix8hub__mbt18message__authority15stringify__json(_M0FP37xmatrix8hub__mbt18message__authority9json__obj(out)));
   }
-  const action = _M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt18message__authority13obj__get__str(inp, "action"), _M0FP37xmatrix8hub__mbt18message__authority32plan__collection__mutation__jsonN6constrS37835) ? "remove" : "add";
+  const action = _M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt18message__authority13obj__get__str(inp, "action"), _M0FP37xmatrix8hub__mbt18message__authority32plan__collection__mutation__jsonN6constrS37838) ? "remove" : "add";
   _M0MPB3Map3setGsRPC14json4JsonE(out, "kind", _M0FP37xmatrix8hub__mbt18message__authority9json__str("attachment"));
   _M0MPB3Map3setGsRPC14json4JsonE(out, "action", _M0FP37xmatrix8hub__mbt18message__authority9json__str(action));
   if (action === "remove") {
@@ -93716,7 +93725,7 @@ function _M0FP37xmatrix8hub__mbt18message__authority34plan__work__activity__upda
     const _Some = _bind;
     existing = _Some;
   }
-  if (_M0IP016_24default__implPB2Eq10not__equalGOsE(_M0FP37xmatrix8hub__mbt18message__authority13obj__get__str(existing, "kind"), _M0FP37xmatrix8hub__mbt18message__authority34plan__work__activity__update__jsonN6constrS38004)) {
+  if (_M0IP016_24default__implPB2Eq10not__equalGOsE(_M0FP37xmatrix8hub__mbt18message__authority13obj__get__str(existing, "kind"), _M0FP37xmatrix8hub__mbt18message__authority34plan__work__activity__update__jsonN6constrS38007)) {
     return _M0FP37xmatrix8hub__mbt18message__authority13err__decision("message_not_editable", 409, "Message is not a work activity", -1, _M0DTPC16option6OptionGOsE4None__, _M0DTPC16option6OptionGOsE4None__);
   }
   const _bind$2 = _M0FP37xmatrix8hub__mbt18message__authority16parse__json__obj(next_activity_json);
@@ -93918,7 +93927,7 @@ function _M0FP37xmatrix8hub__mbt18message__authority35extract__questionnaire__ro
     const _Some = _bind;
     meta = _Some;
   }
-  if (_M0IP016_24default__implPB2Eq10not__equalGOsE(_M0FP37xmatrix8hub__mbt18message__authority13obj__get__str(meta, "kind"), _M0FP37xmatrix8hub__mbt18message__authority35extract__questionnaire__route__jsonN6constrS38077)) {
+  if (_M0IP016_24default__implPB2Eq10not__equalGOsE(_M0FP37xmatrix8hub__mbt18message__authority13obj__get__str(meta, "kind"), _M0FP37xmatrix8hub__mbt18message__authority35extract__questionnaire__route__jsonN6constrS38080)) {
     return "null";
   }
   if (_M0FP37xmatrix8hub__mbt18message__authority15obj__is__truthy(meta, "nornRequest") && !from_ledger) {
@@ -94280,7 +94289,7 @@ function _M0FP37xmatrix8hub__mbt18message__authority22plan__history__request(has
 function _M0FP37xmatrix8hub__mbt18message__authority33select__history__page__by__budget(candidate_wire_bytes, forward, page_byte_budget) {
   const n = candidate_wire_bytes.length;
   if (n === 0) {
-    return _M0FP37xmatrix8hub__mbt18message__authority33select__history__page__by__budgetN6recordS38231;
+    return _M0FP37xmatrix8hub__mbt18message__authority33select__history__page__by__budgetN6recordS38234;
   }
   let page_bytes = 0;
   let selected = 0;
@@ -94292,7 +94301,7 @@ function _M0FP37xmatrix8hub__mbt18message__authority33select__history__page__by_
         const bytes = (i >>> 0 < candidate_wire_bytes.length ? candidate_wire_bytes[i] : $oob()) + 512 | 0;
         if ((page_bytes + bytes | 0) > page_byte_budget) {
           if (selected === 0) {
-            return _M0FP37xmatrix8hub__mbt18message__authority33select__history__page__by__budgetN6recordS38232;
+            return _M0FP37xmatrix8hub__mbt18message__authority33select__history__page__by__budgetN6recordS38235;
           }
           break;
         }
@@ -94313,7 +94322,7 @@ function _M0FP37xmatrix8hub__mbt18message__authority33select__history__page__by_
         const bytes = (_tmp >>> 0 < candidate_wire_bytes.length ? candidate_wire_bytes[_tmp] : $oob()) + 512 | 0;
         if ((page_bytes + bytes | 0) > page_byte_budget) {
           if (selected === 0) {
-            return _M0FP37xmatrix8hub__mbt18message__authority33select__history__page__by__budgetN6recordS38233;
+            return _M0FP37xmatrix8hub__mbt18message__authority33select__history__page__by__budgetN6recordS38236;
           }
           break;
         }
@@ -94433,7 +94442,7 @@ function _M0FP37xmatrix8hub__mbt18message__authority32plan__batch__tails__fold__
 function _M0FP37xmatrix8hub__mbt18message__authority28plan__message__search__query(query, has_channel_id, has_from, has_resume_token) {
   const needle = _M0FP37xmatrix8hub__mbt18message__authority12ascii__lower(_M0FP37xmatrix8hub__mbt18message__authority8trim__js(query));
   if (needle.length === 0 && (!has_channel_id && !has_from) || needle.length > 200) {
-    return _M0FP37xmatrix8hub__mbt18message__authority28plan__message__search__queryN6recordS38288;
+    return _M0FP37xmatrix8hub__mbt18message__authority28plan__message__search__queryN6recordS38291;
   }
   const budget = has_resume_token ? 20000 : 5000;
   return new _M0TP37xmatrix8hub__mbt18message__authority18MbtSearchQueryPlan(true, "", 200, "", needle, budget, 80, 1000);
@@ -94689,10 +94698,10 @@ function _M0FP37xmatrix8hub__mbt18message__authority30match__search__candidate__
 }
 function _M0FP37xmatrix8hub__mbt18message__authority24plan__search__loop__step(scanned, budget, result_count, result_limit, candidate_page_size, last_batch_count, last_requested, is_initial) {
   if (!is_initial && (result_count < result_limit && last_batch_count < last_requested)) {
-    return _M0FP37xmatrix8hub__mbt18message__authority24plan__search__loop__stepN6recordS38389;
+    return _M0FP37xmatrix8hub__mbt18message__authority24plan__search__loop__stepN6recordS38392;
   }
   if (scanned >= budget || result_count >= result_limit) {
-    return _M0FP37xmatrix8hub__mbt18message__authority24plan__search__loop__stepN6recordS38390;
+    return _M0FP37xmatrix8hub__mbt18message__authority24plan__search__loop__stepN6recordS38393;
   }
   const rem = budget - scanned | 0;
   const next_req = candidate_page_size < rem ? candidate_page_size : rem;
@@ -95536,7 +95545,7 @@ function _M0FP37xmatrix8hub__mbt18message__authority45extract__external__edit__r
   } else {
     const _Some = _bind$2;
     const _p = _Some;
-    if (_M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt18message__authority13obj__get__str(_p, "kind"), _M0FP37xmatrix8hub__mbt18message__authority45extract__external__edit__route__context__jsonN6constrS38636)) {
+    if (_M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt18message__authority13obj__get__str(_p, "kind"), _M0FP37xmatrix8hub__mbt18message__authority45extract__external__edit__route__context__jsonN6constrS38639)) {
       const _bind$3 = _M0FP37xmatrix8hub__mbt18message__authority13obj__get__str(_p, "id");
       if (_bind$3 === undefined) {
         author_id = undefined;
@@ -96041,7 +96050,7 @@ function _M0FP37xmatrix8hub__mbt18message__authority37plan__deliver__channel__me
     }
     delivered_payload = next;
   }
-  const is_update = _M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt18message__authority13obj__get__str(payload, "deliveryKind"), _M0FP37xmatrix8hub__mbt18message__authority37plan__deliver__channel__message__jsonN6constrS38805);
+  const is_update = _M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt18message__authority13obj__get__str(payload, "deliveryKind"), _M0FP37xmatrix8hub__mbt18message__authority37plan__deliver__channel__message__jsonN6constrS38808);
   const _bind$5 = _M0FP37xmatrix8hub__mbt18message__authority13obj__get__arr(payload, "wakeSubscriberInstanceIds");
   let wake_sub_len;
   if (_bind$5 === undefined) {
@@ -96075,7 +96084,7 @@ function _M0FP37xmatrix8hub__mbt18message__authority37plan__deliver__channel__me
   } else {
     const _Some = payload_from;
     const _pf = _Some;
-    if (_M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt18message__authority13obj__get__str(_pf, "kind"), _M0FP37xmatrix8hub__mbt18message__authority37plan__deliver__channel__message__jsonN6constrS38806)) {
+    if (_M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt18message__authority13obj__get__str(_pf, "kind"), _M0FP37xmatrix8hub__mbt18message__authority37plan__deliver__channel__message__jsonN6constrS38809)) {
       const _bind$7 = _M0FP37xmatrix8hub__mbt18message__authority22obj__get__trimmed__str(_pf, "userId");
       if (_bind$7 === undefined) {
         const _bind$8 = _M0FP37xmatrix8hub__mbt18message__authority22obj__get__trimmed__str(_pf, "id");
@@ -96639,7 +96648,7 @@ function _M0FP37xmatrix8hub__mbt18message__authority35select__agent__run__work__
       } else {
         const _Some = app_meta;
         const _am = _Some;
-        skip_meta = _M0FP37xmatrix8hub__mbt18message__authority13obj__has__key(_am, "xmatrixConnectorResultVisibility") || (_M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt18message__authority13obj__get__str(_am, "xmatrixProvenance"), _M0FP37xmatrix8hub__mbt18message__authority35select__agent__run__work__block__idN6constrS39012) || _M0FP37xmatrix8hub__mbt18message__authority13obj__has__key(_am, "xmatrixActivity"));
+        skip_meta = _M0FP37xmatrix8hub__mbt18message__authority13obj__has__key(_am, "xmatrixConnectorResultVisibility") || (_M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt18message__authority13obj__get__str(_am, "xmatrixProvenance"), _M0FP37xmatrix8hub__mbt18message__authority35select__agent__run__work__block__idN6constrS39015) || _M0FP37xmatrix8hub__mbt18message__authority13obj__has__key(_am, "xmatrixActivity"));
       }
       if (skip_meta) {
         i = i - 1 | 0;
@@ -96754,7 +96763,7 @@ function _M0FP37xmatrix8hub__mbt18message__authority35plan__channel__live__deliv
     const _Some = _bind$3;
     message_id = _Some;
   }
-  const is_update = _M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt18message__authority13obj__get__str(payload, "deliveryKind"), _M0FP37xmatrix8hub__mbt18message__authority35plan__channel__live__delivery__jsonN6constrS39055);
+  const is_update = _M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt18message__authority13obj__get__str(payload, "deliveryKind"), _M0FP37xmatrix8hub__mbt18message__authority35plan__channel__live__delivery__jsonN6constrS39058);
   const _bind$4 = [];
   const out = _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind$4, 0, 0), undefined);
   _M0MPB3Map3setGsRPC14json4JsonE(out, "skipDelivery", _M0FP37xmatrix8hub__mbt18message__authority10json__bool(skip));
@@ -97724,7 +97733,7 @@ function _M0FP37xmatrix8hub__mbt10norn__core24trace__binding__name__of(pattern) 
       if (_x.$tag === 6) {
         const _Object = _x;
         const _m = _Object._0;
-        return _M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_m, "kind"), _M0FP37xmatrix8hub__mbt10norn__core24trace__binding__name__ofN6constrS39409) ? _M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_m, "name") : undefined;
+        return _M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_m, "kind"), _M0FP37xmatrix8hub__mbt10norn__core24trace__binding__name__ofN6constrS39412) ? _M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_m, "name") : undefined;
       } else {
         break _L;
       }
@@ -97809,7 +97818,7 @@ function _M0FP37xmatrix8hub__mbt10norn__core26trace__is__synthetic__item(item) {
     } else {
       const _Some = _bind$3;
       const _vm = _Some;
-      if (_M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_vm, "kind"), _M0FP37xmatrix8hub__mbt10norn__core26trace__is__synthetic__itemN6constrS39435)) {
+      if (_M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_vm, "kind"), _M0FP37xmatrix8hub__mbt10norn__core26trace__is__synthetic__itemN6constrS39438)) {
         const _bind$4 = _M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_vm, "name");
         if (_bind$4 === undefined) {
         } else {
@@ -98215,7 +98224,7 @@ function _M0FP37xmatrix8hub__mbt10norn__core34trace__is__aggregate__scalar__expr
     } else {
       const _Some = _bind;
       const _cm = _Some;
-      if (_M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_cm, "kind"), _M0FP37xmatrix8hub__mbt10norn__core34trace__is__aggregate__scalar__exprN6constrS39591)) {
+      if (_M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_cm, "kind"), _M0FP37xmatrix8hub__mbt10norn__core34trace__is__aggregate__scalar__exprN6constrS39594)) {
         const qname = `${_M0MPC16option6Option10unwrap__orGlE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_cm, "module"), "")}.${_M0MPC16option6Option10unwrap__orGlE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_cm, "name"), "")}`;
         return _M0FP37xmatrix8hub__mbt10norn__core37trace__is__aggregate__scalar__builtin(qname);
       }
@@ -98586,10 +98595,10 @@ function _M0FP37xmatrix8hub__mbt10norn__core12j__get__bool(m, key) {
       const _x = _Some;
       switch (_x.$tag) {
         case 1: {
-          return _M0FP37xmatrix8hub__mbt10norn__core12j__get__boolN6constrS39706;
+          return _M0FP37xmatrix8hub__mbt10norn__core12j__get__boolN6constrS39709;
         }
         case 2: {
-          return _M0FP37xmatrix8hub__mbt10norn__core12j__get__boolN6constrS39707;
+          return _M0FP37xmatrix8hub__mbt10norn__core12j__get__boolN6constrS39710;
         }
         default: {
           break _L;
@@ -99038,7 +99047,7 @@ function _M0FP37xmatrix8hub__mbt10norn__core28trace__compact__inline__text(val) 
           }
           const args = _M0MPC16option6Option10unwrap__orGlE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__arr(m, "args"), new _M0TPB5ArrayGRPC14json4JsonE([], 0));
           if (name === "None" && args.len === 0) {
-            return _M0FP37xmatrix8hub__mbt10norn__core28trace__compact__inline__textN6constrS39803;
+            return _M0FP37xmatrix8hub__mbt10norn__core28trace__compact__inline__textN6constrS39806;
           }
           if (name === "Some" && args.len === 1) {
             if (0 >= args.len) {
@@ -99047,7 +99056,7 @@ function _M0FP37xmatrix8hub__mbt10norn__core28trace__compact__inline__text(val) 
             const _bind$4 = _M0FP37xmatrix8hub__mbt10norn__core28trace__compact__inline__text(args.buf[0]);
             let _tmp;
             if (_bind$4 === undefined) {
-              _tmp = _M0FP37xmatrix8hub__mbt10norn__core28trace__compact__inline__textN6constrS39804;
+              _tmp = _M0FP37xmatrix8hub__mbt10norn__core28trace__compact__inline__textN6constrS39807;
             } else {
               const _Some = _bind$4;
               const _inner = _Some;
@@ -99080,7 +99089,7 @@ function _M0FP37xmatrix8hub__mbt10norn__core36trace__is__opaque__definition__val
     if (typ === "closure" || (typ === "builtin" || (typ === "unit" || typ === "source"))) {
       return true;
     }
-    if (typ === "variant" && _M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_m, "name"), _M0FP37xmatrix8hub__mbt10norn__core36trace__is__opaque__definition__valueN6constrS39826)) {
+    if (typ === "variant" && _M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_m, "name"), _M0FP37xmatrix8hub__mbt10norn__core36trace__is__opaque__definition__valueN6constrS39829)) {
       return true;
     }
     return false;
@@ -99416,7 +99425,7 @@ function _M0FP37xmatrix8hub__mbt10norn__core22unwrap__answered__json(val) {
   } else {
     const _Some = _bind;
     const _m = _Some;
-    if (_M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_m, "type"), _M0FP37xmatrix8hub__mbt10norn__core22unwrap__answered__jsonN6constrS39902) && _M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_m, "name"), _M0FP37xmatrix8hub__mbt10norn__core22unwrap__answered__jsonN6constrS39903)) {
+    if (_M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_m, "type"), _M0FP37xmatrix8hub__mbt10norn__core22unwrap__answered__jsonN6constrS39905) && _M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_m, "name"), _M0FP37xmatrix8hub__mbt10norn__core22unwrap__answered__jsonN6constrS39906)) {
       const _bind$2 = _M0FP37xmatrix8hub__mbt10norn__core11j__get__arr(_m, "args");
       if (_bind$2 === undefined) {
         return val;
@@ -99508,8 +99517,8 @@ function _M0FP37xmatrix8hub__mbt10norn__core34summarize__norn__value__shape__val
     const _Some = _bind$2;
     typ = _Some;
   }
-  if (typ === "variant" && _M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(m, "name"), _M0FP37xmatrix8hub__mbt10norn__core34summarize__norn__value__shape__valN6constrS39922)) {
-    return _M0FP37xmatrix8hub__mbt10norn__core34summarize__norn__value__shape__valN6constrS39923;
+  if (typ === "variant" && _M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(m, "name"), _M0FP37xmatrix8hub__mbt10norn__core34summarize__norn__value__shape__valN6constrS39925)) {
+    return _M0FP37xmatrix8hub__mbt10norn__core34summarize__norn__value__shape__valN6constrS39926;
   }
   if (typ === "record") {
     const _tmp = _M0FP37xmatrix8hub__mbt10norn__core11j__get__obj(m, "fields");
@@ -99551,7 +99560,7 @@ function _M0FP37xmatrix8hub__mbt10norn__core34summarize__norn__value__shape__val
           return `record(${_M0MPC13int3Int18to__string_2einner(_p.size, 10)})`;
         }
         if (bt === "unit") {
-          return _M0FP37xmatrix8hub__mbt10norn__core34summarize__norn__value__shape__valN6constrS39924;
+          return _M0FP37xmatrix8hub__mbt10norn__core34summarize__norn__value__shape__valN6constrS39927;
         }
         return bt;
       }
@@ -99563,10 +99572,10 @@ function _M0FP37xmatrix8hub__mbt10norn__core34summarize__norn__value__shape__val
       const _x = _Some;
       if (_x.$tag === 0) {
       } else {
-        return _M0FP37xmatrix8hub__mbt10norn__core34summarize__norn__value__shape__valN6constrS39925;
+        return _M0FP37xmatrix8hub__mbt10norn__core34summarize__norn__value__shape__valN6constrS39928;
       }
     }
-    return _M0FP37xmatrix8hub__mbt10norn__core34summarize__norn__value__shape__valN6constrS39926;
+    return _M0FP37xmatrix8hub__mbt10norn__core34summarize__norn__value__shape__valN6constrS39929;
   }
   const lbl = _M0FP37xmatrix8hub__mbt10norn__core20compact__type__label(val);
   return lbl.length > 0 ? lbl : undefined;
@@ -99614,7 +99623,7 @@ function _M0FP37xmatrix8hub__mbt10norn__core31trace__format__failure__outcome(va
   } else {
     const _Some = _bind;
     const _m = _Some;
-    if (_M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_m, "type"), _M0FP37xmatrix8hub__mbt10norn__core31trace__format__failure__outcomeN6constrS39967)) {
+    if (_M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_m, "type"), _M0FP37xmatrix8hub__mbt10norn__core31trace__format__failure__outcomeN6constrS39970)) {
       const name = _M0MPC16option6Option10unwrap__orGlE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_m, "name"), "");
       const args = _M0MPC16option6Option10unwrap__orGlE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__arr(_m, "args"), new _M0TPB5ArrayGRPC14json4JsonE([], 0));
       if ((name === "Broke" || name === "Refused") && args.len > 0) {
@@ -99626,7 +99635,7 @@ function _M0FP37xmatrix8hub__mbt10norn__core31trace__format__failure__outcome(va
         } else {
           const _Some$2 = _bind$2;
           const _am = _Some$2;
-          if (_M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_am, "type"), _M0FP37xmatrix8hub__mbt10norn__core31trace__format__failure__outcomeN6constrS39968)) {
+          if (_M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_am, "type"), _M0FP37xmatrix8hub__mbt10norn__core31trace__format__failure__outcomeN6constrS39971)) {
             return _M0FP37xmatrix8hub__mbt10norn__core8sub__str(_M0MPC16option6Option10unwrap__orGlE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_am, "value"), ""), 0, 120);
           }
         }
@@ -99941,7 +99950,7 @@ function _M0FP37xmatrix8hub__mbt10norn__core22trace__draft__to__json(d) {
   }
   return new _M0DTPC14json4Json6Object(m);
 }
-function _M0FP37xmatrix8hub__mbt10norn__core24trace__project__internalN13ensure__draftS40087(_env, node_id, kind, status) {
+function _M0FP37xmatrix8hub__mbt10norn__core24trace__project__internalN13ensure__draftS40090(_env, node_id, kind, status) {
   const drafts = _env._1;
   const index = _env._0;
   const _bind = _M0MPB3Map3getGsRP37xmatrix8hub__mbt10norn__core10TraceDraftE(drafts, node_id);
@@ -100100,7 +100109,7 @@ function _M0FP37xmatrix8hub__mbt10norn__core24trace__project__internal(index, ob
         const _site = _bind$15._0;
         const _call_stack = _bind$15._1;
         const _bind$16 = _M0FP37xmatrix8hub__mbt10norn__core11j__get__obj(req, "action");
-        const is_private_read = _bind$16 === undefined ? false : _M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(req, "verb"), _M0FP37xmatrix8hub__mbt10norn__core24trace__project__internalN6constrS40088);
+        const is_private_read = _bind$16 === undefined ? false : _M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(req, "verb"), _M0FP37xmatrix8hub__mbt10norn__core24trace__project__internalN6constrS40091);
         const user_call_sites = new _M0TPB5ArrayGsE([], 0);
         const _bind$17 = [];
         const seen_sites = _M0MPB3Map3MapGsbE(new _M0TPB9ArrayViewGUsbEE(_bind$17, 0, 0), undefined);
@@ -100136,7 +100145,7 @@ function _M0FP37xmatrix8hub__mbt10norn__core24trace__project__internal(index, ob
         } else {
           const _Some = reply_obj;
           const _rm = _Some;
-          req_status = _M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_rm, "tag"), _M0FP37xmatrix8hub__mbt10norn__core24trace__project__internalN6constrS40089) ? "done" : "failed";
+          req_status = _M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_rm, "tag"), _M0FP37xmatrix8hub__mbt10norn__core24trace__project__internalN6constrS40092) ? "done" : "failed";
         }
         const _bind$21 = user_call_sites.len;
         const _bind$22 = user_call_sites.buf;
@@ -100154,7 +100163,7 @@ function _M0FP37xmatrix8hub__mbt10norn__core24trace__project__internal(index, ob
               if (is_private_read && stmt_kind === "Let") {
                 _M0MPB3Map3setGsbE(private_read_let_ids, stmt_id, true);
               }
-              const _bind$23 = _M0FP37xmatrix8hub__mbt10norn__core24trace__project__internalN13ensure__draftS40087(_env, stmt_id, stmt_kind === "Let" ? "binding" : "effect", req_status);
+              const _bind$23 = _M0FP37xmatrix8hub__mbt10norn__core24trace__project__internalN13ensure__draftS40090(_env, stmt_id, stmt_kind === "Let" ? "binding" : "effect", req_status);
               let draft;
               if (_bind$23 === undefined) {
                 break _L$2;
@@ -100223,7 +100232,7 @@ function _M0FP37xmatrix8hub__mbt10norn__core24trace__project__internal(index, ob
                 } else {
                   const _Some = reply_obj;
                   const _rm = _Some;
-                  if (_M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_rm, "tag"), _M0FP37xmatrix8hub__mbt10norn__core24trace__project__internalN6constrS40090)) {
+                  if (_M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_rm, "tag"), _M0FP37xmatrix8hub__mbt10norn__core24trace__project__internalN6constrS40093)) {
                     const _bind$24 = _M0MPB3Map3getGsRPC14json4JsonE(_rm, "value");
                     if (_bind$24 === undefined) {
                     } else {
@@ -100291,7 +100300,7 @@ function _M0FP37xmatrix8hub__mbt10norn__core24trace__project__internal(index, ob
           if (!(_p === _p$2)) {
             break _L;
           }
-          const _bind$18 = _M0FP37xmatrix8hub__mbt10norn__core24trace__project__internalN13ensure__draftS40087(_env, node_id, "binding", "done");
+          const _bind$18 = _M0FP37xmatrix8hub__mbt10norn__core24trace__project__internalN13ensure__draftS40090(_env, node_id, "binding", "done");
           let draft;
           if (_bind$18 === undefined) {
             break _L;
@@ -100409,13 +100418,13 @@ function _M0FP37xmatrix8hub__mbt10norn__core24trace__project__internal(index, ob
               }
             }
           } else {
-            if (kind === "try" && _M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt10norn__core12j__get__bool(ev, "failed"), _M0FP37xmatrix8hub__mbt10norn__core24trace__project__internalN6constrS40091)) {
+            if (kind === "try" && _M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt10norn__core12j__get__bool(ev, "failed"), _M0FP37xmatrix8hub__mbt10norn__core24trace__project__internalN6constrS40094)) {
               const node_id = _M0MPC16option6Option10unwrap__orGlE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(ev, "node"), "");
               if (!_M0MPB3Map8containsGsbE(index.user_nodes, node_id)) {
                 break _L;
               }
               const stmt_id = _M0FP37xmatrix8hub__mbt10norn__core31trace__enclosing__statement__id(index, node_id);
-              const _bind$18 = _M0FP37xmatrix8hub__mbt10norn__core24trace__project__internalN13ensure__draftS40087(_env, stmt_id, "effect", "failed");
+              const _bind$18 = _M0FP37xmatrix8hub__mbt10norn__core24trace__project__internalN13ensure__draftS40090(_env, stmt_id, "effect", "failed");
               if (_bind$18 === undefined) {
               } else {
                 const _Some = _bind$18;
@@ -100470,9 +100479,9 @@ function _M0FP37xmatrix8hub__mbt10norn__core24trace__project__internal(index, ob
                   const _Some = target_id_opt;
                   target_id = _Some;
                 }
-                if (_M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt10norn__core12j__get__bool(ev, "failed"), _M0FP37xmatrix8hub__mbt10norn__core24trace__project__internalN6constrS40092)) {
+                if (_M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt10norn__core12j__get__bool(ev, "failed"), _M0FP37xmatrix8hub__mbt10norn__core24trace__project__internalN6constrS40095)) {
                   if (!failed_try_handled) {
-                    const _bind$19 = _M0FP37xmatrix8hub__mbt10norn__core24trace__project__internalN13ensure__draftS40087(_env, target_id, "return", "failed");
+                    const _bind$19 = _M0FP37xmatrix8hub__mbt10norn__core24trace__project__internalN13ensure__draftS40090(_env, target_id, "return", "failed");
                     if (_bind$19 === undefined) {
                     } else {
                       const _Some = _bind$19;
@@ -100504,7 +100513,7 @@ function _M0FP37xmatrix8hub__mbt10norn__core24trace__project__internal(index, ob
                     }
                     const _p = "unit";
                     if (!(vtyp === _p)) {
-                      const _bind$21 = _M0FP37xmatrix8hub__mbt10norn__core24trace__project__internalN13ensure__draftS40087(_env, target_id, "return", "done");
+                      const _bind$21 = _M0FP37xmatrix8hub__mbt10norn__core24trace__project__internalN13ensure__draftS40090(_env, target_id, "return", "done");
                       if (_bind$21 === undefined) {
                       } else {
                         const _Some$2 = _bind$21;
@@ -100558,7 +100567,7 @@ function _M0FP37xmatrix8hub__mbt10norn__core24trace__project__internal(index, ob
         if (!_M0MPB3Map8containsGsRPC14json4JsonE(index.nodes, sid)) {
           break _L;
         }
-        const _bind$19 = _M0FP37xmatrix8hub__mbt10norn__core24trace__project__internalN13ensure__draftS40087(_env, sid, "branch", "skipped");
+        const _bind$19 = _M0FP37xmatrix8hub__mbt10norn__core24trace__project__internalN13ensure__draftS40090(_env, sid, "branch", "skipped");
         if (_bind$19 === undefined) {
         } else {
           const _Some = _bind$19;
@@ -100620,7 +100629,7 @@ function _M0FP37xmatrix8hub__mbt10norn__core24trace__project__internal(index, ob
               const stmt_id = _M0FP37xmatrix8hub__mbt10norn__core31trace__enclosing__statement__id(index, loop_anchor);
               const is_active = _M0MPC16option6Option10unwrap__orGbE(_M0FP37xmatrix8hub__mbt10norn__core12j__get__bool(loop_m, "active"), false);
               const st = is_active ? "active" : "waiting";
-              const _bind$28 = _M0FP37xmatrix8hub__mbt10norn__core24trace__project__internalN13ensure__draftS40087(_env, stmt_id, "loop", st);
+              const _bind$28 = _M0FP37xmatrix8hub__mbt10norn__core24trace__project__internalN13ensure__draftS40090(_env, stmt_id, "loop", st);
               if (_bind$28 === undefined) {
               } else {
                 const _Some = _bind$28;
@@ -100679,7 +100688,7 @@ function _M0FP37xmatrix8hub__mbt10norn__core24trace__project__internal(index, ob
           const _aa = _Some;
           const stmt_id = _M0FP37xmatrix8hub__mbt10norn__core31trace__enclosing__statement__id(index, _aa);
           const skind = _M0FP37xmatrix8hub__mbt10norn__core17trace__node__kind(index, stmt_id);
-          const _bind$27 = _M0FP37xmatrix8hub__mbt10norn__core24trace__project__internalN13ensure__draftS40087(_env, stmt_id, skind === "Let" ? "binding" : "effect", "waiting");
+          const _bind$27 = _M0FP37xmatrix8hub__mbt10norn__core24trace__project__internalN13ensure__draftS40090(_env, stmt_id, skind === "Let" ? "binding" : "effect", "waiting");
           if (_bind$27 === undefined) {
           } else {
             const _Some$2 = _bind$27;
@@ -100748,7 +100757,7 @@ function _M0FP37xmatrix8hub__mbt10norn__core24trace__project__internal(index, ob
                 } else {
                   const _Some = _bind$32;
                   const _val = _Some;
-                  const _bind$33 = _M0FP37xmatrix8hub__mbt10norn__core24trace__project__internalN13ensure__draftS40087(_env, entry.id, "binding", "done");
+                  const _bind$33 = _M0FP37xmatrix8hub__mbt10norn__core24trace__project__internalN13ensure__draftS40090(_env, entry.id, "binding", "done");
                   if (_bind$33 === undefined) {
                   } else {
                     const _Some$2 = _bind$33;
@@ -100807,7 +100816,7 @@ function _M0FP37xmatrix8hub__mbt10norn__core24trace__project__internal(index, ob
                 break _L$2;
               }
               const rkind = _M0FP37xmatrix8hub__mbt10norn__core17trace__node__kind(index, rem_id);
-              _M0FP37xmatrix8hub__mbt10norn__core24trace__project__internalN13ensure__draftS40087(_env, rem_id, rkind === "Let" ? "binding" : "effect", "unreached");
+              _M0FP37xmatrix8hub__mbt10norn__core24trace__project__internalN13ensure__draftS40090(_env, rem_id, rkind === "Let" ? "binding" : "effect", "unreached");
               break _L$2;
             }
             _tmp$9 = _$2 + 1 | 0;
@@ -100838,7 +100847,7 @@ function _M0FP37xmatrix8hub__mbt10norn__core24trace__project__internal(index, ob
       if (_bind$25 === undefined) {
         if (halted) {
           const skind = _M0FP37xmatrix8hub__mbt10norn__core17trace__node__kind(index, _stmt_id);
-          _M0FP37xmatrix8hub__mbt10norn__core24trace__project__internalN13ensure__draftS40087(_env, _stmt_id, skind === "Let" ? "binding" : "effect", "unreached");
+          _M0FP37xmatrix8hub__mbt10norn__core24trace__project__internalN13ensure__draftS40090(_env, _stmt_id, skind === "Let" ? "binding" : "effect", "unreached");
         }
       } else {
         const _Some = _bind$25;
@@ -101452,7 +101461,7 @@ function _M0FP37xmatrix8hub__mbt10norn__core28plain__json__to__norn__value(raw) 
     }
   }
 }
-function _M0FP37xmatrix8hub__mbt10norn__core28plan__request__answers__jsonN12push__answerS40670(out, label, val) {
+function _M0FP37xmatrix8hub__mbt10norn__core28plan__request__answers__jsonN12push__answerS40673(out, label, val) {
   const _bind = [{ _0: "label", _1: new _M0DTPC14json4Json6String(label) }, { _0: "value", _1: val }];
   const _p = _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind, 0, 2), undefined);
   _M0MPC15array5Array4pushGRP37xmatrix8hub__mbt16domain__policies15TextReplacementE(out, new _M0DTPC14json4Json6Object(_p));
@@ -101481,8 +101490,8 @@ function _M0FP37xmatrix8hub__mbt10norn__core28plan__request__answers__json(reque
   const verb = _M0MPC16option6Option10unwrap__orGlE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(req, "verb"), "");
   const out = new _M0TPB5ArrayGRPC14json4JsonE([], 0);
   if (verb === "confirm") {
-    _M0FP37xmatrix8hub__mbt10norn__core28plan__request__answers__jsonN12push__answerS40670(out, "Yes", _M0FP37xmatrix8hub__mbt10norn__core18norn__variant__val("Yes", new _M0TPB5ArrayGRPC14json4JsonE([], 0)));
-    _M0FP37xmatrix8hub__mbt10norn__core28plan__request__answers__jsonN12push__answerS40670(out, "No", _M0FP37xmatrix8hub__mbt10norn__core18norn__variant__val("No", new _M0TPB5ArrayGRPC14json4JsonE([], 0)));
+    _M0FP37xmatrix8hub__mbt10norn__core28plan__request__answers__jsonN12push__answerS40673(out, "Yes", _M0FP37xmatrix8hub__mbt10norn__core18norn__variant__val("Yes", new _M0TPB5ArrayGRPC14json4JsonE([], 0)));
+    _M0FP37xmatrix8hub__mbt10norn__core28plan__request__answers__jsonN12push__answerS40673(out, "No", _M0FP37xmatrix8hub__mbt10norn__core18norn__variant__val("No", new _M0TPB5ArrayGRPC14json4JsonE([], 0)));
     return _M0MPC14json4Json17stringify_2einner(new _M0DTPC14json4Json5Array(out), false, 0, undefined);
   }
   if (verb === "choose") {
@@ -101494,7 +101503,7 @@ function _M0FP37xmatrix8hub__mbt10norn__core28plan__request__answers__json(reque
       const _ = _tmp;
       if (_ < _bind$2) {
         const opt = _bind$3[_];
-        _M0FP37xmatrix8hub__mbt10norn__core28plan__request__answers__jsonN12push__answerS40670(out, _M0FP37xmatrix8hub__mbt10norn__core17norn__value__show(opt), opt);
+        _M0FP37xmatrix8hub__mbt10norn__core28plan__request__answers__jsonN12push__answerS40673(out, _M0FP37xmatrix8hub__mbt10norn__core17norn__value__show(opt), opt);
         _tmp = _ + 1 | 0;
         continue;
       } else {
@@ -101504,12 +101513,12 @@ function _M0FP37xmatrix8hub__mbt10norn__core28plan__request__answers__json(reque
     return _M0MPC14json4Json17stringify_2einner(new _M0DTPC14json4Json5Array(out), false, 0, undefined);
   }
   if (verb === "judge") {
-    _M0FP37xmatrix8hub__mbt10norn__core28plan__request__answers__jsonN12push__answerS40670(out, "true", _M0FP37xmatrix8hub__mbt10norn__core15norn__bool__val(true));
-    _M0FP37xmatrix8hub__mbt10norn__core28plan__request__answers__jsonN12push__answerS40670(out, "false", _M0FP37xmatrix8hub__mbt10norn__core15norn__bool__val(false));
+    _M0FP37xmatrix8hub__mbt10norn__core28plan__request__answers__jsonN12push__answerS40673(out, "true", _M0FP37xmatrix8hub__mbt10norn__core15norn__bool__val(true));
+    _M0FP37xmatrix8hub__mbt10norn__core28plan__request__answers__jsonN12push__answerS40673(out, "false", _M0FP37xmatrix8hub__mbt10norn__core15norn__bool__val(false));
     return _M0MPC14json4Json17stringify_2einner(new _M0DTPC14json4Json5Array(out), false, 0, undefined);
   }
   if (verb === "ask") {
-    _M0FP37xmatrix8hub__mbt10norn__core28plan__request__answers__jsonN12push__answerS40670(out, "answered", _M0FP37xmatrix8hub__mbt10norn__core15norn__text__val(_M0FP37xmatrix8hub__mbt10norn__core15plan__unwritten));
+    _M0FP37xmatrix8hub__mbt10norn__core28plan__request__answers__jsonN12push__answerS40673(out, "answered", _M0FP37xmatrix8hub__mbt10norn__core15norn__text__val(_M0FP37xmatrix8hub__mbt10norn__core15plan__unwritten));
     return _M0MPC14json4Json17stringify_2einner(new _M0DTPC14json4Json5Array(out), false, 0, undefined);
   }
   const _bind = _M0FP37xmatrix8hub__mbt10norn__core11j__get__obj(req, "action");
@@ -101527,13 +101536,13 @@ function _M0FP37xmatrix8hub__mbt10norn__core28plan__request__answers__json(reque
           if (_x.$tag === 6) {
             const _Object = _x;
             const _rm = _Object._0;
-            if (_M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_rm, "tag"), _M0FP37xmatrix8hub__mbt10norn__core28plan__request__answers__jsonN6constrS40671)) {
+            if (_M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_rm, "tag"), _M0FP37xmatrix8hub__mbt10norn__core28plan__request__answers__jsonN6constrS40674)) {
               const _bind$3 = _M0MPB3Map3getGsRPC14json4JsonE(_rm, "value");
               if (_bind$3 === undefined) {
               } else {
                 const _Some$3 = _bind$3;
                 const _v = _Some$3;
-                _M0FP37xmatrix8hub__mbt10norn__core28plan__request__answers__jsonN12push__answerS40670(out, "approved", _v);
+                _M0FP37xmatrix8hub__mbt10norn__core28plan__request__answers__jsonN12push__answerS40673(out, "approved", _v);
               }
             }
           }
@@ -101627,7 +101636,7 @@ function _M0FP37xmatrix8hub__mbt10norn__core28plan__request__answers__json(reque
     const _p = "record";
     const _bind$4 = [{ _0: "type", _1: new _M0DTPC14json4Json6String(_p) }, { _0: "fields", _1: new _M0DTPC14json4Json6Object(fields) }];
     const _p$2 = _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind$4, 0, 2), undefined);
-    _M0FP37xmatrix8hub__mbt10norn__core28plan__request__answers__jsonN12push__answerS40670(out, lbl, new _M0DTPC14json4Json6Object(_p$2));
+    _M0FP37xmatrix8hub__mbt10norn__core28plan__request__answers__jsonN12push__answerS40673(out, lbl, new _M0DTPC14json4Json6Object(_p$2));
     return _M0MPC14json4Json17stringify_2einner(new _M0DTPC14json4Json5Array(out), false, 0, undefined);
   }
   const _bind$2 = _M0FP37xmatrix8hub__mbt10norn__core11j__get__obj(req, "form");
@@ -101638,7 +101647,7 @@ function _M0FP37xmatrix8hub__mbt10norn__core28plan__request__answers__json(reque
     const _p$2 = _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind$3, 0, 1), undefined);
     const _bind$4 = [_tmp, { _0: "fields", _1: new _M0DTPC14json4Json6Object(_p$2) }];
     const _p$3 = _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind$4, 0, 2), undefined);
-    _M0FP37xmatrix8hub__mbt10norn__core28plan__request__answers__jsonN12push__answerS40670(out, "answered", new _M0DTPC14json4Json6Object(_p$3));
+    _M0FP37xmatrix8hub__mbt10norn__core28plan__request__answers__jsonN12push__answerS40673(out, "answered", new _M0DTPC14json4Json6Object(_p$3));
     return _M0MPC14json4Json17stringify_2einner(new _M0DTPC14json4Json5Array(out), false, 0, undefined);
   } else {
     const _Some = _bind$2;
@@ -101654,7 +101663,7 @@ function _M0FP37xmatrix8hub__mbt10norn__core28plan__request__answers__json(reque
     } else {
       const _Some$2 = _bind$4;
       const _fm = _Some$2;
-      if (_M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_fm, "kind"), _M0FP37xmatrix8hub__mbt10norn__core28plan__request__answers__jsonN6constrS40672)) {
+      if (_M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_fm, "kind"), _M0FP37xmatrix8hub__mbt10norn__core28plan__request__answers__jsonN6constrS40675)) {
         const _bind$5 = _M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_fm, "name");
         if (_bind$5 === undefined) {
           def_opt = undefined;
@@ -101690,7 +101699,7 @@ function _M0FP37xmatrix8hub__mbt10norn__core28plan__request__answers__json(reque
     } else {
       const _Some$2 = def_opt;
       const _def = _Some$2;
-      if (_M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_def, "kind"), _M0FP37xmatrix8hub__mbt10norn__core28plan__request__answers__jsonN6constrS40673)) {
+      if (_M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_def, "kind"), _M0FP37xmatrix8hub__mbt10norn__core28plan__request__answers__jsonN6constrS40676)) {
         const _bind$5 = _M0MPC16option6Option10unwrap__orGlE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__arr(_def, "constructors"), new _M0TPB5ArrayGRPC14json4JsonE([], 0));
         const _bind$6 = _bind$5.len;
         const _bind$7 = _bind$5.buf;
@@ -101721,7 +101730,7 @@ function _M0FP37xmatrix8hub__mbt10norn__core28plan__request__answers__json(reque
                   break;
                 }
               }
-              _M0FP37xmatrix8hub__mbt10norn__core28plan__request__answers__jsonN12push__answerS40670(out, cname, _M0FP37xmatrix8hub__mbt10norn__core18norn__variant__val(cname, sampled));
+              _M0FP37xmatrix8hub__mbt10norn__core28plan__request__answers__jsonN12push__answerS40673(out, cname, _M0FP37xmatrix8hub__mbt10norn__core18norn__variant__val(cname, sampled));
             }
             _tmp$2 = _ + 1 | 0;
             continue;
@@ -101732,7 +101741,7 @@ function _M0FP37xmatrix8hub__mbt10norn__core28plan__request__answers__json(reque
         return _M0MPC14json4Json17stringify_2einner(new _M0DTPC14json4Json5Array(out), false, 0, undefined);
       }
     }
-    _M0FP37xmatrix8hub__mbt10norn__core28plan__request__answers__jsonN12push__answerS40670(out, "answered", _M0FP37xmatrix8hub__mbt10norn__core19plan__sample__value(form, defs, 0));
+    _M0FP37xmatrix8hub__mbt10norn__core28plan__request__answers__jsonN12push__answerS40673(out, "answered", _M0FP37xmatrix8hub__mbt10norn__core19plan__sample__value(form, defs, 0));
     return _M0MPC14json4Json17stringify_2einner(new _M0DTPC14json4Json5Array(out), false, 0, undefined);
   }
 }
@@ -101829,7 +101838,7 @@ function _M0FP37xmatrix8hub__mbt10norn__core18plan__stream__word(val) {
     if (_x.$tag === 6) {
       const _Object = _x;
       const _m = _Object._0;
-      return _M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_m, "type"), _M0FP37xmatrix8hub__mbt10norn__core18plan__stream__wordN6constrS40805) ? _M0MPC16option6Option10unwrap__orGlE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_m, "value"), "") : "";
+      return _M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_m, "type"), _M0FP37xmatrix8hub__mbt10norn__core18plan__stream__wordN6constrS40808) ? _M0MPC16option6Option10unwrap__orGlE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_m, "value"), "") : "";
     } else {
       return "";
     }
@@ -101879,7 +101888,7 @@ function _M0FP37xmatrix8hub__mbt10norn__core23plan__stream__text__val(stream) {
       if (_x.$tag === 6) {
         const _Object = _x;
         const _km = _Object._0;
-        if (_M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_km, "type"), _M0FP37xmatrix8hub__mbt10norn__core23plan__stream__text__valN6constrS40811) && _M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_km, "name"), _M0FP37xmatrix8hub__mbt10norn__core23plan__stream__text__valN6constrS40812)) {
+        if (_M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_km, "type"), _M0FP37xmatrix8hub__mbt10norn__core23plan__stream__text__valN6constrS40814) && _M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_km, "name"), _M0FP37xmatrix8hub__mbt10norn__core23plan__stream__text__valN6constrS40815)) {
           const kargs = _M0MPC16option6Option10unwrap__orGlE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__arr(_km, "args"), new _M0TPB5ArrayGRPC14json4JsonE([], 0));
           if (kargs.len > 0) {
             if (0 >= kargs.len) {
@@ -102052,7 +102061,7 @@ function _M0FP37xmatrix8hub__mbt10norn__core24plan__waits__begun__json(ledger_js
           } else {
             const _Some$4 = _bind$6;
             const _wm = _Some$4;
-            if (_M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_wm, "kind"), _M0FP37xmatrix8hub__mbt10norn__core24plan__waits__begun__jsonN6constrS40848)) {
+            if (_M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_wm, "kind"), _M0FP37xmatrix8hub__mbt10norn__core24plan__waits__begun__jsonN6constrS40851)) {
               const fid = _M0MPC16option6Option10unwrap__orGlE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_fm, "id"), "");
               const lid = _M0MPC16option6Option10unwrap__orGlE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_wm, "loopId"), "");
               const _bind$7 = _M0FP37xmatrix8hub__mbt10norn__core11j__get__obj(_wm, "state");
@@ -102432,7 +102441,7 @@ function _M0FP37xmatrix8hub__mbt10norn__core32format__norn__reply__value__json(v
             if (_x.$tag === 6) {
               const _Object = _x;
               const _tm = _Object._0;
-              if (_M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_tm, "type"), _M0FP37xmatrix8hub__mbt10norn__core32format__norn__reply__value__jsonN6constrS41042)) {
+              if (_M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_tm, "type"), _M0FP37xmatrix8hub__mbt10norn__core32format__norn__reply__value__jsonN6constrS41045)) {
                 return _M0MPC16option6Option10unwrap__orGlE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_tm, "value"), "");
               }
             }
@@ -103431,7 +103440,7 @@ function _M0FP37xmatrix8hub__mbt10norn__core27extract__string__field__val(fields
         if (_x.$tag === 6) {
           const _Object = _x;
           const _vm = _Object._0;
-          return _M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_vm, "type"), _M0FP37xmatrix8hub__mbt10norn__core27extract__string__field__valN6constrS41368) ? _M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_vm, "value") : undefined;
+          return _M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_vm, "type"), _M0FP37xmatrix8hub__mbt10norn__core27extract__string__field__valN6constrS41371) ? _M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_vm, "value") : undefined;
         } else {
           break _L;
         }
@@ -103452,7 +103461,7 @@ function _M0FP37xmatrix8hub__mbt10norn__core31norn__action__statement__result(ap
         if (_x.$tag === 6) {
           const _Object = _x;
           const _m = _Object._0;
-          fields = _M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_m, "type"), _M0FP37xmatrix8hub__mbt10norn__core31norn__action__statement__resultN6constrS41379) ? _M0FP37xmatrix8hub__mbt10norn__core11j__get__obj(_m, "fields") : undefined;
+          fields = _M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_m, "type"), _M0FP37xmatrix8hub__mbt10norn__core31norn__action__statement__resultN6constrS41382) ? _M0FP37xmatrix8hub__mbt10norn__core11j__get__obj(_m, "fields") : undefined;
         } else {
           break _L$2;
         }
@@ -104620,7 +104629,7 @@ function _M0FP37xmatrix8hub__mbt10norn__core32collect__ast__module__refs__json(a
   }
   return _M0MPC14json4Json17stringify_2einner(new _M0DTPC14json4Json5Array(arr), false, 0, undefined);
 }
-function _M0FP37xmatrix8hub__mbt10norn__core33resolve__program__libraries__jsonN5visitS41758(_env, name) {
+function _M0FP37xmatrix8hub__mbt10norn__core33resolve__program__libraries__jsonN5visitS41761(_env, name) {
   const visiting = _env._5;
   const catalog = _env._4;
   const problems = _env._3;
@@ -104687,7 +104696,7 @@ function _M0FP37xmatrix8hub__mbt10norn__core33resolve__program__libraries__jsonN
         if (dep === name) {
           break _L;
         }
-        const _bind$5 = _M0FP37xmatrix8hub__mbt10norn__core33resolve__program__libraries__jsonN5visitS41758(_env, dep);
+        const _bind$5 = _M0FP37xmatrix8hub__mbt10norn__core33resolve__program__libraries__jsonN5visitS41761(_env, dep);
         if (_bind$5 === undefined) {
         } else {
           const _Some = _bind$5;
@@ -104812,7 +104821,7 @@ function _M0FP37xmatrix8hub__mbt10norn__core33resolve__program__libraries__json(
     const _ = _tmp;
     if (_ < _bind$3) {
       const r = _bind$4[_];
-      const _bind$5 = _M0FP37xmatrix8hub__mbt10norn__core33resolve__program__libraries__jsonN5visitS41758(_env, r);
+      const _bind$5 = _M0FP37xmatrix8hub__mbt10norn__core33resolve__program__libraries__jsonN5visitS41761(_env, r);
       if (_bind$5 === undefined) {
       } else {
         const _Some = _bind$5;
@@ -105271,7 +105280,7 @@ function _M0FP37xmatrix8hub__mbt10norn__core16is__host__report(report_opt) {
     } else {
       const _Some$2 = _bind;
       const _fm = _Some$2;
-      if (_M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_fm, "kind"), _M0FP37xmatrix8hub__mbt10norn__core16is__host__reportN6constrS41997)) {
+      if (_M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_fm, "kind"), _M0FP37xmatrix8hub__mbt10norn__core16is__host__reportN6constrS42000)) {
         const _bind$2 = _M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_fm, "name");
         if (_bind$2 === undefined) {
           return false;
@@ -105293,7 +105302,7 @@ function _M0FP37xmatrix8hub__mbt10norn__core16is__host__report(report_opt) {
               if (_x.$tag === 6) {
                 const _Object = _x;
                 const _dm = _Object._0;
-                return _M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_dm, "kind"), _M0FP37xmatrix8hub__mbt10norn__core16is__host__reportN6constrS41998);
+                return _M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_dm, "kind"), _M0FP37xmatrix8hub__mbt10norn__core16is__host__reportN6constrS42001);
               } else {
                 return false;
               }
@@ -105351,7 +105360,7 @@ function _M0FP37xmatrix8hub__mbt10norn__core21request__answer__text(req) {
       const _fm = _Some$2;
       form_kind = _M0MPC16option6Option10unwrap__orGlE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_fm, "kind"), "");
     }
-    return _M0FP37xmatrix8hub__mbt10norn__core16is__host__report(report_opt) || (form_kind === "any" || _M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_report, "text"), _M0FP37xmatrix8hub__mbt10norn__core21request__answer__textN6constrS42016)) ? "any text: your report" : `a Norn value of this type:\n${_M0FP37xmatrix8hub__mbt10norn__core18form__report__text(_report)}`;
+    return _M0FP37xmatrix8hub__mbt10norn__core16is__host__report(report_opt) || (form_kind === "any" || _M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_report, "text"), _M0FP37xmatrix8hub__mbt10norn__core21request__answer__textN6constrS42019)) ? "any text: your report" : `a Norn value of this type:\n${_M0FP37xmatrix8hub__mbt10norn__core18form__report__text(_report)}`;
   }
 }
 function _M0FP37xmatrix8hub__mbt10norn__core27is__known__condition__label(label) {
@@ -105666,7 +105675,7 @@ function _M0FP37xmatrix8hub__mbt10norn__core20norn__delivery__json(request_json,
     _M0MPC15array5Array4pushGRP37xmatrix8hub__mbt16domain__policies15TextReplacementE(lines, "Given:");
     _M0MPC15array5Array4pushGRP37xmatrix8hub__mbt16domain__policies15TextReplacementE(lines, _M0FP37xmatrix8hub__mbt10norn__core11fence__text(_ctx));
   }
-  if (_M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt10norn__core12j__get__bool(opts, "handedOn"), _M0FP37xmatrix8hub__mbt10norn__core20norn__delivery__jsonN6constrS42093)) {
+  if (_M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt10norn__core12j__get__bool(opts, "handedOn"), _M0FP37xmatrix8hub__mbt10norn__core20norn__delivery__jsonN6constrS42096)) {
     _M0MPC15array5Array4pushGRP37xmatrix8hub__mbt16domain__policies15TextReplacementE(lines, "");
     _M0MPC15array5Array4pushGRP37xmatrix8hub__mbt16domain__policies15TextReplacementE(lines, "An earlier attempt at this request broke off before it answered. First read this conversation (`xmatrix channel history`) and the pages the request names for what that attempt already did, and go on from there: do not redo completed external side effects or edits, and note that results of prior `--private` connector calls appear as `[hidden — private call]` to a new Instance — re-run those read-only queries yourself as needed.");
   }
@@ -105688,16 +105697,16 @@ function _M0FP37xmatrix8hub__mbt10norn__core20norn__delivery__json(request_json,
   }
   _M0MPC15array5Array4pushGRP37xmatrix8hub__mbt16domain__policies15TextReplacementE(lines, "");
   _M0MPC15array5Array4pushGRP37xmatrix8hub__mbt16domain__policies15TextReplacementE(lines, "The request is from a program. xMatrix records your answer on this request card under your name and gives it to the program.");
-  const with_person = _M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt10norn__core12j__get__bool(opts, "withPerson"), _M0FP37xmatrix8hub__mbt10norn__core20norn__delivery__jsonN6constrS42094);
-  const is_freeform_report = _M0MPC16string6String11has__prefix(answer, _M0FP37xmatrix8hub__mbt10norn__core20norn__delivery__jsonN6recordS42095);
+  const with_person = _M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt10norn__core12j__get__bool(opts, "withPerson"), _M0FP37xmatrix8hub__mbt10norn__core20norn__delivery__jsonN6constrS42097);
+  const is_freeform_report = _M0MPC16string6String11has__prefix(answer, _M0FP37xmatrix8hub__mbt10norn__core20norn__delivery__jsonN6recordS42098);
   _M0MPC15array5Array4pushGRP37xmatrix8hub__mbt16domain__policies15TextReplacementE(lines, with_person ? "A person takes part in this program and reads this conversation: say here what you are doing, as you would on a task they gave you." : is_freeform_report ? "Say nothing else in the conversation. People read your answer on this card, so put the verdict, key metrics or evidence, and concrete changes directly in `<answer>` — do not reply with a bare \"done, updated page\" stub." : "Say nothing else in the conversation.");
-  const kept = _M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt10norn__core12j__get__bool(opts, "kept"), _M0FP37xmatrix8hub__mbt10norn__core20norn__delivery__jsonN6constrS42096);
+  const kept = _M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt10norn__core12j__get__bool(opts, "kept"), _M0FP37xmatrix8hub__mbt10norn__core20norn__delivery__jsonN6constrS42099);
   if (kept) {
     _M0MPC15array5Array4pushGRP37xmatrix8hub__mbt16domain__policies15TextReplacementE(lines, "When writing Memory pages: rewrite the current-status section in place. Do not append dated inspection chronologies, successive PR/Build lists, or intermediate release states (in review, TestFlight, pending).");
   }
   _M0MPC15array5Array4pushGRP37xmatrix8hub__mbt16domain__policies15TextReplacementE(lines, "If a person must decide or act, send them a card first. Use `⟦doc ask @name⟧Question⟦/doc⟧`, `⟦doc confirm @name⟧Question⟦/doc⟧` or `⟦doc choose @name option:\"A\" option:\"B\"⟧Question⟦/doc⟧`. Their answer comes back here.");
   _M0MPC15array5Array4pushGRP37xmatrix8hub__mbt16domain__policies15TextReplacementE(lines, "Write each control directly in your response, outside code. Replace the placeholders and keep the request reference unchanged.");
-  const at_work = _M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt10norn__core12j__get__bool(opts, "atWork"), _M0FP37xmatrix8hub__mbt10norn__core20norn__delivery__jsonN6constrS42097);
+  const at_work = _M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt10norn__core12j__get__bool(opts, "atWork"), _M0FP37xmatrix8hub__mbt10norn__core20norn__delivery__jsonN6constrS42100);
   _M0MPC15array5Array4pushGRP37xmatrix8hub__mbt16domain__policies15TextReplacementE(lines, at_work ? "Answer it with exactly one of these. It does not end your Run: you were at work here before it came, and you go on:" : kept ? "End this turn with exactly one of these. You stay in this conversation afterwards: the program may ask you again here, and a person who writes here reaches you:" : "End this turn with exactly one of these. It ends your Run, so do it last:");
   _M0MPC15array5Array4pushGRP37xmatrix8hub__mbt16domain__policies15TextReplacementE(lines, "");
   _M0MPC15array5Array4pushGRP37xmatrix8hub__mbt16domain__policies15TextReplacementE(lines, `- \`⟦doc request reply:${request_ref}⟧<answer>⟦/doc⟧\` when it is done. The answer must be ${answer}`);
@@ -106001,7 +106010,7 @@ function _M0FP37xmatrix8hub__mbt10norn__core29norn__asking__otherwise__json(sour
     return "null";
   }
   const lines = _M0FP37xmatrix8hub__mbt10norn__core18split__lines__crlf(source);
-  const plen = _M0FP37xmatrix8hub__mbt10norn__core29norn__asking__otherwise__jsonN6prefixS42247.length;
+  const plen = _M0FP37xmatrix8hub__mbt10norn__core29norn__asking__otherwise__jsonN6prefixS42250.length;
   const _bind = lines.len;
   const _bind$2 = lines.buf;
   let _tmp = 0;
@@ -106009,7 +106018,7 @@ function _M0FP37xmatrix8hub__mbt10norn__core29norn__asking__otherwise__json(sour
     const _ = _tmp;
     if (_ < _bind) {
       const line = _bind$2[_];
-      if (_M0FP37xmatrix8hub__mbt10norn__core16starts__with__at(line, 0, _M0FP37xmatrix8hub__mbt10norn__core29norn__asking__otherwise__jsonN6prefixS42247) && _M0FP37xmatrix8hub__mbt10norn__core15ends__with__str(line, ")")) {
+      if (_M0FP37xmatrix8hub__mbt10norn__core16starts__with__at(line, 0, _M0FP37xmatrix8hub__mbt10norn__core29norn__asking__otherwise__jsonN6prefixS42250) && _M0FP37xmatrix8hub__mbt10norn__core15ends__with__str(line, ")")) {
         const inner = _M0FP37xmatrix8hub__mbt10norn__core8sub__str(line, plen, line.length - 1 | 0);
         if (inner.length > 0 && (_M0FP37xmatrix8hub__mbt10norn__core16is__ascii__alpha(0 >>> 0 < inner.length ? inner.charCodeAt(0) : $oob()) && ((0 >>> 0 < inner.length ? inner.charCodeAt(0) : $oob()) >= 65 && (0 >>> 0 < inner.length ? inner.charCodeAt(0) : $oob()) <= 90))) {
           let all_alnum = true;
@@ -106045,7 +106054,7 @@ function _M0FP37xmatrix8hub__mbt10norn__core29norn__asking__otherwise__json(sour
     const _ = _tmp$2;
     if (_ < _bind$3) {
       const line = _bind$4[_];
-      if (_M0FP37xmatrix8hub__mbt10norn__core16starts__with__at(line, 0, _M0FP37xmatrix8hub__mbt10norn__core29norn__asking__otherwise__jsonN6prefixS42247) && _M0FP37xmatrix8hub__mbt10norn__core15ends__with__str(line, ")")) {
+      if (_M0FP37xmatrix8hub__mbt10norn__core16starts__with__at(line, 0, _M0FP37xmatrix8hub__mbt10norn__core29norn__asking__otherwise__jsonN6prefixS42250) && _M0FP37xmatrix8hub__mbt10norn__core15ends__with__str(line, ")")) {
         const inner = _M0FP37xmatrix8hub__mbt10norn__core8sub__str(line, plen, line.length - 1 | 0);
         let _tmp$3;
         if (inner.length >= 2) {
@@ -106306,7 +106315,7 @@ function _M0FP37xmatrix8hub__mbt10norn__core35format__norn__reply__text__interna
         } else {
           const _bind = _M0MPB3Map3getGsRPC14json4JsonE(reply, "value");
           if (_bind === undefined) {
-            return _M0FP37xmatrix8hub__mbt10norn__core35format__norn__reply__text__internalN6constrS42348;
+            return _M0FP37xmatrix8hub__mbt10norn__core35format__norn__reply__text__internalN6constrS42351;
           } else {
             const _Some = _bind;
             const _v = _Some;
@@ -106322,18 +106331,18 @@ function _M0FP37xmatrix8hub__mbt10norn__core35format__norn__reply__text__interna
       }
       case "NoReply": {
         if (otherwise === undefined) {
-          return _M0FP37xmatrix8hub__mbt10norn__core35format__norn__reply__text__internalN6constrS42350;
+          return _M0FP37xmatrix8hub__mbt10norn__core35format__norn__reply__text__internalN6constrS42353;
         } else {
           const _Some = otherwise;
           const _ow = _Some;
-          return _ow.length > 0 ? `It closed without an answer, so ${_ow}.` : _M0FP37xmatrix8hub__mbt10norn__core35format__norn__reply__text__internalN6constrS42349;
+          return _ow.length > 0 ? `It closed without an answer, so ${_ow}.` : _M0FP37xmatrix8hub__mbt10norn__core35format__norn__reply__text__internalN6constrS42352;
         }
       }
       case "Cancelled": {
-        return _M0FP37xmatrix8hub__mbt10norn__core35format__norn__reply__text__internalN6constrS42351;
+        return _M0FP37xmatrix8hub__mbt10norn__core35format__norn__reply__text__internalN6constrS42354;
       }
       case "Revoked": {
-        return _M0FP37xmatrix8hub__mbt10norn__core35format__norn__reply__text__internalN6constrS42352;
+        return _M0FP37xmatrix8hub__mbt10norn__core35format__norn__reply__text__internalN6constrS42355;
       }
       default: {
         return undefined;
@@ -106808,14 +106817,14 @@ function _M0FP37xmatrix8hub__mbt10norn__core27norn__question__build__json(input_
   const by_opt = _M0FP37xmatrix8hub__mbt10norn__core11j__get__str(inp, "by");
   const otherwise_opt = _M0FP37xmatrix8hub__mbt10norn__core11j__get__str(inp, "otherwise");
   const header_opt = _M0FP37xmatrix8hub__mbt10norn__core11j__get__str(inp, "header");
-  const multiple = _M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt10norn__core12j__get__bool(inp, "multiple"), _M0FP37xmatrix8hub__mbt10norn__core27norn__question__build__jsonN6constrS42471);
+  const multiple = _M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt10norn__core12j__get__bool(inp, "multiple"), _M0FP37xmatrix8hub__mbt10norn__core27norn__question__build__jsonN6constrS42474);
   const _bind = _M0FP37xmatrix8hub__mbt10norn__core12j__get__bool(inp, "allowOther");
   const has_allow_other = !(_bind === -1);
-  const allow_other = _M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt10norn__core12j__get__bool(inp, "allowOther"), _M0FP37xmatrix8hub__mbt10norn__core27norn__question__build__jsonN6constrS42472);
-  const confirm_has_custom_rich = _M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt10norn__core12j__get__bool(inp, "confirmHasCustomRich"), _M0FP37xmatrix8hub__mbt10norn__core27norn__question__build__jsonN6constrS42473);
+  const allow_other = _M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt10norn__core12j__get__bool(inp, "allowOther"), _M0FP37xmatrix8hub__mbt10norn__core27norn__question__build__jsonN6constrS42475);
+  const confirm_has_custom_rich = _M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt10norn__core12j__get__bool(inp, "confirmHasCustomRich"), _M0FP37xmatrix8hub__mbt10norn__core27norn__question__build__jsonN6constrS42476);
   const suggestions = _M0MPC16option6Option10unwrap__orGlE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__arr(inp, "suggestions"), new _M0TPB5ArrayGRPC14json4JsonE([], 0));
   const rich_options = _M0MPC16option6Option10unwrap__orGlE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__arr(inp, "richOptions"), new _M0TPB5ArrayGRPC14json4JsonE([], 0));
-  const ask_gate_ok = _M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt10norn__core12j__get__bool(inp, "askGateOk"), _M0FP37xmatrix8hub__mbt10norn__core27norn__question__build__jsonN6constrS42474);
+  const ask_gate_ok = _M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt10norn__core12j__get__bool(inp, "askGateOk"), _M0FP37xmatrix8hub__mbt10norn__core27norn__question__build__jsonN6constrS42477);
   if (!_M0FP37xmatrix8hub__mbt10norn__core22is__valid__who__handle(who, true)) {
     const _p = "Name whom to ask, as in @Daniel";
     const _bind$2 = [{ _0: "refusal", _1: new _M0DTPC14json4Json6String(_p) }];
@@ -106864,7 +106873,7 @@ function _M0FP37xmatrix8hub__mbt10norn__core27norn__question__build__json(input_
               if (_bind$6 === undefined) {
                 const _bind$7 = _M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_om, "preview");
                 if (_bind$7 === undefined) {
-                  if (_M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt10norn__core12j__get__bool(_om, "recommended"), _M0FP37xmatrix8hub__mbt10norn__core27norn__question__build__jsonN6constrS42475)) {
+                  if (_M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt10norn__core12j__get__bool(_om, "recommended"), _M0FP37xmatrix8hub__mbt10norn__core27norn__question__build__jsonN6constrS42478)) {
                     break _L$3;
                   }
                 } else {
@@ -107217,7 +107226,7 @@ function _M0FP37xmatrix8hub__mbt10norn__core25norn__end__body__internal(ended_op
     const _Some = ended_opt;
     ended = _Some;
   }
-  if (_M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(ended, "status"), _M0FP37xmatrix8hub__mbt10norn__core25norn__end__body__internalN6constrS42614)) {
+  if (_M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(ended, "status"), _M0FP37xmatrix8hub__mbt10norn__core25norn__end__body__internalN6constrS42617)) {
     const _bind = _M0FP37xmatrix8hub__mbt10norn__core6j__get(ended, "result");
     let res;
     if (_bind === undefined) {
@@ -107411,7 +107420,7 @@ function _M0FP37xmatrix8hub__mbt10norn__core21norn__page__end__json(program_json
   } else {
     const _Some = ended;
     const _em = _Some;
-    if (_M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_em, "status"), _M0FP37xmatrix8hub__mbt10norn__core21norn__page__end__jsonN6constrS42662)) {
+    if (_M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_em, "status"), _M0FP37xmatrix8hub__mbt10norn__core21norn__page__end__jsonN6constrS42665)) {
       const _bind$4 = _M0FP37xmatrix8hub__mbt10norn__core6j__get(_em, "result");
       let result;
       if (_bind$4 === undefined) {
@@ -107429,13 +107438,13 @@ function _M0FP37xmatrix8hub__mbt10norn__core21norn__page__end__json(program_json
         const _ = _tmp$2;
         if (_ < _bind$5) {
           const req = _bind$6[_];
-          if (_M0IP016_24default__implPB2Eq10not__equalGObE(_M0FP37xmatrix8hub__mbt10norn__core12j__get__bool(req, "isPersonHolder"), _M0FP37xmatrix8hub__mbt10norn__core21norn__page__end__jsonN6constrS42663)) {
+          if (_M0IP016_24default__implPB2Eq10not__equalGObE(_M0FP37xmatrix8hub__mbt10norn__core12j__get__bool(req, "isPersonHolder"), _M0FP37xmatrix8hub__mbt10norn__core21norn__page__end__jsonN6constrS42666)) {
             const _bind$7 = _M0FP37xmatrix8hub__mbt10norn__core11j__get__obj(req, "reply");
             if (_bind$7 === undefined) {
             } else {
               const _Some$2 = _bind$7;
               const _rm = _Some$2;
-              if (_M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_rm, "tag"), _M0FP37xmatrix8hub__mbt10norn__core21norn__page__end__jsonN6constrS42664)) {
+              if (_M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_rm, "tag"), _M0FP37xmatrix8hub__mbt10norn__core21norn__page__end__jsonN6constrS42667)) {
                 const ans = _M0FP37xmatrix8hub__mbt10norn__core32format__norn__reply__value__json(_M0MPC16option6Option10unwrap__orGlE(_M0MPB3Map3getGsRPC14json4JsonE(_rm, "value"), _M0DTPC14json4Json4Null__));
                 if (ans === result) {
                   told = true;
@@ -107520,7 +107529,7 @@ function _M0FP37xmatrix8hub__mbt10norn__core21norn__page__end__json(program_json
       } else {
         const _Some$2 = _bind$6;
         const _last = _Some$2;
-        if (_M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt10norn__core12j__get__bool(_last, "isPersonHolder"), _M0FP37xmatrix8hub__mbt10norn__core21norn__page__end__jsonN6constrS42665)) {
+        if (_M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt10norn__core12j__get__bool(_last, "isPersonHolder"), _M0FP37xmatrix8hub__mbt10norn__core21norn__page__end__jsonN6constrS42668)) {
           const _p = _M0FP37xmatrix8hub__mbt10norn__core25norn__end__body__internal(ended, true);
           const _tmp$3 = { _0: "body", _1: new _M0DTPC14json4Json6String(_p) };
           const _p$2 = new _M0TPB5ArrayGRPC14json4JsonE([], 0);
@@ -107867,7 +107876,7 @@ function _M0FP37xmatrix8hub__mbt10norn__core32norn__step__plan__branches__json(p
         } else {
           const _Some = _bind$6;
           const _rm = _Some;
-          if (_M0IP016_24default__implPB2Eq10not__equalGOsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_rm, "verb"), _M0FP37xmatrix8hub__mbt10norn__core32norn__step__plan__branches__jsonN6constrS42832)) {
+          if (_M0IP016_24default__implPB2Eq10not__equalGOsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_rm, "verb"), _M0FP37xmatrix8hub__mbt10norn__core32norn__step__plan__branches__jsonN6constrS42835)) {
             break _L$2;
           }
           const text = _M0MPC16option6Option10unwrap__orGlE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_rm, "text"), "");
@@ -107996,7 +108005,7 @@ function _M0FP37xmatrix8hub__mbt10norn__core32norn__step__plan__branches__json(p
           const _Some = _bind$12;
           const _rm = _Some;
           const req_id = _M0MPC16option6Option10unwrap__orGlE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_rm, "id"), "");
-          if (_M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_rm, "verb"), _M0FP37xmatrix8hub__mbt10norn__core32norn__step__plan__branches__jsonN6constrS42833)) {
+          if (_M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_rm, "verb"), _M0FP37xmatrix8hub__mbt10norn__core32norn__step__plan__branches__jsonN6constrS42836)) {
             break _L$2;
           } else {
             if (_M0MPB3Map8containsGsRPC14json4JsonE(existing_req_branches, req_id)) {
@@ -108185,9 +108194,9 @@ function _M0FP37xmatrix8hub__mbt10norn__core22is__norn__stream__json(value_json)
     if (_x.$tag === 6) {
       const _Object = _x;
       const _m = _Object._0;
-      if (_M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_m, "type"), _M0FP37xmatrix8hub__mbt10norn__core22is__norn__stream__jsonN6constrS42994)) {
+      if (_M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_m, "type"), _M0FP37xmatrix8hub__mbt10norn__core22is__norn__stream__jsonN6constrS42997)) {
         let _tmp;
-        if (_M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_m, "kind"), _M0FP37xmatrix8hub__mbt10norn__core22is__norn__stream__jsonN6constrS42995)) {
+        if (_M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_m, "kind"), _M0FP37xmatrix8hub__mbt10norn__core22is__norn__stream__jsonN6constrS42998)) {
           const _bind$2 = _M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_m, "name");
           let _tmp$2;
           if (_bind$2 === undefined) {
@@ -108219,7 +108228,7 @@ function _M0FP37xmatrix8hub__mbt10norn__core19stream__string__val(val) {
       if (_x.$tag === 6) {
         const _Object = _x;
         const _m = _Object._0;
-        return _M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_m, "type"), _M0FP37xmatrix8hub__mbt10norn__core19stream__string__valN6constrS43004) ? _M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_m, "value") : undefined;
+        return _M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_m, "type"), _M0FP37xmatrix8hub__mbt10norn__core19stream__string__valN6constrS43007) ? _M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_m, "value") : undefined;
       } else {
         break _L;
       }
@@ -108248,7 +108257,7 @@ function _M0FP37xmatrix8hub__mbt10norn__core29matches__events__stream__json(stre
     }
     return false;
   }
-  if (_M0IP016_24default__implPB2Eq10not__equalGOsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(st, "name"), _M0FP37xmatrix8hub__mbt10norn__core29matches__events__stream__jsonN6constrS43011)) {
+  if (_M0IP016_24default__implPB2Eq10not__equalGOsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(st, "name"), _M0FP37xmatrix8hub__mbt10norn__core29matches__events__stream__jsonN6constrS43014)) {
     return false;
   }
   const args = _M0MPC16option6Option10unwrap__orGlE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__arr(st, "args"), new _M0TPB5ArrayGRPC14json4JsonE([], 0));
@@ -108264,7 +108273,7 @@ function _M0FP37xmatrix8hub__mbt10norn__core29matches__events__stream__json(stre
   } else {
     const _Some = _bind;
     const _km = _Some;
-    if (_M0IP016_24default__implPB2Eq10not__equalGOsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_km, "type"), _M0FP37xmatrix8hub__mbt10norn__core29matches__events__stream__jsonN6constrS43012) || _M0IP016_24default__implPB2Eq10not__equalGOsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_km, "name"), _M0FP37xmatrix8hub__mbt10norn__core29matches__events__stream__jsonN6constrS43013)) {
+    if (_M0IP016_24default__implPB2Eq10not__equalGOsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_km, "type"), _M0FP37xmatrix8hub__mbt10norn__core29matches__events__stream__jsonN6constrS43015) || _M0IP016_24default__implPB2Eq10not__equalGOsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_km, "name"), _M0FP37xmatrix8hub__mbt10norn__core29matches__events__stream__jsonN6constrS43016)) {
       return false;
     }
     const kargs = _M0MPC16option6Option10unwrap__orGlE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__arr(_km, "args"), new _M0TPB5ArrayGRPC14json4JsonE([], 0));
@@ -108372,7 +108381,7 @@ function _M0FP37xmatrix8hub__mbt10norn__core26matches__app__stream__json(stream_
     }
     return false;
   }
-  if (_M0IP016_24default__implPB2Eq10not__equalGOsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(st, "name"), _M0FP37xmatrix8hub__mbt10norn__core26matches__app__stream__jsonN6constrS43051)) {
+  if (_M0IP016_24default__implPB2Eq10not__equalGOsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(st, "name"), _M0FP37xmatrix8hub__mbt10norn__core26matches__app__stream__jsonN6constrS43054)) {
     return false;
   }
   const args = _M0MPC16option6Option10unwrap__orGlE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__arr(st, "args"), new _M0TPB5ArrayGRPC14json4JsonE([], 0));
@@ -108604,7 +108613,7 @@ function _M0FP37xmatrix8hub__mbt10norn__core31extract__action__bindings__json(so
               }
               if (_tmp$5) {
                 p = p + 4 | 0;
-                verb_opt = _M0FP37xmatrix8hub__mbt10norn__core31extract__action__bindings__jsonN6constrS43076;
+                verb_opt = _M0FP37xmatrix8hub__mbt10norn__core31extract__action__bindings__jsonN6constrS43079;
               } else {
                 let _tmp$6;
                 if (_M0FP37xmatrix8hub__mbt10norn__core16starts__with__at(source, p, "prepare")) {
@@ -108621,7 +108630,7 @@ function _M0FP37xmatrix8hub__mbt10norn__core31extract__action__bindings__json(so
                 }
                 if (_tmp$6) {
                   p = p + 7 | 0;
-                  verb_opt = _M0FP37xmatrix8hub__mbt10norn__core31extract__action__bindings__jsonN6constrS43077;
+                  verb_opt = _M0FP37xmatrix8hub__mbt10norn__core31extract__action__bindings__jsonN6constrS43080;
                 } else {
                   let _tmp$7;
                   if (_M0FP37xmatrix8hub__mbt10norn__core16starts__with__at(source, p, "perform")) {
@@ -108638,7 +108647,7 @@ function _M0FP37xmatrix8hub__mbt10norn__core31extract__action__bindings__json(so
                   }
                   if (_tmp$7) {
                     p = p + 7 | 0;
-                    verb_opt = _M0FP37xmatrix8hub__mbt10norn__core31extract__action__bindings__jsonN6constrS43078;
+                    verb_opt = _M0FP37xmatrix8hub__mbt10norn__core31extract__action__bindings__jsonN6constrS43081;
                   } else {
                     verb_opt = undefined;
                   }
@@ -108965,7 +108974,7 @@ function _M0FP37xmatrix8hub__mbt10norn__core27read__record__string__field(input,
       if (_x.$tag === 6) {
         const _Object = _x;
         const _m = _Object._0;
-        if (_M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_m, "type"), _M0FP37xmatrix8hub__mbt10norn__core27read__record__string__fieldN6constrS43152)) {
+        if (_M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_m, "type"), _M0FP37xmatrix8hub__mbt10norn__core27read__record__string__fieldN6constrS43155)) {
           const _bind = _M0FP37xmatrix8hub__mbt10norn__core11j__get__obj(_m, "fields");
           if (_bind === undefined) {
             return undefined;
@@ -108982,7 +108991,7 @@ function _M0FP37xmatrix8hub__mbt10norn__core27read__record__string__field(input,
                 if (_x$2.$tag === 6) {
                   const _Object$2 = _x$2;
                   const _fm = _Object$2._0;
-                  if (_M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_fm, "type"), _M0FP37xmatrix8hub__mbt10norn__core27read__record__string__fieldN6constrS43153)) {
+                  if (_M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_fm, "type"), _M0FP37xmatrix8hub__mbt10norn__core27read__record__string__fieldN6constrS43156)) {
                     const trimmed = _M0FP37xmatrix8hub__mbt10norn__core8js__trim(_M0MPC16option6Option10unwrap__orGlE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_fm, "value"), ""));
                     return trimmed.length > 0 ? trimmed : undefined;
                   } else {
@@ -109073,19 +109082,19 @@ function _M0FP37xmatrix8hub__mbt10norn__core35extract__app__request__effect__jso
   const _bind$3 = http_method;
   if (_bind$3 === undefined) {
     if (action_name === "api_read") {
-      http_method = _M0FP37xmatrix8hub__mbt10norn__core35extract__app__request__effect__jsonN6constrS43171;
+      http_method = _M0FP37xmatrix8hub__mbt10norn__core35extract__app__request__effect__jsonN6constrS43174;
     } else {
       if (action_name === "graphql_read") {
-        http_method = _M0FP37xmatrix8hub__mbt10norn__core35extract__app__request__effect__jsonN6constrS43172;
+        http_method = _M0FP37xmatrix8hub__mbt10norn__core35extract__app__request__effect__jsonN6constrS43175;
       } else {
         if (action_name === "graphql_plan" || action_name === "graphql_write") {
-          http_method = _M0FP37xmatrix8hub__mbt10norn__core35extract__app__request__effect__jsonN6constrS43173;
+          http_method = _M0FP37xmatrix8hub__mbt10norn__core35extract__app__request__effect__jsonN6constrS43176;
         } else {
           if (action_name === "mcp_read") {
-            http_method = _M0FP37xmatrix8hub__mbt10norn__core35extract__app__request__effect__jsonN6constrS43174;
+            http_method = _M0FP37xmatrix8hub__mbt10norn__core35extract__app__request__effect__jsonN6constrS43177;
           } else {
             if (action_name === "mcp_write") {
-              http_method = _M0FP37xmatrix8hub__mbt10norn__core35extract__app__request__effect__jsonN6constrS43175;
+              http_method = _M0FP37xmatrix8hub__mbt10norn__core35extract__app__request__effect__jsonN6constrS43178;
             }
           }
         }
@@ -109137,7 +109146,7 @@ function _M0FP37xmatrix8hub__mbt10norn__core35extract__app__request__effect__jso
   } else {
     const _Some = _bind$4;
     const _rm = _Some;
-    if (_M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_rm, "tag"), _M0FP37xmatrix8hub__mbt10norn__core35extract__app__request__effect__jsonN6constrS43176)) {
+    if (_M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt10norn__core11j__get__str(_rm, "tag"), _M0FP37xmatrix8hub__mbt10norn__core35extract__app__request__effect__jsonN6constrS43179)) {
       const _bind$5 = _M0MPB3Map3getGsRPC14json4JsonE(_rm, "value");
       if (_bind$5 === undefined) {
         shape_opt = undefined;
@@ -109942,7 +109951,7 @@ function _M0FP37xmatrix8hub__mbt21routes__orchestration14parse__iso__ms(raw) {
   }
   return _M0DTPC16option6OptionGdE4None__;
 }
-function _M0FP37xmatrix8hub__mbt21routes__orchestration33format__utc__yyyy__mm__dd__hh__mmN4pad2S43433(n) {
+function _M0FP37xmatrix8hub__mbt21routes__orchestration33format__utc__yyyy__mm__dd__hh__mmN4pad2S43436(n) {
   return n < 10 ? `0${_M0MPC13int3Int18to__string_2einner(n, 10)}` : _M0MPC13int3Int18to__string_2einner(n, 10);
 }
 function _M0FP37xmatrix8hub__mbt21routes__orchestration33format__utc__yyyy__mm__dd__hh__mm(ms_f) {
@@ -110009,7 +110018,7 @@ function _M0FP37xmatrix8hub__mbt21routes__orchestration33format__utc__yyyy__mm__
   }
   const min = Number(BigInt.asIntN(32, BigInt.asUintN(64, BigInt.asIntN(64, BigInt.asUintN(64, BigInt.asIntN(64, rem) % BigInt.asIntN(64, 3600n))) / BigInt.asIntN(64, 60n)))) | 0;
   const s = _M0MPC13int3Int18to__string_2einner(y, 10);
-  return `${s.length === 1 ? `000${s}` : s.length === 2 ? `00${s}` : s.length === 3 ? `0${s}` : s}-${_M0FP37xmatrix8hub__mbt21routes__orchestration33format__utc__yyyy__mm__dd__hh__mmN4pad2S43433(m)}-${_M0FP37xmatrix8hub__mbt21routes__orchestration33format__utc__yyyy__mm__dd__hh__mmN4pad2S43433(d)} ${_M0FP37xmatrix8hub__mbt21routes__orchestration33format__utc__yyyy__mm__dd__hh__mmN4pad2S43433(hour)}:${_M0FP37xmatrix8hub__mbt21routes__orchestration33format__utc__yyyy__mm__dd__hh__mmN4pad2S43433(min)}`;
+  return `${s.length === 1 ? `000${s}` : s.length === 2 ? `00${s}` : s.length === 3 ? `0${s}` : s}-${_M0FP37xmatrix8hub__mbt21routes__orchestration33format__utc__yyyy__mm__dd__hh__mmN4pad2S43436(m)}-${_M0FP37xmatrix8hub__mbt21routes__orchestration33format__utc__yyyy__mm__dd__hh__mmN4pad2S43436(d)} ${_M0FP37xmatrix8hub__mbt21routes__orchestration33format__utc__yyyy__mm__dd__hh__mmN4pad2S43436(hour)}:${_M0FP37xmatrix8hub__mbt21routes__orchestration33format__utc__yyyy__mm__dd__hh__mmN4pad2S43436(min)}`;
 }
 function _M0FP37xmatrix8hub__mbt21routes__orchestration16parse__json__opt(raw) {
   let _try_err;
@@ -110133,10 +110142,10 @@ function _M0FP37xmatrix8hub__mbt21routes__orchestration12j__get__bool(m, key) {
       const _x = _Some;
       switch (_x.$tag) {
         case 1: {
-          return _M0FP37xmatrix8hub__mbt21routes__orchestration12j__get__boolN6constrS43496;
+          return _M0FP37xmatrix8hub__mbt21routes__orchestration12j__get__boolN6constrS43499;
         }
         case 2: {
-          return _M0FP37xmatrix8hub__mbt21routes__orchestration12j__get__boolN6constrS43497;
+          return _M0FP37xmatrix8hub__mbt21routes__orchestration12j__get__boolN6constrS43500;
         }
         default: {
           break _L;
@@ -110634,7 +110643,7 @@ function _M0FP37xmatrix8hub__mbt21routes__orchestration39build__dropped__wake__m
   _M0MPB3Map3setGsRPC14json4JsonE(out, "text", new _M0DTPC14json4Json6String(_p$2));
   return _M0MPC14json4Json17stringify_2einner(new _M0DTPC14json4Json6Object(out), false, 0, undefined);
 }
-function _M0FP37xmatrix8hub__mbt21routes__orchestration35select__machine__wake__prompt__jsonN10pick__bestS43694(cands) {
+function _M0FP37xmatrix8hub__mbt21routes__orchestration35select__machine__wake__prompt__jsonN10pick__bestS43697(cands) {
   const valid = new _M0TPB5ArrayGUsddsEE([], 0);
   const _bind = cands.len;
   const _bind$2 = cands.buf;
@@ -110749,7 +110758,7 @@ function _M0FP37xmatrix8hub__mbt21routes__orchestration35select__machine__wake__
         break;
       }
     }
-    const _bind$5 = _M0FP37xmatrix8hub__mbt21routes__orchestration35select__machine__wake__prompt__jsonN10pick__bestS43694(awaited);
+    const _bind$5 = _M0FP37xmatrix8hub__mbt21routes__orchestration35select__machine__wake__prompt__jsonN10pick__bestS43697(awaited);
     if (_bind$5 === undefined) {
     } else {
       const _Some = _bind$5;
@@ -110788,7 +110797,7 @@ function _M0FP37xmatrix8hub__mbt21routes__orchestration35select__machine__wake__
       break;
     }
   }
-  return _M0FP37xmatrix8hub__mbt21routes__orchestration35select__machine__wake__prompt__jsonN10pick__bestS43694(eligible);
+  return _M0FP37xmatrix8hub__mbt21routes__orchestration35select__machine__wake__prompt__jsonN10pick__bestS43697(eligible);
 }
 function _M0FP37xmatrix8hub__mbt21routes__orchestration35needs__hashed__message__command__id(prefix, message_id) {
   return _M0FP37xmatrix8hub__mbt21routes__orchestration18utf8__byte__length(`${prefix}:${message_id}`) > 200;
@@ -111183,7 +111192,7 @@ function _M0FP37xmatrix8hub__mbt21routes__orchestration10clone__map(src) {
   }
   return dst;
 }
-function _M0FP37xmatrix8hub__mbt21routes__orchestration44fit__routing__state__to__input__budget__jsonN21reserve__for__messageS43909(_env, cand) {
+function _M0FP37xmatrix8hub__mbt21routes__orchestration44fit__routing__state__to__input__budget__jsonN21reserve__for__messageS43912(_env, cand) {
   const questions = _env._1;
   const max_bytes = _env._0;
   const probe = _M0FP37xmatrix8hub__mbt21routes__orchestration10clone__map(cand);
@@ -111192,7 +111201,7 @@ function _M0FP37xmatrix8hub__mbt21routes__orchestration44fit__routing__state__to
   _M0MPB3Map3setGsRPC14json4JsonE(probe, "messageTruncated", _M0DTPC14json4Json4True__);
   return max_bytes - _M0FP37xmatrix8hub__mbt21routes__orchestration23routing__payload__bytes(new _M0DTPC14json4Json6Object(probe), questions) | 0;
 }
-function _M0FP37xmatrix8hub__mbt21routes__orchestration44fit__routing__state__to__input__budget__jsonN13with__messageS43910(base, next_msg, truncated) {
+function _M0FP37xmatrix8hub__mbt21routes__orchestration44fit__routing__state__to__input__budget__jsonN13with__messageS43913(base, next_msg, truncated) {
   const m = _M0FP37xmatrix8hub__mbt21routes__orchestration10clone__map(base);
   _M0MPB3Map3setGsRPC14json4JsonE(m, "message", new _M0DTPC14json4Json6String(next_msg));
   if (truncated) {
@@ -111236,7 +111245,7 @@ function _M0FP37xmatrix8hub__mbt21routes__orchestration44fit__routing__state__to
   } else {
     const _Some = _bind$4;
     const _ctx = _Some;
-    if (_M0FP37xmatrix8hub__mbt21routes__orchestration44fit__routing__state__to__input__budget__jsonN21reserve__for__messageS43909(_env, base) < 4096) {
+    if (_M0FP37xmatrix8hub__mbt21routes__orchestration44fit__routing__state__to__input__budget__jsonN21reserve__for__messageS43912(_env, base) < 4096) {
       const _bind$5 = _M0FP37xmatrix8hub__mbt21routes__orchestration11j__get__arr(_ctx, "messages");
       if (_bind$5 === undefined) {
       } else {
@@ -111266,7 +111275,7 @@ function _M0FP37xmatrix8hub__mbt21routes__orchestration44fit__routing__state__to
               _M0MPB3Map3setGsRPC14json4JsonE(next_ctx, "historyTruncated", _M0DTPC14json4Json4True__);
               const next_base = _M0FP37xmatrix8hub__mbt21routes__orchestration10clone__map(base);
               _M0MPB3Map3setGsRPC14json4JsonE(next_base, "channelContext", new _M0DTPC14json4Json6Object(next_ctx));
-              if (_M0FP37xmatrix8hub__mbt21routes__orchestration44fit__routing__state__to__input__budget__jsonN21reserve__for__messageS43909(_env, next_base) >= 4096) {
+              if (_M0FP37xmatrix8hub__mbt21routes__orchestration44fit__routing__state__to__input__budget__jsonN21reserve__for__messageS43912(_env, next_base) >= 4096) {
                 break;
               }
               drop_n = drop_n + 1 | 0;
@@ -111296,21 +111305,21 @@ function _M0FP37xmatrix8hub__mbt21routes__orchestration44fit__routing__state__to
           _M0MPB3Map3setGsRPC14json4JsonE(base, "channelContext", new _M0DTPC14json4Json6Object(next_ctx));
         }
       }
-      if (_M0FP37xmatrix8hub__mbt21routes__orchestration44fit__routing__state__to__input__budget__jsonN21reserve__for__messageS43909(_env, base) < 4096) {
+      if (_M0FP37xmatrix8hub__mbt21routes__orchestration44fit__routing__state__to__input__budget__jsonN21reserve__for__messageS43912(_env, base) < 4096) {
         _M0MPB3Map6removeGsRPC14json4JsonE(base, "channelContext");
         _M0MPB3Map3setGsRPC14json4JsonE(base, "channelContextTruncated", _M0DTPC14json4Json4True__);
       }
     }
   }
-  const full_state = _M0FP37xmatrix8hub__mbt21routes__orchestration44fit__routing__state__to__input__budget__jsonN13with__messageS43910(base, message, false);
+  const full_state = _M0FP37xmatrix8hub__mbt21routes__orchestration44fit__routing__state__to__input__budget__jsonN13with__messageS43913(base, message, false);
   if (_M0FP37xmatrix8hub__mbt21routes__orchestration23routing__payload__bytes(full_state, questions) <= max_bytes) {
     return _M0MPC14json4Json17stringify_2einner(full_state, false, 0, undefined);
   }
-  const empty_state = _M0FP37xmatrix8hub__mbt21routes__orchestration44fit__routing__state__to__input__budget__jsonN13with__messageS43910(base, "", true);
+  const empty_state = _M0FP37xmatrix8hub__mbt21routes__orchestration44fit__routing__state__to__input__budget__jsonN13with__messageS43913(base, "", true);
   if (_M0FP37xmatrix8hub__mbt21routes__orchestration23routing__payload__bytes(empty_state, questions) > max_bytes) {
     return _M0MPC14json4Json17stringify_2einner(empty_state, false, 0, undefined);
   }
-  const use_head_tail = message.length > 128 && _M0FP37xmatrix8hub__mbt21routes__orchestration23routing__payload__bytes(_M0FP37xmatrix8hub__mbt21routes__orchestration44fit__routing__state__to__input__budget__jsonN13with__messageS43910(base, _M0FP37xmatrix8hub__mbt21routes__orchestration26head__tail__routing__slice(message, 128), true), questions) <= max_bytes;
+  const use_head_tail = message.length > 128 && _M0FP37xmatrix8hub__mbt21routes__orchestration23routing__payload__bytes(_M0FP37xmatrix8hub__mbt21routes__orchestration44fit__routing__state__to__input__budget__jsonN13with__messageS43913(base, _M0FP37xmatrix8hub__mbt21routes__orchestration26head__tail__routing__slice(message, 128), true), questions) <= max_bytes;
   let lo = use_head_tail ? 128 : 0;
   let hi = message.length - 1 | 0;
   let best = use_head_tail ? _M0FP37xmatrix8hub__mbt21routes__orchestration26head__tail__routing__slice(message, 128) : "";
@@ -111321,7 +111330,7 @@ function _M0FP37xmatrix8hub__mbt21routes__orchestration44fit__routing__state__to
       }
       const mid = (lo + hi | 0) / 2 | 0;
       const cand = use_head_tail ? _M0FP37xmatrix8hub__mbt21routes__orchestration26head__tail__routing__slice(message, mid) : mid > 0 ? `${_M0FP37xmatrix8hub__mbt21routes__orchestration19safe__utf16__prefix(message, mid)}…` : "";
-      if (_M0FP37xmatrix8hub__mbt21routes__orchestration23routing__payload__bytes(_M0FP37xmatrix8hub__mbt21routes__orchestration44fit__routing__state__to__input__budget__jsonN13with__messageS43910(base, cand, true), questions) <= max_bytes) {
+      if (_M0FP37xmatrix8hub__mbt21routes__orchestration23routing__payload__bytes(_M0FP37xmatrix8hub__mbt21routes__orchestration44fit__routing__state__to__input__budget__jsonN13with__messageS43913(base, cand, true), questions) <= max_bytes) {
         best = cand;
         lo = mid + 1 | 0;
       } else {
@@ -111332,7 +111341,7 @@ function _M0FP37xmatrix8hub__mbt21routes__orchestration44fit__routing__state__to
       break;
     }
   }
-  return _M0MPC14json4Json17stringify_2einner(_M0FP37xmatrix8hub__mbt21routes__orchestration44fit__routing__state__to__input__budget__jsonN13with__messageS43910(base, best, true), false, 0, undefined);
+  return _M0MPC14json4Json17stringify_2einner(_M0FP37xmatrix8hub__mbt21routes__orchestration44fit__routing__state__to__input__budget__jsonN13with__messageS43913(base, best, true), false, 0, undefined);
 }
 function _M0FP37xmatrix8hub__mbt21routes__orchestration17norm__lower__trim(s) {
   return _M0FP37xmatrix8hub__mbt21routes__orchestration16to__ascii__lower(_M0FP37xmatrix8hub__mbt21routes__orchestration8js__trim(s));
@@ -112017,7 +112026,7 @@ function _M0FP37xmatrix8hub__mbt21routes__orchestration36select__quota__recovery
   }
   return undefined;
 }
-function _M0FP37xmatrix8hub__mbt21routes__orchestration30compute__environment__headroomN8add__valS44217(_env, v) {
+function _M0FP37xmatrix8hub__mbt21routes__orchestration30compute__environment__headroomN8add__valS44220(_env, v) {
   const has_any = _env._1;
   const best = _env._0;
   if (!has_any.val || v < best.val) {
@@ -112033,16 +112042,16 @@ function _M0FP37xmatrix8hub__mbt21routes__orchestration30compute__environment__h
   const best = new _M0TPB8MutLocalGdE(0);
   const _env = { _0: best, _1: has_any };
   if (has_load && (has_cores && cores !== 0)) {
-    _M0FP37xmatrix8hub__mbt21routes__orchestration30compute__environment__headroomN8add__valS44217(_env, 1 - load0 / cores);
+    _M0FP37xmatrix8hub__mbt21routes__orchestration30compute__environment__headroomN8add__valS44220(_env, 1 - load0 / cores);
   }
   if (has_cpu_usage) {
-    _M0FP37xmatrix8hub__mbt21routes__orchestration30compute__environment__headroomN8add__valS44217(_env, 1 - cpu_usage / 100);
+    _M0FP37xmatrix8hub__mbt21routes__orchestration30compute__environment__headroomN8add__valS44220(_env, 1 - cpu_usage / 100);
   }
   if (has_mem && mem_total !== 0) {
-    _M0FP37xmatrix8hub__mbt21routes__orchestration30compute__environment__headroomN8add__valS44217(_env, mem_avail / mem_total);
+    _M0FP37xmatrix8hub__mbt21routes__orchestration30compute__environment__headroomN8add__valS44220(_env, mem_avail / mem_total);
   }
   if (!has_any.val) {
-    return _M0FP37xmatrix8hub__mbt21routes__orchestration30compute__environment__headroomN6recordS44218;
+    return _M0FP37xmatrix8hub__mbt21routes__orchestration30compute__environment__headroomN6recordS44221;
   }
   const q_cap = quota_pace < 1 ? quota_pace : 1;
   if (q_cap < best.val) {
@@ -113584,7 +113593,7 @@ function _M0FP37xmatrix8hub__mbt21routes__orchestration41build__placement__evide
   }
   return _M0MPC14json4Json17stringify_2einner(new _M0DTPC14json4Json5Array(out), false, 0, undefined);
 }
-function _M0FP37xmatrix8hub__mbt21routes__orchestration40plan__launch__candidate__narrowing__jsonN9fail__errS44796(code, use_refusal) {
+function _M0FP37xmatrix8hub__mbt21routes__orchestration40plan__launch__candidate__narrowing__jsonN9fail__errS44799(code, use_refusal) {
   const _bind = [];
   const m = _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind, 0, 0), undefined);
   _M0MPB3Map3setGsRPC14json4JsonE(m, "ok", _M0DTPC14json4Json5False__);
@@ -113598,7 +113607,7 @@ function _M0FP37xmatrix8hub__mbt21routes__orchestration40plan__launch__candidate
   const _bind = [];
   const obj = _M0MPC16option6Option10unwrap__orGlE(_tmp, _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind, 0, 0), undefined));
   if (_M0MPC16option6Option10unwrap__orGbE(_M0FP37xmatrix8hub__mbt21routes__orchestration12j__get__bool(obj, "tagHarnessRefused"), false)) {
-    return _M0FP37xmatrix8hub__mbt21routes__orchestration40plan__launch__candidate__narrowing__jsonN9fail__errS44796("registration_harness_refused", false);
+    return _M0FP37xmatrix8hub__mbt21routes__orchestration40plan__launch__candidate__narrowing__jsonN9fail__errS44799("registration_harness_refused", false);
   }
   const cands = _M0MPC16option6Option10unwrap__orGlE(_M0FP37xmatrix8hub__mbt21routes__orchestration11j__get__arr(obj, "candidates"), new _M0TPB5ArrayGRPC14json4JsonE([], 0));
   let eligible = new _M0TPB5ArrayGRPB3MapGsRPC14json4JsonEE([], 0);
@@ -113622,7 +113631,7 @@ function _M0FP37xmatrix8hub__mbt21routes__orchestration40plan__launch__candidate
     }
   }
   if (cands.len > 0 && eligible.len === 0) {
-    return _M0FP37xmatrix8hub__mbt21routes__orchestration40plan__launch__candidate__narrowing__jsonN9fail__errS44796("registration_harness_refused", false);
+    return _M0FP37xmatrix8hub__mbt21routes__orchestration40plan__launch__candidate__narrowing__jsonN9fail__errS44799("registration_harness_refused", false);
   }
   const has_machine = _M0MPC16option6Option10unwrap__orGbE(_M0FP37xmatrix8hub__mbt21routes__orchestration12j__get__bool(obj, "hasMachine"), false);
   const has_params = _M0MPC16option6Option10unwrap__orGbE(_M0FP37xmatrix8hub__mbt21routes__orchestration12j__get__bool(obj, "hasParameters"), false);
@@ -113653,7 +113662,7 @@ function _M0FP37xmatrix8hub__mbt21routes__orchestration40plan__launch__candidate
       }
     }
     if (ids.size > 1) {
-      return _M0FP37xmatrix8hub__mbt21routes__orchestration40plan__launch__candidate__narrowing__jsonN9fail__errS44796("registration_machine_ambiguous", false);
+      return _M0FP37xmatrix8hub__mbt21routes__orchestration40plan__launch__candidate__narrowing__jsonN9fail__errS44799("registration_machine_ambiguous", false);
     }
     const _p = eligible;
     const _p$2 = new _M0TPB5ArrayGRPB3MapGsRPC14json4JsonEE([], 0);
@@ -113677,7 +113686,7 @@ function _M0FP37xmatrix8hub__mbt21routes__orchestration40plan__launch__candidate
     }
     eligible = _tmp$4;
     if (eligible.len === 0) {
-      return _M0FP37xmatrix8hub__mbt21routes__orchestration40plan__launch__candidate__narrowing__jsonN9fail__errS44796("registration_machine_unavailable", true);
+      return _M0FP37xmatrix8hub__mbt21routes__orchestration40plan__launch__candidate__narrowing__jsonN9fail__errS44799("registration_machine_unavailable", true);
     }
   } else {
     const _p = eligible;
@@ -113702,7 +113711,7 @@ function _M0FP37xmatrix8hub__mbt21routes__orchestration40plan__launch__candidate
     }
     eligible = _tmp$3;
     if (eligible.len === 0) {
-      return _M0FP37xmatrix8hub__mbt21routes__orchestration40plan__launch__candidate__narrowing__jsonN9fail__errS44796("registration_machine_not_auto_assigned", true);
+      return _M0FP37xmatrix8hub__mbt21routes__orchestration40plan__launch__candidate__narrowing__jsonN9fail__errS44799("registration_machine_not_auto_assigned", true);
     }
   }
   if (has_params) {
@@ -113728,7 +113737,7 @@ function _M0FP37xmatrix8hub__mbt21routes__orchestration40plan__launch__candidate
     }
     eligible = _tmp$3;
     if (eligible.len === 0) {
-      return _M0FP37xmatrix8hub__mbt21routes__orchestration40plan__launch__candidate__narrowing__jsonN9fail__errS44796("registration_parameter_unavailable", true);
+      return _M0FP37xmatrix8hub__mbt21routes__orchestration40plan__launch__candidate__narrowing__jsonN9fail__errS44799("registration_parameter_unavailable", true);
     }
   }
   if (has_harness) {
@@ -113754,7 +113763,7 @@ function _M0FP37xmatrix8hub__mbt21routes__orchestration40plan__launch__candidate
     }
     eligible = _tmp$3;
     if (eligible.len === 0) {
-      return _M0FP37xmatrix8hub__mbt21routes__orchestration40plan__launch__candidate__narrowing__jsonN9fail__errS44796("registration_harness_unavailable", true);
+      return _M0FP37xmatrix8hub__mbt21routes__orchestration40plan__launch__candidate__narrowing__jsonN9fail__errS44799("registration_harness_unavailable", true);
     }
   }
   if (auto_harness) {
@@ -113780,7 +113789,7 @@ function _M0FP37xmatrix8hub__mbt21routes__orchestration40plan__launch__candidate
     }
     eligible = _tmp$3;
     if (eligible.len === 0) {
-      return _M0FP37xmatrix8hub__mbt21routes__orchestration40plan__launch__candidate__narrowing__jsonN9fail__errS44796("registration_harness_unavailable", true);
+      return _M0FP37xmatrix8hub__mbt21routes__orchestration40plan__launch__candidate__narrowing__jsonN9fail__errS44799("registration_harness_unavailable", true);
     }
   }
   const _p = eligible;
@@ -113805,7 +113814,7 @@ function _M0FP37xmatrix8hub__mbt21routes__orchestration40plan__launch__candidate
   }
   eligible = _tmp$3;
   if (eligible.len === 0) {
-    return _M0FP37xmatrix8hub__mbt21routes__orchestration40plan__launch__candidate__narrowing__jsonN9fail__errS44796(has_effort ? "registration_effort_unavailable" : "registration_model_unavailable", true);
+    return _M0FP37xmatrix8hub__mbt21routes__orchestration40plan__launch__candidate__narrowing__jsonN9fail__errS44799(has_effort ? "registration_effort_unavailable" : "registration_model_unavailable", true);
   }
   if (has_repo) {
     const _p$5 = eligible;
@@ -113830,7 +113839,7 @@ function _M0FP37xmatrix8hub__mbt21routes__orchestration40plan__launch__candidate
     }
     eligible = _tmp$5;
     if (eligible.len === 0) {
-      return _M0FP37xmatrix8hub__mbt21routes__orchestration40plan__launch__candidate__narrowing__jsonN9fail__errS44796("invalid_registration_repository", true);
+      return _M0FP37xmatrix8hub__mbt21routes__orchestration40plan__launch__candidate__narrowing__jsonN9fail__errS44799("invalid_registration_repository", true);
     }
   }
   if (has_pwd) {
@@ -113856,7 +113865,7 @@ function _M0FP37xmatrix8hub__mbt21routes__orchestration40plan__launch__candidate
     }
     eligible = _tmp$5;
     if (eligible.len === 0) {
-      return _M0FP37xmatrix8hub__mbt21routes__orchestration40plan__launch__candidate__narrowing__jsonN9fail__errS44796("registration_directory_unavailable", true);
+      return _M0FP37xmatrix8hub__mbt21routes__orchestration40plan__launch__candidate__narrowing__jsonN9fail__errS44799("registration_directory_unavailable", true);
     }
   }
   let all_used_up = true;
@@ -113961,11 +113970,11 @@ function _M0FP37xmatrix8hub__mbt21routes__orchestration40plan__launch__candidate
   }
   eligible = _tmp$6;
   if (eligible.len === 0) {
-    return _M0FP37xmatrix8hub__mbt21routes__orchestration40plan__launch__candidate__narrowing__jsonN9fail__errS44796("registration_quota_exhausted", true);
+    return _M0FP37xmatrix8hub__mbt21routes__orchestration40plan__launch__candidate__narrowing__jsonN9fail__errS44799("registration_quota_exhausted", true);
   }
   const elig_only = _M0MPC16option6Option10unwrap__orGbE(_M0FP37xmatrix8hub__mbt21routes__orchestration12j__get__bool(obj, "eligibilityOnly"), false);
   if (!elig_only && eligible.len > 100) {
-    return _M0FP37xmatrix8hub__mbt21routes__orchestration40plan__launch__candidate__narrowing__jsonN9fail__errS44796("registration_candidates_limit", false);
+    return _M0FP37xmatrix8hub__mbt21routes__orchestration40plan__launch__candidate__narrowing__jsonN9fail__errS44799("registration_candidates_limit", false);
   }
   if (_M0MPC16option6Option10unwrap__orGbE(_M0FP37xmatrix8hub__mbt21routes__orchestration12j__get__bool(obj, "applyPreferredCollaborator"), false)) {
     const _p$9 = eligible;
@@ -118019,7 +118028,7 @@ function _M0FP37xmatrix8hub__mbt21routes__orchestration26extract__gh__review__in
       }
     }
     const norm = _M0FP37xmatrix8hub__mbt21routes__orchestration17replace__all__str(_M0FP37xmatrix8hub__mbt21routes__orchestration16to__ascii__lower(_M0FP37xmatrix8hub__mbt21routes__orchestration8js__trim(tok)), "-", "_");
-    const event = norm === "approve" ? _M0FP37xmatrix8hub__mbt21routes__orchestration26extract__gh__review__inputN6constrS46247 : norm === "request_changes" ? _M0FP37xmatrix8hub__mbt21routes__orchestration26extract__gh__review__inputN6constrS46248 : norm === "comment" ? _M0FP37xmatrix8hub__mbt21routes__orchestration26extract__gh__review__inputN6constrS46249 : undefined;
+    const event = norm === "approve" ? _M0FP37xmatrix8hub__mbt21routes__orchestration26extract__gh__review__inputN6constrS46250 : norm === "request_changes" ? _M0FP37xmatrix8hub__mbt21routes__orchestration26extract__gh__review__inputN6constrS46251 : norm === "comment" ? _M0FP37xmatrix8hub__mbt21routes__orchestration26extract__gh__review__inputN6constrS46252 : undefined;
     const rest = _M0FP37xmatrix8hub__mbt21routes__orchestration8js__trim(_M0FP37xmatrix8hub__mbt21routes__orchestration8sub__str(body, tail_start, len));
     const review_body = rest.length > 0 ? rest : undefined;
     return { _0: event, _1: review_body };
@@ -118058,7 +118067,7 @@ function _M0FP37xmatrix8hub__mbt21routes__orchestration26extract__gh__merge__met
       return undefined;
     }
     const rest = _M0FP37xmatrix8hub__mbt21routes__orchestration16to__ascii__lower(_M0FP37xmatrix8hub__mbt21routes__orchestration8sub__str(body, i, len));
-    return _M0FP37xmatrix8hub__mbt21routes__orchestration17starts__with__str(rest, "merge") ? _M0FP37xmatrix8hub__mbt21routes__orchestration26extract__gh__merge__methodN6constrS46269 : _M0FP37xmatrix8hub__mbt21routes__orchestration17starts__with__str(rest, "squash") ? _M0FP37xmatrix8hub__mbt21routes__orchestration26extract__gh__merge__methodN6constrS46270 : _M0FP37xmatrix8hub__mbt21routes__orchestration17starts__with__str(rest, "rebase") ? _M0FP37xmatrix8hub__mbt21routes__orchestration26extract__gh__merge__methodN6constrS46271 : undefined;
+    return _M0FP37xmatrix8hub__mbt21routes__orchestration17starts__with__str(rest, "merge") ? _M0FP37xmatrix8hub__mbt21routes__orchestration26extract__gh__merge__methodN6constrS46272 : _M0FP37xmatrix8hub__mbt21routes__orchestration17starts__with__str(rest, "squash") ? _M0FP37xmatrix8hub__mbt21routes__orchestration26extract__gh__merge__methodN6constrS46273 : _M0FP37xmatrix8hub__mbt21routes__orchestration17starts__with__str(rest, "rebase") ? _M0FP37xmatrix8hub__mbt21routes__orchestration26extract__gh__merge__methodN6constrS46274 : undefined;
   }
 }
 function _M0FP37xmatrix8hub__mbt21routes__orchestration25extract__gh__rerun__input(body, conn) {
@@ -118453,7 +118462,7 @@ function _M0FP37xmatrix8hub__mbt21routes__orchestration37plan__github__connector
     return _M0MPC14json4Json17stringify_2einner(new _M0DTPC14json4Json6Object(out), false, 0, undefined);
   }
 }
-function _M0FP37xmatrix8hub__mbt21routes__orchestration37github__connection__installation__idsN8push__idS46416(ids, val) {
+function _M0FP37xmatrix8hub__mbt21routes__orchestration37github__connection__installation__idsN8push__idS46419(ids, val) {
   const _bind = _M0FP37xmatrix8hub__mbt21routes__orchestration6j__str(val);
   if (_bind === undefined) {
     return;
@@ -118491,7 +118500,7 @@ function _M0FP37xmatrix8hub__mbt21routes__orchestration37github__connection__ins
       const _ = _tmp;
       if (_ < _bind$3) {
         const item = _bind$4[_];
-        _M0FP37xmatrix8hub__mbt21routes__orchestration37github__connection__installation__idsN8push__idS46416(ids, item);
+        _M0FP37xmatrix8hub__mbt21routes__orchestration37github__connection__installation__idsN8push__idS46419(ids, item);
         if (ids.len >= 32) {
           break;
         }
@@ -118508,7 +118517,7 @@ function _M0FP37xmatrix8hub__mbt21routes__orchestration37github__connection__ins
     } else {
       const _Some = _bind$3;
       const _v = _Some;
-      _M0FP37xmatrix8hub__mbt21routes__orchestration37github__connection__installation__idsN8push__idS46416(ids, _v);
+      _M0FP37xmatrix8hub__mbt21routes__orchestration37github__connection__installation__idsN8push__idS46419(ids, _v);
     }
   }
   return _M0FP37xmatrix8hub__mbt21routes__orchestration17fixed__str__array(ids);
@@ -118554,7 +118563,7 @@ function _M0FP37xmatrix8hub__mbt21routes__orchestration34github__installation__c
     const _Some = _bind$2;
     perms = _Some;
   }
-  let rules_buf = [_M0FP37xmatrix8hub__mbt21routes__orchestration34github__installation__capabilitiesN5tupleS46447, _M0FP37xmatrix8hub__mbt21routes__orchestration34github__installation__capabilitiesN5tupleS46448, _M0FP37xmatrix8hub__mbt21routes__orchestration34github__installation__capabilitiesN5tupleS46449, _M0FP37xmatrix8hub__mbt21routes__orchestration34github__installation__capabilitiesN5tupleS46450, _M0FP37xmatrix8hub__mbt21routes__orchestration34github__installation__capabilitiesN5tupleS46451, _M0FP37xmatrix8hub__mbt21routes__orchestration34github__installation__capabilitiesN5tupleS46452, _M0FP37xmatrix8hub__mbt21routes__orchestration34github__installation__capabilitiesN5tupleS46453, _M0FP37xmatrix8hub__mbt21routes__orchestration34github__installation__capabilitiesN5tupleS46454, _M0FP37xmatrix8hub__mbt21routes__orchestration34github__installation__capabilitiesN5tupleS46455, _M0FP37xmatrix8hub__mbt21routes__orchestration34github__installation__capabilitiesN5tupleS46456, _M0FP37xmatrix8hub__mbt21routes__orchestration34github__installation__capabilitiesN5tupleS46457, _M0FP37xmatrix8hub__mbt21routes__orchestration34github__installation__capabilitiesN5tupleS46458, _M0FP37xmatrix8hub__mbt21routes__orchestration34github__installation__capabilitiesN5tupleS46459];
+  let rules_buf = [_M0FP37xmatrix8hub__mbt21routes__orchestration34github__installation__capabilitiesN5tupleS46450, _M0FP37xmatrix8hub__mbt21routes__orchestration34github__installation__capabilitiesN5tupleS46451, _M0FP37xmatrix8hub__mbt21routes__orchestration34github__installation__capabilitiesN5tupleS46452, _M0FP37xmatrix8hub__mbt21routes__orchestration34github__installation__capabilitiesN5tupleS46453, _M0FP37xmatrix8hub__mbt21routes__orchestration34github__installation__capabilitiesN5tupleS46454, _M0FP37xmatrix8hub__mbt21routes__orchestration34github__installation__capabilitiesN5tupleS46455, _M0FP37xmatrix8hub__mbt21routes__orchestration34github__installation__capabilitiesN5tupleS46456, _M0FP37xmatrix8hub__mbt21routes__orchestration34github__installation__capabilitiesN5tupleS46457, _M0FP37xmatrix8hub__mbt21routes__orchestration34github__installation__capabilitiesN5tupleS46458, _M0FP37xmatrix8hub__mbt21routes__orchestration34github__installation__capabilitiesN5tupleS46459, _M0FP37xmatrix8hub__mbt21routes__orchestration34github__installation__capabilitiesN5tupleS46460, _M0FP37xmatrix8hub__mbt21routes__orchestration34github__installation__capabilitiesN5tupleS46461, _M0FP37xmatrix8hub__mbt21routes__orchestration34github__installation__capabilitiesN5tupleS46462];
   let rules_len = 13;
   const _bind$3 = rules_len;
   const _bind$4 = rules_buf;
@@ -119634,7 +119643,7 @@ function _M0FP37xmatrix8hub__mbt21routes__orchestration45normalize__github__work
 function _M0FP37xmatrix8hub__mbt21routes__orchestration29is__failed__check__conclusion(c) {
   return c === "failure" || (c === "timed_out" || (c === "cancelled" || (c === "action_required" || c === "startup_failure")));
 }
-function _M0FP37xmatrix8hub__mbt21routes__orchestration45evaluate__github__commit__check__suites__jsonN7pendingS46881() {
+function _M0FP37xmatrix8hub__mbt21routes__orchestration45evaluate__github__commit__check__suites__jsonN7pendingS46884() {
   const _bind = [];
   const m = _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind, 0, 0), undefined);
   const _p = "pending";
@@ -119650,7 +119659,7 @@ function _M0FP37xmatrix8hub__mbt21routes__orchestration45evaluate__github__commi
   const pull_head = _M0MPC16option6Option10unwrap__orGlE(_tmp$2, _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind$2, 0, 0), undefined));
   const _p = _M0MPC16option6Option10unwrap__orGlE(_M0FP37xmatrix8hub__mbt21routes__orchestration11j__get__str(pull_head, "sha"), "");
   if (!(_p === head_sha)) {
-    return _M0FP37xmatrix8hub__mbt21routes__orchestration45evaluate__github__commit__check__suites__jsonN7pendingS46881();
+    return _M0FP37xmatrix8hub__mbt21routes__orchestration45evaluate__github__commit__check__suites__jsonN7pendingS46884();
   }
   const _tmp$3 = _M0FP37xmatrix8hub__mbt21routes__orchestration21parse__json__obj__opt(suites_json);
   const _bind$3 = [];
@@ -119658,13 +119667,13 @@ function _M0FP37xmatrix8hub__mbt21routes__orchestration45evaluate__github__commi
   const _bind$4 = _M0FP37xmatrix8hub__mbt21routes__orchestration11j__get__arr(suite_res, "check_suites");
   let suites;
   if (_bind$4 === undefined) {
-    return _M0FP37xmatrix8hub__mbt21routes__orchestration45evaluate__github__commit__check__suites__jsonN7pendingS46881();
+    return _M0FP37xmatrix8hub__mbt21routes__orchestration45evaluate__github__commit__check__suites__jsonN7pendingS46884();
   } else {
     const _Some = _bind$4;
     suites = _Some;
   }
   if (_M0MPC16option6Option10unwrap__orGdE(_M0FP37xmatrix8hub__mbt21routes__orchestration11j__get__num(suite_res, "total_count"), -1) !== suites.len + 0) {
-    return _M0FP37xmatrix8hub__mbt21routes__orchestration45evaluate__github__commit__check__suites__jsonN7pendingS46881();
+    return _M0FP37xmatrix8hub__mbt21routes__orchestration45evaluate__github__commit__check__suites__jsonN7pendingS46884();
   }
   let settled_at = "";
   const failed = new _M0TPB5ArrayGRPC14json4JsonE([], 0);
@@ -119703,7 +119712,7 @@ function _M0FP37xmatrix8hub__mbt21routes__orchestration45evaluate__github__commi
         const _p$2 = _M0MPC16option6Option10unwrap__orGlE(_M0FP37xmatrix8hub__mbt21routes__orchestration11j__get__str(suite, "status"), "");
         const _p$3 = "completed";
         if (!(_p$2 === _p$3)) {
-          return _M0FP37xmatrix8hub__mbt21routes__orchestration45evaluate__github__commit__check__suites__jsonN7pendingS46881();
+          return _M0FP37xmatrix8hub__mbt21routes__orchestration45evaluate__github__commit__check__suites__jsonN7pendingS46884();
         }
         const conclusion = _M0MPC16option6Option10unwrap__orGlE(_M0FP37xmatrix8hub__mbt21routes__orchestration21j__get__nonempty__str(suite, "conclusion"), "");
         if (runs_count === 0 && _M0FP37xmatrix8hub__mbt21routes__orchestration29is__failed__check__conclusion(conclusion)) {
@@ -119759,7 +119768,7 @@ function _M0FP37xmatrix8hub__mbt21routes__orchestration45evaluate__github__commi
   _M0MPB3Map3setGsRPC14json4JsonE(out, "lookupSuites", new _M0DTPC14json4Json5Array(lookup_suites));
   return _M0MPC14json4Json17stringify_2einner(new _M0DTPC14json4Json6Object(out), false, 0, undefined);
 }
-function _M0FP37xmatrix8hub__mbt21routes__orchestration46evaluate__github__commit__check__verdict__jsonN7pendingS46925() {
+function _M0FP37xmatrix8hub__mbt21routes__orchestration46evaluate__github__commit__check__verdict__jsonN7pendingS46928() {
   const _bind = [];
   const m = _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind, 0, 0), undefined);
   const _p = "pending";
@@ -119896,13 +119905,13 @@ function _M0FP37xmatrix8hub__mbt21routes__orchestration46evaluate__github__commi
   const _bind$6 = _M0FP37xmatrix8hub__mbt21routes__orchestration11j__get__arr(run_res, "check_runs");
   let runs;
   if (_bind$6 === undefined) {
-    return _M0FP37xmatrix8hub__mbt21routes__orchestration46evaluate__github__commit__check__verdict__jsonN7pendingS46925();
+    return _M0FP37xmatrix8hub__mbt21routes__orchestration46evaluate__github__commit__check__verdict__jsonN7pendingS46928();
   } else {
     const _Some = _bind$6;
     runs = _Some;
   }
   if (_M0MPC16option6Option10unwrap__orGdE(_M0FP37xmatrix8hub__mbt21routes__orchestration11j__get__num(run_res, "total_count"), -1) !== runs.len + 0 || (runs.len === 0 || settled_at.length === 0)) {
-    return _M0FP37xmatrix8hub__mbt21routes__orchestration46evaluate__github__commit__check__verdict__jsonN7pendingS46925();
+    return _M0FP37xmatrix8hub__mbt21routes__orchestration46evaluate__github__commit__check__verdict__jsonN7pendingS46928();
   }
   let has_success = false;
   const _bind$7 = runs.len;
@@ -119919,7 +119928,7 @@ function _M0FP37xmatrix8hub__mbt21routes__orchestration46evaluate__github__commi
         const _p = _M0MPC16option6Option10unwrap__orGlE(_M0FP37xmatrix8hub__mbt21routes__orchestration11j__get__str(r, "status"), "");
         const _p$2 = "completed";
         if (!(_p === _p$2)) {
-          return _M0FP37xmatrix8hub__mbt21routes__orchestration46evaluate__github__commit__check__verdict__jsonN7pendingS46925();
+          return _M0FP37xmatrix8hub__mbt21routes__orchestration46evaluate__github__commit__check__verdict__jsonN7pendingS46928();
         }
         const conclusion = _M0MPC16option6Option10unwrap__orGlE(_M0FP37xmatrix8hub__mbt21routes__orchestration21j__get__nonempty__str(r, "conclusion"), "");
         if (conclusion === "success") {
@@ -119929,7 +119938,7 @@ function _M0FP37xmatrix8hub__mbt21routes__orchestration46evaluate__github__commi
           break _L;
         }
         if (!_M0FP37xmatrix8hub__mbt21routes__orchestration29is__failed__check__conclusion(conclusion)) {
-          return _M0FP37xmatrix8hub__mbt21routes__orchestration46evaluate__github__commit__check__verdict__jsonN7pendingS46925();
+          return _M0FP37xmatrix8hub__mbt21routes__orchestration46evaluate__github__commit__check__verdict__jsonN7pendingS46928();
         }
         const _bind$10 = [];
         const fm = _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind$10, 0, 0), undefined);
@@ -119946,7 +119955,7 @@ function _M0FP37xmatrix8hub__mbt21routes__orchestration46evaluate__github__commi
     }
   }
   if (failed.len === 0 && !has_success) {
-    return _M0FP37xmatrix8hub__mbt21routes__orchestration46evaluate__github__commit__check__verdict__jsonN7pendingS46925();
+    return _M0FP37xmatrix8hub__mbt21routes__orchestration46evaluate__github__commit__check__verdict__jsonN7pendingS46928();
   }
   const _bind$9 = [];
   const out = _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind$9, 0, 0), undefined);
@@ -120351,7 +120360,7 @@ function _M0FP37xmatrix8hub__mbt21routes__orchestration35project__github__reposi
   }
   return _M0MPC14json4Json17stringify_2einner(new _M0DTPC14json4Json5Array(out), false, 0, undefined);
 }
-function _M0FP37xmatrix8hub__mbt21routes__orchestration29extract__pem__key__spec__jsonN13extract__bodyS47157(normalized, label) {
+function _M0FP37xmatrix8hub__mbt21routes__orchestration29extract__pem__key__spec__jsonN13extract__bodyS47160(normalized, label) {
   const begin = `-----BEGIN ${label}-----`;
   const end_marker = `-----END ${label}-----`;
   const start = _M0FP37xmatrix8hub__mbt21routes__orchestration14index__of__str(normalized, begin);
@@ -120386,7 +120395,7 @@ function _M0FP37xmatrix8hub__mbt21routes__orchestration29extract__pem__key__spec
   const normalized = _M0FP37xmatrix8hub__mbt21routes__orchestration8js__trim(_M0FP37xmatrix8hub__mbt21routes__orchestration17replace__all__str(pem, "\\n", "\n"));
   const _bind = [];
   const out = _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind, 0, 0), undefined);
-  const _bind$2 = _M0FP37xmatrix8hub__mbt21routes__orchestration29extract__pem__key__spec__jsonN13extract__bodyS47157(normalized, "PRIVATE KEY");
+  const _bind$2 = _M0FP37xmatrix8hub__mbt21routes__orchestration29extract__pem__key__spec__jsonN13extract__bodyS47160(normalized, "PRIVATE KEY");
   if (_bind$2 === undefined) {
   } else {
     const _Some = _bind$2;
@@ -120396,7 +120405,7 @@ function _M0FP37xmatrix8hub__mbt21routes__orchestration29extract__pem__key__spec
     _M0MPB3Map3setGsRPC14json4JsonE(out, "body", new _M0DTPC14json4Json6String(_body));
     return _M0MPC14json4Json17stringify_2einner(new _M0DTPC14json4Json6Object(out), false, 0, undefined);
   }
-  const _bind$3 = _M0FP37xmatrix8hub__mbt21routes__orchestration29extract__pem__key__spec__jsonN13extract__bodyS47157(normalized, "RSA PRIVATE KEY");
+  const _bind$3 = _M0FP37xmatrix8hub__mbt21routes__orchestration29extract__pem__key__spec__jsonN13extract__bodyS47160(normalized, "RSA PRIVATE KEY");
   if (_bind$3 === undefined) {
   } else {
     const _Some = _bind$3;
@@ -120974,10 +120983,10 @@ function _M0FP37xmatrix8hub__mbt22runtime__and__do__core15json__bool__opt(m, key
       const _x = _Some;
       switch (_x.$tag) {
         case 1: {
-          return _M0FP37xmatrix8hub__mbt22runtime__and__do__core15json__bool__optN6constrS47374;
+          return _M0FP37xmatrix8hub__mbt22runtime__and__do__core15json__bool__optN6constrS47377;
         }
         case 2: {
-          return _M0FP37xmatrix8hub__mbt22runtime__and__do__core15json__bool__optN6constrS47375;
+          return _M0FP37xmatrix8hub__mbt22runtime__and__do__core15json__bool__optN6constrS47378;
         }
         default: {
           break _L;
@@ -121605,10 +121614,10 @@ function _M0FP37xmatrix8hub__mbt22runtime__and__do__core47relay__runtime__valida
     const _rm = _Some;
     _M0MPB3Map3setGsRPC14json4JsonE(req, "reportedModels", _M0FP37xmatrix8hub__mbt22runtime__and__do__core6j__arr(_rm));
   }
-  if (_M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt22runtime__and__do__core15json__bool__opt(payload, "awaitStarting"), _M0FP37xmatrix8hub__mbt22runtime__and__do__core47relay__runtime__validate__control__switch__jsonN6constrS47600)) {
+  if (_M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt22runtime__and__do__core15json__bool__opt(payload, "awaitStarting"), _M0FP37xmatrix8hub__mbt22runtime__and__do__core47relay__runtime__validate__control__switch__jsonN6constrS47603)) {
     _M0MPB3Map3setGsRPC14json4JsonE(req, "awaitStarting", _M0FP37xmatrix8hub__mbt22runtime__and__do__core7j__bool(true));
   }
-  if (_M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt22runtime__and__do__core15json__bool__opt(payload, "includeSwitchReceipt"), _M0FP37xmatrix8hub__mbt22runtime__and__do__core47relay__runtime__validate__control__switch__jsonN6constrS47601)) {
+  if (_M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt22runtime__and__do__core15json__bool__opt(payload, "includeSwitchReceipt"), _M0FP37xmatrix8hub__mbt22runtime__and__do__core47relay__runtime__validate__control__switch__jsonN6constrS47604)) {
     _M0MPB3Map3setGsRPC14json4JsonE(req, "includeSwitchReceipt", _M0FP37xmatrix8hub__mbt22runtime__and__do__core7j__bool(true));
   }
   _M0MPB3Map3setGsRPC14json4JsonE(out, "ok", _M0FP37xmatrix8hub__mbt22runtime__and__do__core7j__bool(true));
@@ -123740,12 +123749,12 @@ function _M0FP37xmatrix8hub__mbt22runtime__and__do__core38norn__program__build__
       break;
     }
     default: {
-      _M0MPB3Map3setGsRPC14json4JsonE(out, "text", _M0FP37xmatrix8hub__mbt22runtime__and__do__core6j__str(_M0FP37xmatrix8hub__mbt22runtime__and__do__core38norn__program__build__card__note__jsonN3msgS48296));
+      _M0MPB3Map3setGsRPC14json4JsonE(out, "text", _M0FP37xmatrix8hub__mbt22runtime__and__do__core6j__str(_M0FP37xmatrix8hub__mbt22runtime__and__do__core38norn__program__build__card__note__jsonN3msgS48299));
       _M0MPB3Map3setGsRPC14json4JsonE(res, "status", _M0FP37xmatrix8hub__mbt22runtime__and__do__core6j__str("revoked"));
       _M0MPB3Map3setGsRPC14json4JsonE(res, "actorKind", _M0FP37xmatrix8hub__mbt22runtime__and__do__core6j__str("person"));
       _M0MPB3Map3setGsRPC14json4JsonE(res, "actorLabel", _M0FP37xmatrix8hub__mbt22runtime__and__do__core6j__str("Delegator"));
       _M0MPB3Map3setGsRPC14json4JsonE(res, "actorId", _M0FP37xmatrix8hub__mbt22runtime__and__do__core6j__str(actor_id));
-      _M0MPB3Map3setGsRPC14json4JsonE(res, "text", _M0FP37xmatrix8hub__mbt22runtime__and__do__core6j__str(_M0FP37xmatrix8hub__mbt22runtime__and__do__core38norn__program__build__card__note__jsonN3msgS48296));
+      _M0MPB3Map3setGsRPC14json4JsonE(res, "text", _M0FP37xmatrix8hub__mbt22runtime__and__do__core6j__str(_M0FP37xmatrix8hub__mbt22runtime__and__do__core38norn__program__build__card__note__jsonN3msgS48299));
     }
   }
   _M0MPB3Map3setGsRPC14json4JsonE(out, "nornResolution", _M0FP37xmatrix8hub__mbt22runtime__and__do__core6j__obj(res));
@@ -124286,7 +124295,7 @@ function _M0FP37xmatrix8hub__mbt22runtime__and__do__core32norn__step__plan__drai
   }
   return _M0FP37xmatrix8hub__mbt22runtime__and__do__core13to__json__str(_M0FP37xmatrix8hub__mbt22runtime__and__do__core6j__obj(out));
 }
-function _M0FP37xmatrix8hub__mbt22runtime__and__do__core33norn__step__finalize__write__jsonN9add__wakeS48528(_env, ch) {
+function _M0FP37xmatrix8hub__mbt22runtime__and__do__core33norn__step__finalize__write__jsonN9add__wakeS48531(_env, ch) {
   const wake_channels = _env._1;
   const wake_seen = _env._0;
   if (ch.length > 0 && !_M0MPB3Map8containsGsbE(wake_seen, ch)) {
@@ -124346,7 +124355,7 @@ function _M0FP37xmatrix8hub__mbt22runtime__and__do__core33norn__step__finalize__
     _tmp$3 = said_count > 0;
   }
   if (_tmp$3) {
-    _M0FP37xmatrix8hub__mbt22runtime__and__do__core33norn__step__finalize__write__jsonN9add__wakeS48528(_env, channel_id);
+    _M0FP37xmatrix8hub__mbt22runtime__and__do__core33norn__step__finalize__write__jsonN9add__wakeS48531(_env, channel_id);
   }
   const _bind$6 = _M0FP37xmatrix8hub__mbt22runtime__and__do__core16parse__json__arr(requests_json);
   if (_bind$6 === undefined) {
@@ -124434,7 +124443,7 @@ function _M0FP37xmatrix8hub__mbt22runtime__and__do__core33norn__step__finalize__
               }
             }
             if (should_wake) {
-              _M0FP37xmatrix8hub__mbt22runtime__and__do__core33norn__step__finalize__write__jsonN9add__wakeS48528(_env, target_ch);
+              _M0FP37xmatrix8hub__mbt22runtime__and__do__core33norn__step__finalize__write__jsonN9add__wakeS48531(_env, target_ch);
             }
           }
           break _L;
@@ -125639,10 +125648,10 @@ function _M0FP37xmatrix8hub__mbt22runtime__and__do__core49channel__block__plan__
       _M0MPB3Map3setGsRPC14json4JsonE(pc, "senderRunId", _M0FP37xmatrix8hub__mbt22runtime__and__do__core6j__str(sender_run_id));
     }
     _M0MPB3Map3setGsRPC14json4JsonE(pc, "sequence", _M0FP37xmatrix8hub__mbt22runtime__and__do__core6j__num(seq));
-    if (_M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt22runtime__and__do__core15json__bool__opt(create_cmd, "launch"), _M0FP37xmatrix8hub__mbt22runtime__and__do__core49channel__block__plan__stream__close__create__jsonN6constrS48986)) {
+    if (_M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt22runtime__and__do__core15json__bool__opt(create_cmd, "launch"), _M0FP37xmatrix8hub__mbt22runtime__and__do__core49channel__block__plan__stream__close__create__jsonN6constrS48989)) {
       _M0MPB3Map3setGsRPC14json4JsonE(pc, "skipFirstMessageAutoStart", _M0FP37xmatrix8hub__mbt22runtime__and__do__core7j__bool(true));
     }
-    const reused = _M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt22runtime__and__do__core15json__bool__opt(committed, "reused"), _M0FP37xmatrix8hub__mbt22runtime__and__do__core49channel__block__plan__stream__close__create__jsonN6constrS48987);
+    const reused = _M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt22runtime__and__do__core15json__bool__opt(committed, "reused"), _M0FP37xmatrix8hub__mbt22runtime__and__do__core49channel__block__plan__stream__close__create__jsonN6constrS48990);
     if (!reused && !_M0MPB3Map8containsGsRPC14json4JsonE(create_cmd, "invocationSelections")) {
       _M0MPB3Map3setGsRPC14json4JsonE(pc, "hasInvocationSelections", _M0FP37xmatrix8hub__mbt22runtime__and__do__core7j__bool(false));
     }
@@ -125700,7 +125709,7 @@ function _M0FP37xmatrix8hub__mbt22runtime__and__do__core49channel__block__format
   _M0MPB3Map3setGsRPC14json4JsonE(out, "status", _M0FP37xmatrix8hub__mbt22runtime__and__do__core6j__num(_M0MPC16option6Option10unwrap__orGdE(_M0FP37xmatrix8hub__mbt22runtime__and__do__core14json__num__opt(e, "status"), 500)));
   _M0MPB3Map3setGsRPC14json4JsonE(out, "code", _M0FP37xmatrix8hub__mbt22runtime__and__do__core6j__str(_M0MPC16option6Option10unwrap__orGlE(_M0FP37xmatrix8hub__mbt22runtime__and__do__core14json__str__opt(e, "code"), "edit_failed")));
   _M0MPB3Map3setGsRPC14json4JsonE(out, "message", _M0FP37xmatrix8hub__mbt22runtime__and__do__core6j__str(_M0MPC16option6Option10unwrap__orGlE(_M0FP37xmatrix8hub__mbt22runtime__and__do__core14json__str__opt(e, "message"), fallback_message)));
-  _M0MPB3Map3setGsRPC14json4JsonE(out, "retryable", _M0FP37xmatrix8hub__mbt22runtime__and__do__core7j__bool(_M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt22runtime__and__do__core15json__bool__opt(e, "retryable"), _M0FP37xmatrix8hub__mbt22runtime__and__do__core49channel__block__format__submit__edit__error__jsonN6constrS49085)));
+  _M0MPB3Map3setGsRPC14json4JsonE(out, "retryable", _M0FP37xmatrix8hub__mbt22runtime__and__do__core7j__bool(_M0IPC16option6OptionPB2Eq5equalGbE(_M0FP37xmatrix8hub__mbt22runtime__and__do__core15json__bool__opt(e, "retryable"), _M0FP37xmatrix8hub__mbt22runtime__and__do__core49channel__block__format__submit__edit__error__jsonN6constrS49088)));
   const _bind$3 = _M0FP37xmatrix8hub__mbt22runtime__and__do__core14json__str__opt(e, "reason");
   if (_bind$3 === undefined) {
     const _bind$4 = _M0MPB3Map3getGsRPC14json4JsonE(e, "detail");
@@ -125776,7 +125785,7 @@ function _M0FP37xmatrix8hub__mbt22runtime__and__do__core34agent__history__valida
 function _M0FP37xmatrix8hub__mbt22runtime__and__do__core33agent__history__validate__binding(channel_id, principal_channel_id, run_channel_id) {
   return !(channel_id === principal_channel_id) || !(channel_id === run_channel_id) ? "Channel history is outside the run binding" : "";
 }
-function _M0FP37xmatrix8hub__mbt22runtime__and__do__core34agent__history__build__query__jsonN3errS49130(out, msg) {
+function _M0FP37xmatrix8hub__mbt22runtime__and__do__core34agent__history__build__query__jsonN3errS49133(out, msg) {
   _M0MPB3Map3setGsRPC14json4JsonE(out, "ok", _M0FP37xmatrix8hub__mbt22runtime__and__do__core7j__bool(false));
   _M0MPB3Map3setGsRPC14json4JsonE(out, "error", _M0FP37xmatrix8hub__mbt22runtime__and__do__core6j__str(msg));
   return _M0FP37xmatrix8hub__mbt22runtime__and__do__core13to__json__str(_M0FP37xmatrix8hub__mbt22runtime__and__do__core6j__obj(out));
@@ -125787,7 +125796,7 @@ function _M0FP37xmatrix8hub__mbt22runtime__and__do__core34agent__history__build_
   const _bind$2 = _M0FP37xmatrix8hub__mbt22runtime__and__do__core16parse__json__obj(message_json);
   let msg;
   if (_bind$2 === undefined) {
-    return _M0FP37xmatrix8hub__mbt22runtime__and__do__core34agent__history__build__query__jsonN3errS49130(out, "Invalid channel history request");
+    return _M0FP37xmatrix8hub__mbt22runtime__and__do__core34agent__history__build__query__jsonN3errS49133(out, "Invalid channel history request");
   } else {
     const _Some = _bind$2;
     msg = _Some;
@@ -125808,7 +125817,7 @@ function _M0FP37xmatrix8hub__mbt22runtime__and__do__core34agent__history__build_
   }
   const lim_err = _M0FP37xmatrix8hub__mbt22runtime__and__do__core31agent__history__validate__limit(limit_val, false);
   if (lim_err.length > 0) {
-    return _M0FP37xmatrix8hub__mbt22runtime__and__do__core34agent__history__build__query__jsonN3errS49130(out, lim_err);
+    return _M0FP37xmatrix8hub__mbt22runtime__and__do__core34agent__history__build__query__jsonN3errS49133(out, lim_err);
   }
   const _bind$4 = _M0MPB3Map3getGsRPC14json4JsonE(msg, "order");
   let order;
@@ -125833,7 +125842,7 @@ function _M0FP37xmatrix8hub__mbt22runtime__and__do__core34agent__history__build_
     _tmp = false;
   }
   if (_tmp) {
-    return _M0FP37xmatrix8hub__mbt22runtime__and__do__core34agent__history__build__query__jsonN3errS49130(out, "order must be sequence or position");
+    return _M0FP37xmatrix8hub__mbt22runtime__and__do__core34agent__history__build__query__jsonN3errS49133(out, "order must be sequence or position");
   }
   const has_before = _M0MPB3Map8containsGsRPC14json4JsonE(msg, "before");
   const has_before_seq = _M0MPB3Map8containsGsRPC14json4JsonE(msg, "beforeSequence");
@@ -125859,28 +125868,28 @@ function _M0FP37xmatrix8hub__mbt22runtime__and__do__core34agent__history__build_
     selected = selected + 1 | 0;
   }
   if (selected > 1) {
-    return _M0FP37xmatrix8hub__mbt22runtime__and__do__core34agent__history__build__query__jsonN3errS49130(out, "Channel history accepts only one cursor bound");
+    return _M0FP37xmatrix8hub__mbt22runtime__and__do__core34agent__history__build__query__jsonN3errS49133(out, "Channel history accepts only one cursor bound");
   }
   const _bind$5 = [];
   const query = _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind$5, 0, 0), undefined);
   _M0MPB3Map3setGsRPC14json4JsonE(query, "limit", _M0FP37xmatrix8hub__mbt22runtime__and__do__core6j__num(limit_val));
   if (order === "position") {
     if (has_before || (has_before_seq || has_after_seq)) {
-      return _M0FP37xmatrix8hub__mbt22runtime__and__do__core34agent__history__build__query__jsonN3errS49130(out, "Position order requires position cursors");
+      return _M0FP37xmatrix8hub__mbt22runtime__and__do__core34agent__history__build__query__jsonN3errS49133(out, "Position order requires position cursors");
     }
     if (has_before_mid && !has_before_pos || has_after_mid && !has_after_pos) {
-      return _M0FP37xmatrix8hub__mbt22runtime__and__do__core34agent__history__build__query__jsonN3errS49130(out, "Position tie-breaker requires matching position cursor");
+      return _M0FP37xmatrix8hub__mbt22runtime__and__do__core34agent__history__build__query__jsonN3errS49133(out, "Position tie-breaker requires matching position cursor");
     }
     _M0MPB3Map3setGsRPC14json4JsonE(query, "order", _M0FP37xmatrix8hub__mbt22runtime__and__do__core6j__str("position"));
     if (has_before_pos) {
       if (!before_pos_valid) {
-        return _M0FP37xmatrix8hub__mbt22runtime__and__do__core34agent__history__build__query__jsonN3errS49130(out, "beforePosition is invalid");
+        return _M0FP37xmatrix8hub__mbt22runtime__and__do__core34agent__history__build__query__jsonN3errS49133(out, "beforePosition is invalid");
       }
       _M0MPB3Map3setGsRPC14json4JsonE(query, "beforePosition", _M0FP37xmatrix8hub__mbt22runtime__and__do__core6j__str(_M0MPC16option6Option10unwrap__orGlE(_M0FP37xmatrix8hub__mbt22runtime__and__do__core14json__str__opt(msg, "beforePosition"), "")));
       if (has_before_mid) {
         const _bind$6 = _M0FP37xmatrix8hub__mbt22runtime__and__do__core19json__nonempty__str(msg, "beforeMessageId");
         if (_bind$6 === undefined) {
-          return _M0FP37xmatrix8hub__mbt22runtime__and__do__core34agent__history__build__query__jsonN3errS49130(out, "beforeMessageId is invalid");
+          return _M0FP37xmatrix8hub__mbt22runtime__and__do__core34agent__history__build__query__jsonN3errS49133(out, "beforeMessageId is invalid");
         } else {
           const _Some = _bind$6;
           const _mid = _Some;
@@ -125890,13 +125899,13 @@ function _M0FP37xmatrix8hub__mbt22runtime__and__do__core34agent__history__build_
     } else {
       if (has_after_pos) {
         if (!after_pos_valid) {
-          return _M0FP37xmatrix8hub__mbt22runtime__and__do__core34agent__history__build__query__jsonN3errS49130(out, "afterPosition is invalid");
+          return _M0FP37xmatrix8hub__mbt22runtime__and__do__core34agent__history__build__query__jsonN3errS49133(out, "afterPosition is invalid");
         }
         _M0MPB3Map3setGsRPC14json4JsonE(query, "afterPosition", _M0FP37xmatrix8hub__mbt22runtime__and__do__core6j__str(_M0MPC16option6Option10unwrap__orGlE(_M0FP37xmatrix8hub__mbt22runtime__and__do__core14json__str__opt(msg, "afterPosition"), "")));
         if (has_after_mid) {
           const _bind$6 = _M0FP37xmatrix8hub__mbt22runtime__and__do__core19json__nonempty__str(msg, "afterMessageId");
           if (_bind$6 === undefined) {
-            return _M0FP37xmatrix8hub__mbt22runtime__and__do__core34agent__history__build__query__jsonN3errS49130(out, "afterMessageId is invalid");
+            return _M0FP37xmatrix8hub__mbt22runtime__and__do__core34agent__history__build__query__jsonN3errS49133(out, "afterMessageId is invalid");
           } else {
             const _Some = _bind$6;
             const _mid = _Some;
@@ -125910,7 +125919,7 @@ function _M0FP37xmatrix8hub__mbt22runtime__and__do__core34agent__history__build_
     return _M0FP37xmatrix8hub__mbt22runtime__and__do__core13to__json__str(_M0FP37xmatrix8hub__mbt22runtime__and__do__core6j__obj(out));
   }
   if (has_before_pos || (has_after_pos || (has_before_mid || has_after_mid))) {
-    return _M0FP37xmatrix8hub__mbt22runtime__and__do__core34agent__history__build__query__jsonN3errS49130(out, "Position cursors require order=position");
+    return _M0FP37xmatrix8hub__mbt22runtime__and__do__core34agent__history__build__query__jsonN3errS49133(out, "Position cursors require order=position");
   }
   if (has_after_seq) {
     let is_n;
@@ -125931,7 +125940,7 @@ function _M0FP37xmatrix8hub__mbt22runtime__and__do__core34agent__history__build_
     }
     const e = _M0FP37xmatrix8hub__mbt22runtime__and__do__core34agent__history__validate__sequence(is_n, v, "afterSequence");
     if (e.length > 0) {
-      return _M0FP37xmatrix8hub__mbt22runtime__and__do__core34agent__history__build__query__jsonN3errS49130(out, e);
+      return _M0FP37xmatrix8hub__mbt22runtime__and__do__core34agent__history__build__query__jsonN3errS49133(out, e);
     }
     _M0MPB3Map3setGsRPC14json4JsonE(query, "afterSequence", _M0FP37xmatrix8hub__mbt22runtime__and__do__core6j__num(v));
   } else {
@@ -125954,13 +125963,13 @@ function _M0FP37xmatrix8hub__mbt22runtime__and__do__core34agent__history__build_
       }
       const e = _M0FP37xmatrix8hub__mbt22runtime__and__do__core34agent__history__validate__sequence(is_n, v, "beforeSequence");
       if (e.length > 0) {
-        return _M0FP37xmatrix8hub__mbt22runtime__and__do__core34agent__history__build__query__jsonN3errS49130(out, e);
+        return _M0FP37xmatrix8hub__mbt22runtime__and__do__core34agent__history__build__query__jsonN3errS49133(out, e);
       }
       _M0MPB3Map3setGsRPC14json4JsonE(query, "beforeSequence", _M0FP37xmatrix8hub__mbt22runtime__and__do__core6j__num(v));
     } else {
       if (has_before) {
         if (!before_ms_valid) {
-          return _M0FP37xmatrix8hub__mbt22runtime__and__do__core34agent__history__build__query__jsonN3errS49130(out, "before is invalid");
+          return _M0FP37xmatrix8hub__mbt22runtime__and__do__core34agent__history__build__query__jsonN3errS49133(out, "before is invalid");
         }
         _M0MPB3Map3setGsRPC14json4JsonE(query, "before", _M0FP37xmatrix8hub__mbt22runtime__and__do__core6j__str(_M0MPC16option6Option10unwrap__orGlE(_M0FP37xmatrix8hub__mbt22runtime__and__do__core14json__str__opt(msg, "before"), "")));
       }
@@ -127683,10 +127692,10 @@ function _M0FP37xmatrix8hub__mbt17runtime__policies28select__projection__to__jso
 function _M0FP37xmatrix8hub__mbt17runtime__policies31parse__select__projection__json(expression) {
   const source = _M0FP37xmatrix8hub__mbt17runtime__policies8trim__js(expression);
   if (source.length === 0) {
-    return _M0FP37xmatrix8hub__mbt17runtime__policies31parse__select__projection__jsonN6recordS49679;
+    return _M0FP37xmatrix8hub__mbt17runtime__policies31parse__select__projection__jsonN6recordS49682;
   }
   if (source.length > 500) {
-    return _M0FP37xmatrix8hub__mbt17runtime__policies31parse__select__projection__jsonN6recordS49680;
+    return _M0FP37xmatrix8hub__mbt17runtime__policies31parse__select__projection__jsonN6recordS49683;
   }
   const p = new _M0TP37xmatrix8hub__mbt17runtime__policies12SelectParser(source, 0, "");
   _M0FP37xmatrix8hub__mbt17runtime__policies12select__skip(p);
@@ -127713,7 +127722,7 @@ function _M0FP37xmatrix8hub__mbt17runtime__policies31parse__select__projection__
       _tmp = false;
     }
     if (_tmp) {
-      return _M0FP37xmatrix8hub__mbt17runtime__policies31parse__select__projection__jsonN6recordS49681;
+      return _M0FP37xmatrix8hub__mbt17runtime__policies31parse__select__projection__jsonN6recordS49684;
     }
   }
   const braced = _M0FP37xmatrix8hub__mbt17runtime__policies15select__consume(p, 123);
@@ -128151,7 +128160,7 @@ function _M0FP37xmatrix8hub__mbt17runtime__policies31apply__select__projection__
   const _bind = _M0FP37xmatrix8hub__mbt17runtime__policies16parse__json__opt(valueJson);
   let val;
   if (_bind === undefined) {
-    return _M0FP37xmatrix8hub__mbt17runtime__policies31apply__select__projection__jsonN6recordS49807;
+    return _M0FP37xmatrix8hub__mbt17runtime__policies31apply__select__projection__jsonN6recordS49810;
   } else {
     const _Some = _bind;
     val = _Some;
@@ -128174,7 +128183,7 @@ function _M0FP37xmatrix8hub__mbt17runtime__policies31apply__select__projection__
       }
       break _L;
     }
-    return _M0FP37xmatrix8hub__mbt17runtime__policies31apply__select__projection__jsonN6recordS49808;
+    return _M0FP37xmatrix8hub__mbt17runtime__policies31apply__select__projection__jsonN6recordS49811;
   }
   const fields = new _M0TPB5ArrayGRP37xmatrix8hub__mbt17runtime__policies14SelectFieldMbtE([], 0);
   _L$2: {
@@ -128197,7 +128206,7 @@ function _M0FP37xmatrix8hub__mbt17runtime__policies31apply__select__projection__
               }
               const _bind$3 = _M0FP37xmatrix8hub__mbt17runtime__policies21decode__select__field(_farr.buf[i]);
               if (_bind$3 === undefined) {
-                return _M0FP37xmatrix8hub__mbt17runtime__policies31apply__select__projection__jsonN6recordS49810;
+                return _M0FP37xmatrix8hub__mbt17runtime__policies31apply__select__projection__jsonN6recordS49813;
               } else {
                 const _Some$2 = _bind$3;
                 const _f = _Some$2;
@@ -128215,7 +128224,7 @@ function _M0FP37xmatrix8hub__mbt17runtime__policies31apply__select__projection__
       }
       break _L$2;
     }
-    return _M0FP37xmatrix8hub__mbt17runtime__policies31apply__select__projection__jsonN6recordS49809;
+    return _M0FP37xmatrix8hub__mbt17runtime__policies31apply__select__projection__jsonN6recordS49812;
   }
   const _bind$2 = _M0MPB3Map3getGsRPC14json4JsonE(proj_obj, "singleValue");
   let single_value;
@@ -128335,7 +128344,7 @@ function _M0FP37xmatrix8hub__mbt17runtime__policies31apply__select__projection__
     }
   }
   if (result === undefined) {
-    return _M0FP37xmatrix8hub__mbt17runtime__policies31apply__select__projection__jsonN6recordS49811;
+    return _M0FP37xmatrix8hub__mbt17runtime__policies31apply__select__projection__jsonN6recordS49814;
   } else {
     const _Some = result;
     const _r = _Some;
@@ -128419,7 +128428,7 @@ function _M0FP37xmatrix8hub__mbt17runtime__policies24round__clamped__duration(v)
 }
 function _M0FP37xmatrix8hub__mbt17runtime__policies39build__slow__message__coordination__log(outcome, errorCode, durations) {
   if (outcome === "ok" && durations.totalMs < 1000) {
-    return _M0FP37xmatrix8hub__mbt17runtime__policies39build__slow__message__coordination__logN6recordS49906;
+    return _M0FP37xmatrix8hub__mbt17runtime__policies39build__slow__message__coordination__logN6recordS49909;
   }
   return new _M0TP37xmatrix8hub__mbt17runtime__policies22MbtSlowCoordinationLog(true, outcome === "error", _M0FP37xmatrix8hub__mbt17runtime__policies24coord__safe__error__code(errorCode), _M0FP37xmatrix8hub__mbt17runtime__policies24round__clamped__duration(durations.routeMs), _M0FP37xmatrix8hub__mbt17runtime__policies24round__clamped__duration(durations.prepareMs), _M0FP37xmatrix8hub__mbt17runtime__policies24round__clamped__duration(durations.reserveMs), _M0FP37xmatrix8hub__mbt17runtime__policies24round__clamped__duration(durations.encodeMs), _M0FP37xmatrix8hub__mbt17runtime__policies24round__clamped__duration(durations.appendMs), _M0FP37xmatrix8hub__mbt17runtime__policies24round__clamped__duration(durations.confirmMs), _M0FP37xmatrix8hub__mbt17runtime__policies24round__clamped__duration(durations.totalMs));
 }
@@ -129489,13 +129498,13 @@ function _M0FP37xmatrix8hub__mbt17runtime__policies23okf__frontmatter__title(fro
             return _M0MPC14json4Json17stringify_2einner(new _M0DTPC14json4Json6Number(_n, _p), false, 0, undefined);
           }
           case 1: {
-            return _M0FP37xmatrix8hub__mbt17runtime__policies23okf__frontmatter__titleN6constrS50164;
+            return _M0FP37xmatrix8hub__mbt17runtime__policies23okf__frontmatter__titleN6constrS50167;
           }
           case 2: {
-            return _M0FP37xmatrix8hub__mbt17runtime__policies23okf__frontmatter__titleN6constrS50165;
+            return _M0FP37xmatrix8hub__mbt17runtime__policies23okf__frontmatter__titleN6constrS50168;
           }
           case 0: {
-            return _M0FP37xmatrix8hub__mbt17runtime__policies23okf__frontmatter__titleN6constrS50166;
+            return _M0FP37xmatrix8hub__mbt17runtime__policies23okf__frontmatter__titleN6constrS50169;
           }
           default: {
             break _L;
@@ -130086,7 +130095,7 @@ function _M0FP37xmatrix8hub__mbt17runtime__policies24is__openapi__secret__key(ke
 }
 function _M0FP37xmatrix8hub__mbt17runtime__policies31validate__openapi__secrets__val(j, message, depth) {
   if (depth > 24) {
-    return _M0FP37xmatrix8hub__mbt17runtime__policies31validate__openapi__secrets__valN6constrS50321;
+    return _M0FP37xmatrix8hub__mbt17runtime__policies31validate__openapi__secrets__valN6constrS50324;
   }
   switch (j.$tag) {
     case 5: {
@@ -130128,7 +130137,7 @@ function _M0FP37xmatrix8hub__mbt17runtime__policies31validate__openapi__secrets_
           const _key = _x._0;
           const _child = _x._1;
           if (_key === "__proto__" || (_key === "constructor" || _key === "prototype")) {
-            return _M0FP37xmatrix8hub__mbt17runtime__policies31validate__openapi__secrets__valN6constrS50322;
+            return _M0FP37xmatrix8hub__mbt17runtime__policies31validate__openapi__secrets__valN6constrS50325;
           }
           if (_M0FP37xmatrix8hub__mbt17runtime__policies24is__openapi__secret__key(_key) || (_key === "demoAccountName" || _key === "demoAccountPassword")) {
             return message;
@@ -130152,7 +130161,7 @@ function _M0FP37xmatrix8hub__mbt17runtime__policies31validate__openapi__secrets_
 }
 function _M0FP37xmatrix8hub__mbt17runtime__policies36validate__openapi__no__secrets__json(valueJson, message, depth) {
   if (depth > 24) {
-    return _M0FP37xmatrix8hub__mbt17runtime__policies36validate__openapi__no__secrets__jsonN6constrS50345;
+    return _M0FP37xmatrix8hub__mbt17runtime__policies36validate__openapi__no__secrets__jsonN6constrS50348;
   }
   const _bind = _M0FP37xmatrix8hub__mbt17runtime__policies16parse__json__opt(valueJson);
   if (_bind === undefined) {
@@ -130444,12 +130453,12 @@ function _M0FP37xmatrix8hub__mbt17runtime__policies31has__delimited__identity__t
   return false;
 }
 function _M0FP37xmatrix8hub__mbt17runtime__policies16has__status__50x(text) {
-  const nlen = _M0FP37xmatrix8hub__mbt17runtime__policies16has__status__50xN6needleS50447.length;
+  const nlen = _M0FP37xmatrix8hub__mbt17runtime__policies16has__status__50xN6needleS50450.length;
   const len = text.length;
   let pos = 0;
   while (true) {
     if ((pos + nlen | 0) < len) {
-      const idx = _M0FP37xmatrix8hub__mbt17runtime__policies20str__index__of__from(text, _M0FP37xmatrix8hub__mbt17runtime__policies16has__status__50xN6needleS50447, pos);
+      const idx = _M0FP37xmatrix8hub__mbt17runtime__policies20str__index__of__from(text, _M0FP37xmatrix8hub__mbt17runtime__policies16has__status__50xN6needleS50450, pos);
       if (idx < 0 || (idx + nlen | 0) >= len) {
         return false;
       }
@@ -130632,7 +130641,7 @@ function _M0FP37xmatrix8hub__mbt17runtime__policies34connector__app__policy__db_
     shard = _M0FP37xmatrix8hub__mbt17runtime__policies8trim__js(_s);
   }
   if (conn.length === 0 || shard.length === 0) {
-    return _M0FP37xmatrix8hub__mbt17runtime__policies34connector__app__policy__db__configN6recordS50490;
+    return _M0FP37xmatrix8hub__mbt17runtime__policies34connector__app__policy__db__configN6recordS50493;
   }
   return receipt ? new _M0TP37xmatrix8hub__mbt17runtime__policies29MbtConnectorAppPolicyDbConfig(true, "", conn, shard, "xmatrix-hub-connectors", true, 200, 200, 600, 50) : new _M0TP37xmatrix8hub__mbt17runtime__policies29MbtConnectorAppPolicyDbConfig(true, "", conn, shard, "xmatrix-hub-connectors", false, 0, 5000, 10000, 2000);
 }
@@ -132066,7 +132075,7 @@ function _M0FP37xmatrix8hub__mbt17runtime__policies26is__connector__secret__key(
 }
 function _M0FP37xmatrix8hub__mbt17runtime__policies25find__forbidden__in__json(j, depth) {
   if (depth > 24) {
-    return _M0FP37xmatrix8hub__mbt17runtime__policies25find__forbidden__in__jsonN6constrS50987;
+    return _M0FP37xmatrix8hub__mbt17runtime__policies25find__forbidden__in__jsonN6constrS50990;
   }
   switch (j.$tag) {
     case 5: {
@@ -132129,7 +132138,7 @@ function _M0FP37xmatrix8hub__mbt17runtime__policies25find__forbidden__in__json(j
 }
 function _M0FP37xmatrix8hub__mbt17runtime__policies34find__forbidden__object__key__json(valueJson, depth) {
   if (depth > 24) {
-    return _M0FP37xmatrix8hub__mbt17runtime__policies34find__forbidden__object__key__jsonN6constrS51009;
+    return _M0FP37xmatrix8hub__mbt17runtime__policies34find__forbidden__object__key__jsonN6constrS51012;
   }
   const _bind = _M0FP37xmatrix8hub__mbt17runtime__policies16parse__json__opt(valueJson);
   if (_bind === undefined) {
@@ -134084,13 +134093,13 @@ function _M0FP37xmatrix8hub__mbt17runtime__policies37build__admin__user__deletio
 function _M0FP37xmatrix8hub__mbt17runtime__policies39admin__user__deletion__blocker__failure(kind, spaceId, name) {
   switch (kind) {
     case "self": {
-      return _M0FP37xmatrix8hub__mbt17runtime__policies39admin__user__deletion__blocker__failureN6recordS51630;
+      return _M0FP37xmatrix8hub__mbt17runtime__policies39admin__user__deletion__blocker__failureN6recordS51633;
     }
     case "platform_admin": {
-      return _M0FP37xmatrix8hub__mbt17runtime__policies39admin__user__deletion__blocker__failureN6recordS51631;
+      return _M0FP37xmatrix8hub__mbt17runtime__policies39admin__user__deletion__blocker__failureN6recordS51634;
     }
     case "pinned_space": {
-      return _M0FP37xmatrix8hub__mbt17runtime__policies39admin__user__deletion__blocker__failureN6recordS51632;
+      return _M0FP37xmatrix8hub__mbt17runtime__policies39admin__user__deletion__blocker__failureN6recordS51635;
     }
     case "shared_owned_space": {
       let label;
@@ -134128,16 +134137,16 @@ function _M0FP37xmatrix8hub__mbt17runtime__policies39admin__user__deletion__bloc
       return new _M0TP37xmatrix8hub__mbt17runtime__policies25MbtDeletionBlockerFailure("admin_delete_pending_checkout", 409, `Wait for the pending billing checkout on ${label$3} to settle before deleting this account`);
     }
     case "active_execution": {
-      return _M0FP37xmatrix8hub__mbt17runtime__policies39admin__user__deletion__blocker__failureN6recordS51633;
+      return _M0FP37xmatrix8hub__mbt17runtime__policies39admin__user__deletion__blocker__failureN6recordS51636;
     }
     case "capacity": {
-      return _M0FP37xmatrix8hub__mbt17runtime__policies39admin__user__deletion__blocker__failureN6recordS51634;
+      return _M0FP37xmatrix8hub__mbt17runtime__policies39admin__user__deletion__blocker__failureN6recordS51637;
     }
     case "already_deleted": {
-      return _M0FP37xmatrix8hub__mbt17runtime__policies39admin__user__deletion__blocker__failureN6recordS51635;
+      return _M0FP37xmatrix8hub__mbt17runtime__policies39admin__user__deletion__blocker__failureN6recordS51638;
     }
     default: {
-      return _M0FP37xmatrix8hub__mbt17runtime__policies39admin__user__deletion__blocker__failureN6recordS51636;
+      return _M0FP37xmatrix8hub__mbt17runtime__policies39admin__user__deletion__blocker__failureN6recordS51639;
     }
   }
 }
@@ -134459,10 +134468,10 @@ function _M0FP37xmatrix8hub__mbt24runtime__transport__tail9obj__bool(obj, key) {
       const _x = _Some;
       switch (_x.$tag) {
         case 1: {
-          return _M0FP37xmatrix8hub__mbt24runtime__transport__tail9obj__boolN6constrS51767;
+          return _M0FP37xmatrix8hub__mbt24runtime__transport__tail9obj__boolN6constrS51770;
         }
         case 2: {
-          return _M0FP37xmatrix8hub__mbt24runtime__transport__tail9obj__boolN6constrS51768;
+          return _M0FP37xmatrix8hub__mbt24runtime__transport__tail9obj__boolN6constrS51771;
         }
         default: {
           break _L;
@@ -135485,7 +135494,7 @@ function _M0FP37xmatrix8hub__mbt24runtime__transport__tail32build__dream__reuse_
   return _M0MPC14json4Json17stringify_2einner(_M0FP37xmatrix8hub__mbt24runtime__transport__tail6j__obj(root), false, 0, undefined);
 }
 function _M0FP37xmatrix8hub__mbt24runtime__transport__tail34map__dream__proposal__guard__error(guard_verdict) {
-  return guard_verdict === "block_unauthorized" ? _M0FP37xmatrix8hub__mbt24runtime__transport__tail34map__dream__proposal__guard__errorN6recordS52153 : guard_verdict === "block_privacy_boundary" ? _M0FP37xmatrix8hub__mbt24runtime__transport__tail34map__dream__proposal__guard__errorN6recordS52154 : guard_verdict === "block_destructive_precondition" ? _M0FP37xmatrix8hub__mbt24runtime__transport__tail34map__dream__proposal__guard__errorN6recordS52155 : guard_verdict === "require_agent_consolidation" ? _M0FP37xmatrix8hub__mbt24runtime__transport__tail34map__dream__proposal__guard__errorN6recordS52156 : _M0FP37xmatrix8hub__mbt24runtime__transport__tail34map__dream__proposal__guard__errorN6recordS52157;
+  return guard_verdict === "block_unauthorized" ? _M0FP37xmatrix8hub__mbt24runtime__transport__tail34map__dream__proposal__guard__errorN6recordS52156 : guard_verdict === "block_privacy_boundary" ? _M0FP37xmatrix8hub__mbt24runtime__transport__tail34map__dream__proposal__guard__errorN6recordS52157 : guard_verdict === "block_destructive_precondition" ? _M0FP37xmatrix8hub__mbt24runtime__transport__tail34map__dream__proposal__guard__errorN6recordS52158 : guard_verdict === "require_agent_consolidation" ? _M0FP37xmatrix8hub__mbt24runtime__transport__tail34map__dream__proposal__guard__errorN6recordS52159 : _M0FP37xmatrix8hub__mbt24runtime__transport__tail34map__dream__proposal__guard__errorN6recordS52160;
 }
 function _M0FP37xmatrix8hub__mbt24runtime__transport__tail6j__int(n) {
   const _p = n + 0;
@@ -135985,12 +135994,12 @@ function _M0FP37xmatrix8hub__mbt24runtime__transport__tail27plan__product__fetch
     kind = path === "/internal/product-connect/human" ? "human" : path === "/internal/product-connect/agent-instance" ? "agent" : path === "/internal/product-connect/machine-daemon" ? "daemon" : "";
   }
   if (kind.length === 0) {
-    return _M0FP37xmatrix8hub__mbt24runtime__transport__tail27plan__product__fetch__routeN6recordS52319;
+    return _M0FP37xmatrix8hub__mbt24runtime__transport__tail27plan__product__fetch__routeN6recordS52322;
   }
   const _p$2 = _M0FP37xmatrix8hub__mbt24runtime__transport__tail16to__ascii__lower(upgrade_header);
   const _p$3 = "websocket";
   if (!(_p$2 === _p$3)) {
-    return _M0FP37xmatrix8hub__mbt24runtime__transport__tail27plan__product__fetch__routeN6recordS52320;
+    return _M0FP37xmatrix8hub__mbt24runtime__transport__tail27plan__product__fetch__routeN6recordS52323;
   }
   return new _M0TP37xmatrix8hub__mbt24runtime__transport__tail21ProductFetchRoutePlan(101, kind, "");
 }
@@ -136362,7 +136371,7 @@ function _M0FP37xmatrix8hub__mbt24runtime__transport__tail32resolve__presence__s
     _tmp = false;
   }
   if (_tmp) {
-    return _M0FP37xmatrix8hub__mbt24runtime__transport__tail32resolve__presence__shown__statusN6recordS52479;
+    return _M0FP37xmatrix8hub__mbt24runtime__transport__tail32resolve__presence__shown__statusN6recordS52482;
   } else {
     return new _M0TP37xmatrix8hub__mbt24runtime__transport__tail19PresenceShownStatus(reported_status, "");
   }
@@ -136770,7 +136779,7 @@ function _M0FP37xmatrix8hub__mbt24runtime__transport__tail40normalize__agent__ch
   }
   return _M0MPC14json4Json17stringify_2einner(_M0FP37xmatrix8hub__mbt24runtime__transport__tail6j__obj(out), false, 0, undefined);
 }
-function _M0FP37xmatrix8hub__mbt24runtime__transport__tail38plan__fast__presence__recipients__jsonN3addS52646(_env, uid) {
+function _M0FP37xmatrix8hub__mbt24runtime__transport__tail38plan__fast__presence__recipients__jsonN3addS52649(_env, uid) {
   const user_ids = _env._2;
   const seen = _env._1;
   const recipients = _env._0;
@@ -136796,14 +136805,14 @@ function _M0FP37xmatrix8hub__mbt24runtime__transport__tail38plan__fast__presence
   const user_ids = new _M0TPB5ArrayGRPC14json4JsonE([], 0);
   const recipients = new _M0TPB5ArrayGRPC14json4JsonE([], 0);
   const _env = { _0: recipients, _1: seen, _2: user_ids };
-  _M0FP37xmatrix8hub__mbt24runtime__transport__tail38plan__fast__presence__recipients__jsonN3addS52646(_env, owner_user_id);
+  _M0FP37xmatrix8hub__mbt24runtime__transport__tail38plan__fast__presence__recipients__jsonN3addS52649(_env, owner_user_id);
   const _bind$2 = viewers.length;
   let _tmp = 0;
   while (true) {
     const _ = _tmp;
     if (_ < _bind$2) {
       const v = viewers[_];
-      _M0FP37xmatrix8hub__mbt24runtime__transport__tail38plan__fast__presence__recipients__jsonN3addS52646(_env, v);
+      _M0FP37xmatrix8hub__mbt24runtime__transport__tail38plan__fast__presence__recipients__jsonN3addS52649(_env, v);
       _tmp = _ + 1 | 0;
       continue;
     } else {
@@ -136955,44 +136964,44 @@ function _M0FP37xmatrix8hub__mbt24runtime__transport__tail15has__capability(caps
 }
 function _M0FP37xmatrix8hub__mbt24runtime__transport__tail29plan__machine__execute__route(message_type, capabilities, probe_request_id, message_request_id, has_probe_epoch, probe_epoch, session_epoch) {
   if (message_type === "machine_activation_begin") {
-    return _M0FP37xmatrix8hub__mbt24runtime__transport__tail29plan__machine__execute__routeN6recordS52735;
-  }
-  if (message_type === "machine_activation_prepare") {
-    return _M0FP37xmatrix8hub__mbt24runtime__transport__tail29plan__machine__execute__routeN6recordS52736;
-  }
-  if (message_type === "machine_activation_advance") {
-    return _M0FP37xmatrix8hub__mbt24runtime__transport__tail29plan__machine__execute__routeN6recordS52737;
-  }
-  if (message_type === "machine_command_lease_renew") {
     return _M0FP37xmatrix8hub__mbt24runtime__transport__tail29plan__machine__execute__routeN6recordS52738;
   }
-  if (message_type === "machine_command_admitted") {
+  if (message_type === "machine_activation_prepare") {
     return _M0FP37xmatrix8hub__mbt24runtime__transport__tail29plan__machine__execute__routeN6recordS52739;
   }
-  if (message_type === "machine_harness_action_result" && !_M0FP37xmatrix8hub__mbt24runtime__transport__tail15has__capability(capabilities, "machine_harness_action_v1")) {
+  if (message_type === "machine_activation_advance") {
     return _M0FP37xmatrix8hub__mbt24runtime__transport__tail29plan__machine__execute__routeN6recordS52740;
   }
-  if (message_type === "machine_text_task_result" && !_M0FP37xmatrix8hub__mbt24runtime__transport__tail15has__capability(capabilities, "machine_text_task_v1")) {
+  if (message_type === "machine_command_lease_renew") {
     return _M0FP37xmatrix8hub__mbt24runtime__transport__tail29plan__machine__execute__routeN6recordS52741;
   }
-  if (message_type === "machine_sleep_result" && !_M0FP37xmatrix8hub__mbt24runtime__transport__tail15has__capability(capabilities, "machine_sleep_agent_v1")) {
+  if (message_type === "machine_command_admitted") {
     return _M0FP37xmatrix8hub__mbt24runtime__transport__tail29plan__machine__execute__routeN6recordS52742;
   }
-  if (message_type === "machine_log_excerpt_result" && !_M0FP37xmatrix8hub__mbt24runtime__transport__tail15has__capability(capabilities, "machine_log_excerpt_v1")) {
+  if (message_type === "machine_harness_action_result" && !_M0FP37xmatrix8hub__mbt24runtime__transport__tail15has__capability(capabilities, "machine_harness_action_v1")) {
     return _M0FP37xmatrix8hub__mbt24runtime__transport__tail29plan__machine__execute__routeN6recordS52743;
   }
-  if (message_type === "machine_codex_voice_result" && !_M0FP37xmatrix8hub__mbt24runtime__transport__tail15has__capability(capabilities, "machine_codex_voice_v1")) {
+  if (message_type === "machine_text_task_result" && !_M0FP37xmatrix8hub__mbt24runtime__transport__tail15has__capability(capabilities, "machine_text_task_v1")) {
     return _M0FP37xmatrix8hub__mbt24runtime__transport__tail29plan__machine__execute__routeN6recordS52744;
   }
-  if (message_type === "machine_worktree_action_result" && !_M0FP37xmatrix8hub__mbt24runtime__transport__tail15has__capability(capabilities, "machine_worktree_action_v1")) {
+  if (message_type === "machine_sleep_result" && !_M0FP37xmatrix8hub__mbt24runtime__transport__tail15has__capability(capabilities, "machine_sleep_agent_v1")) {
     return _M0FP37xmatrix8hub__mbt24runtime__transport__tail29plan__machine__execute__routeN6recordS52745;
+  }
+  if (message_type === "machine_log_excerpt_result" && !_M0FP37xmatrix8hub__mbt24runtime__transport__tail15has__capability(capabilities, "machine_log_excerpt_v1")) {
+    return _M0FP37xmatrix8hub__mbt24runtime__transport__tail29plan__machine__execute__routeN6recordS52746;
+  }
+  if (message_type === "machine_codex_voice_result" && !_M0FP37xmatrix8hub__mbt24runtime__transport__tail15has__capability(capabilities, "machine_codex_voice_v1")) {
+    return _M0FP37xmatrix8hub__mbt24runtime__transport__tail29plan__machine__execute__routeN6recordS52747;
+  }
+  if (message_type === "machine_worktree_action_result" && !_M0FP37xmatrix8hub__mbt24runtime__transport__tail15has__capability(capabilities, "machine_worktree_action_v1")) {
+    return _M0FP37xmatrix8hub__mbt24runtime__transport__tail29plan__machine__execute__routeN6recordS52748;
   }
   if (message_type === "machine_quota_probe_result") {
     if (!_M0FP37xmatrix8hub__mbt24runtime__transport__tail15has__capability(capabilities, "machine_quota_probe_v2") || !(probe_request_id === message_request_id)) {
-      return _M0FP37xmatrix8hub__mbt24runtime__transport__tail29plan__machine__execute__routeN6recordS52746;
+      return _M0FP37xmatrix8hub__mbt24runtime__transport__tail29plan__machine__execute__routeN6recordS52749;
     }
     if (!has_probe_epoch || probe_epoch !== session_epoch) {
-      return _M0FP37xmatrix8hub__mbt24runtime__transport__tail29plan__machine__execute__routeN6recordS52747;
+      return _M0FP37xmatrix8hub__mbt24runtime__transport__tail29plan__machine__execute__routeN6recordS52750;
     }
   }
   const action = message_type === "unregister" ? "unregister" : _M0FP37xmatrix8hub__mbt24runtime__transport__tail27is__completion__event__type(message_type) ? "complete" : "report";
@@ -137002,7 +137011,7 @@ function _M0FP37xmatrix8hub__mbt24runtime__transport__tail16claim__lease__ms(cap
   return _M0FP37xmatrix8hub__mbt24runtime__transport__tail15has__capability(capabilities, "machine_spawn_inline_auth_v1") ? 60000 : _M0FP37xmatrix8hub__mbt24runtime__transport__tail15has__capability(capabilities, "machine_command_admission_ack_v1") ? 10000 : 30000;
 }
 function _M0FP37xmatrix8hub__mbt24runtime__transport__tail41compute__effective__claim__command__types(command_types, capabilities) {
-  const gated = [_M0FP37xmatrix8hub__mbt24runtime__transport__tail41compute__effective__claim__command__typesN5tupleS52757, _M0FP37xmatrix8hub__mbt24runtime__transport__tail41compute__effective__claim__command__typesN5tupleS52758, _M0FP37xmatrix8hub__mbt24runtime__transport__tail41compute__effective__claim__command__typesN5tupleS52759, _M0FP37xmatrix8hub__mbt24runtime__transport__tail41compute__effective__claim__command__typesN5tupleS52760, _M0FP37xmatrix8hub__mbt24runtime__transport__tail41compute__effective__claim__command__typesN5tupleS52761, _M0FP37xmatrix8hub__mbt24runtime__transport__tail41compute__effective__claim__command__typesN5tupleS52762, _M0FP37xmatrix8hub__mbt24runtime__transport__tail41compute__effective__claim__command__typesN5tupleS52763];
+  const gated = [_M0FP37xmatrix8hub__mbt24runtime__transport__tail41compute__effective__claim__command__typesN5tupleS52760, _M0FP37xmatrix8hub__mbt24runtime__transport__tail41compute__effective__claim__command__typesN5tupleS52761, _M0FP37xmatrix8hub__mbt24runtime__transport__tail41compute__effective__claim__command__typesN5tupleS52762, _M0FP37xmatrix8hub__mbt24runtime__transport__tail41compute__effective__claim__command__typesN5tupleS52763, _M0FP37xmatrix8hub__mbt24runtime__transport__tail41compute__effective__claim__command__typesN5tupleS52764, _M0FP37xmatrix8hub__mbt24runtime__transport__tail41compute__effective__claim__command__typesN5tupleS52765, _M0FP37xmatrix8hub__mbt24runtime__transport__tail41compute__effective__claim__command__typesN5tupleS52766];
   const out = new _M0TPB5ArrayGsE([], 0);
   const _bind = [];
   const has_in_req = _M0MPB3Map3MapGsbE(new _M0TPB9ArrayViewGUsbEE(_bind, 0, 0), undefined);
@@ -139575,12 +139584,12 @@ function _M0FP37xmatrix8hub__mbt24runtime__transport__tail35parse__leading__app_
     }
   }
   if (i >= len) {
-    return _M0FP37xmatrix8hub__mbt24runtime__transport__tail35parse__leading__app__mention__tokenN5emptyS53283;
+    return _M0FP37xmatrix8hub__mbt24runtime__transport__tail35parse__leading__app__mention__tokenN5emptyS53286;
   }
   const _p = i;
   const at_cu = _p >>> 0 < trimmed.length ? trimmed.charCodeAt(_p) : $oob();
   if (at_cu !== 64 && at_cu !== 65312) {
-    return _M0FP37xmatrix8hub__mbt24runtime__transport__tail35parse__leading__app__mention__tokenN5emptyS53283;
+    return _M0FP37xmatrix8hub__mbt24runtime__transport__tail35parse__leading__app__mention__tokenN5emptyS53286;
   }
   i = i + 1 | 0;
   while (true) {
@@ -139616,7 +139625,7 @@ function _M0FP37xmatrix8hub__mbt24runtime__transport__tail35parse__leading__app_
     }
   }
   if (i === app_start) {
-    return _M0FP37xmatrix8hub__mbt24runtime__transport__tail35parse__leading__app__mention__tokenN5emptyS53283;
+    return _M0FP37xmatrix8hub__mbt24runtime__transport__tail35parse__leading__app__mention__tokenN5emptyS53286;
   }
   const app_id = _M0FP37xmatrix8hub__mbt24runtime__transport__tail16to__ascii__lower(_M0FP37xmatrix8hub__mbt24runtime__transport__tail9trim__str(_M0FP37xmatrix8hub__mbt24runtime__transport__tail8sub__str(trimmed, app_start, i)));
   let action_id = "";
@@ -139684,7 +139693,7 @@ function _M0FP37xmatrix8hub__mbt24runtime__transport__tail35parse__leading__app_
     _tmp$3 = false;
   }
   if (_tmp$3) {
-    return _M0FP37xmatrix8hub__mbt24runtime__transport__tail35parse__leading__app__mention__tokenN5emptyS53283;
+    return _M0FP37xmatrix8hub__mbt24runtime__transport__tail35parse__leading__app__mention__tokenN5emptyS53286;
   }
   const rest = _M0FP37xmatrix8hub__mbt24runtime__transport__tail16trim__start__str(_M0FP37xmatrix8hub__mbt24runtime__transport__tail8sub__str(trimmed, i, len));
   let canonical;
@@ -140084,7 +140093,7 @@ function _M0FP37xmatrix8hub__mbt24runtime__transport__tail39validate__focus__cha
       }
       break _L;
     }
-    return _M0FP37xmatrix8hub__mbt24runtime__transport__tail39validate__focus__channel__message__jsonN6recordS53439;
+    return _M0FP37xmatrix8hub__mbt24runtime__transport__tail39validate__focus__channel__message__jsonN6recordS53442;
   }
   _L$2: {
     _L$3: {
@@ -140106,7 +140115,7 @@ function _M0FP37xmatrix8hub__mbt24runtime__transport__tail39validate__focus__cha
       }
       break _L$2;
     }
-    return _M0FP37xmatrix8hub__mbt24runtime__transport__tail39validate__focus__channel__message__jsonN6recordS53440;
+    return _M0FP37xmatrix8hub__mbt24runtime__transport__tail39validate__focus__channel__message__jsonN6recordS53443;
   }
   _L$3: {
     _L$4: {
@@ -140128,7 +140137,7 @@ function _M0FP37xmatrix8hub__mbt24runtime__transport__tail39validate__focus__cha
       }
       break _L$3;
     }
-    return _M0FP37xmatrix8hub__mbt24runtime__transport__tail39validate__focus__channel__message__jsonN6recordS53441;
+    return _M0FP37xmatrix8hub__mbt24runtime__transport__tail39validate__focus__channel__message__jsonN6recordS53444;
   }
   _L$4: {
     _L$5: {
@@ -140150,7 +140159,7 @@ function _M0FP37xmatrix8hub__mbt24runtime__transport__tail39validate__focus__cha
       }
       break _L$4;
     }
-    return _M0FP37xmatrix8hub__mbt24runtime__transport__tail39validate__focus__channel__message__jsonN6recordS53442;
+    return _M0FP37xmatrix8hub__mbt24runtime__transport__tail39validate__focus__channel__message__jsonN6recordS53445;
   }
   _L$5: {
     _L$6: {
@@ -140172,16 +140181,16 @@ function _M0FP37xmatrix8hub__mbt24runtime__transport__tail39validate__focus__cha
       }
       break _L$5;
     }
-    return _M0FP37xmatrix8hub__mbt24runtime__transport__tail39validate__focus__channel__message__jsonN6recordS53443;
+    return _M0FP37xmatrix8hub__mbt24runtime__transport__tail39validate__focus__channel__message__jsonN6recordS53446;
   }
-  return _M0FP37xmatrix8hub__mbt24runtime__transport__tail39validate__focus__channel__message__jsonN6recordS53444;
+  return _M0FP37xmatrix8hub__mbt24runtime__transport__tail39validate__focus__channel__message__jsonN6recordS53447;
 }
 function _M0FP37xmatrix8hub__mbt24runtime__transport__tail28validate__human__channel__id(raw) {
   const t = _M0FP37xmatrix8hub__mbt24runtime__transport__tail9trim__str(raw);
   return t.length > 0 && t.length <= 180 ? t : "";
 }
 function _M0FP37xmatrix8hub__mbt24runtime__transport__tail36plan__human__connect__failure__close(failure_code, auth_invalid_code, auth_required_close_code, has_session) {
-  return failure_code === auth_invalid_code ? new _M0TP37xmatrix8hub__mbt24runtime__transport__tail23ConnectFailureClosePlan("hold_auth_invalid", auth_required_close_code, "Sign in again") : failure_code === "human_rate_limited" ? _M0FP37xmatrix8hub__mbt24runtime__transport__tail36plan__human__connect__failure__closeN6recordS53480 : !has_session ? _M0FP37xmatrix8hub__mbt24runtime__transport__tail36plan__human__connect__failure__closeN6recordS53481 : _M0FP37xmatrix8hub__mbt24runtime__transport__tail36plan__human__connect__failure__closeN6recordS53482;
+  return failure_code === auth_invalid_code ? new _M0TP37xmatrix8hub__mbt24runtime__transport__tail23ConnectFailureClosePlan("hold_auth_invalid", auth_required_close_code, "Sign in again") : failure_code === "human_rate_limited" ? _M0FP37xmatrix8hub__mbt24runtime__transport__tail36plan__human__connect__failure__closeN6recordS53483 : !has_session ? _M0FP37xmatrix8hub__mbt24runtime__transport__tail36plan__human__connect__failure__closeN6recordS53484 : _M0FP37xmatrix8hub__mbt24runtime__transport__tail36plan__human__connect__failure__closeN6recordS53485;
 }
 function _M0FP37xmatrix8hub__mbt24runtime__transport__tail43plan__human__channel__delivery__frame__json(input_json, message_json, is_valid_update, recipient_user_id) {
   const _bind = _M0FP37xmatrix8hub__mbt24runtime__transport__tail16parse__json__obj(input_json);
@@ -140438,9 +140447,9 @@ function _M0FP37xmatrix8hub__mbt24runtime__transport__tail36build__human__runtim
 function _M0FP37xmatrix8hub__mbt24runtime__transport__tail25plan__device__auth__route(http_method, pathname) {
   const _p = "POST";
   if (!(http_method === _p)) {
-    return _M0FP37xmatrix8hub__mbt24runtime__transport__tail25plan__device__auth__routeN6recordS53594;
+    return _M0FP37xmatrix8hub__mbt24runtime__transport__tail25plan__device__auth__routeN6recordS53597;
   }
-  return pathname === "/internal/device-auth/start" ? _M0FP37xmatrix8hub__mbt24runtime__transport__tail25plan__device__auth__routeN6recordS53595 : pathname === "/internal/setup-intent/create" ? _M0FP37xmatrix8hub__mbt24runtime__transport__tail25plan__device__auth__routeN6recordS53596 : pathname === "/internal/setup-intent/read" ? _M0FP37xmatrix8hub__mbt24runtime__transport__tail25plan__device__auth__routeN6recordS53597 : pathname === "/internal/setup-intent/approve" ? _M0FP37xmatrix8hub__mbt24runtime__transport__tail25plan__device__auth__routeN6recordS53598 : pathname === "/internal/setup-intent/decline" ? _M0FP37xmatrix8hub__mbt24runtime__transport__tail25plan__device__auth__routeN6recordS53599 : pathname === "/internal/setup-intent/machine" ? _M0FP37xmatrix8hub__mbt24runtime__transport__tail25plan__device__auth__routeN6recordS53600 : pathname === "/internal/device-auth/approve" ? _M0FP37xmatrix8hub__mbt24runtime__transport__tail25plan__device__auth__routeN6recordS53601 : pathname === "/internal/device-auth/describe" ? _M0FP37xmatrix8hub__mbt24runtime__transport__tail25plan__device__auth__routeN6recordS53602 : pathname === "/internal/device-auth/decline" ? _M0FP37xmatrix8hub__mbt24runtime__transport__tail25plan__device__auth__routeN6recordS53603 : pathname === "/internal/device-auth/token" ? _M0FP37xmatrix8hub__mbt24runtime__transport__tail25plan__device__auth__routeN6recordS53604 : pathname === "/internal/attempts/admit" ? _M0FP37xmatrix8hub__mbt24runtime__transport__tail25plan__device__auth__routeN6recordS53605 : pathname === "/internal/app-sign-in/start" ? _M0FP37xmatrix8hub__mbt24runtime__transport__tail25plan__device__auth__routeN6recordS53606 : pathname === "/internal/app-sign-in/answer" ? _M0FP37xmatrix8hub__mbt24runtime__transport__tail25plan__device__auth__routeN6recordS53607 : pathname === "/internal/app-sign-in/authorize" ? _M0FP37xmatrix8hub__mbt24runtime__transport__tail25plan__device__auth__routeN6recordS53608 : pathname === "/internal/app-sign-in/redeem" ? _M0FP37xmatrix8hub__mbt24runtime__transport__tail25plan__device__auth__routeN6recordS53609 : _M0FP37xmatrix8hub__mbt24runtime__transport__tail25plan__device__auth__routeN6recordS53610;
+  return pathname === "/internal/device-auth/start" ? _M0FP37xmatrix8hub__mbt24runtime__transport__tail25plan__device__auth__routeN6recordS53598 : pathname === "/internal/setup-intent/create" ? _M0FP37xmatrix8hub__mbt24runtime__transport__tail25plan__device__auth__routeN6recordS53599 : pathname === "/internal/setup-intent/read" ? _M0FP37xmatrix8hub__mbt24runtime__transport__tail25plan__device__auth__routeN6recordS53600 : pathname === "/internal/setup-intent/approve" ? _M0FP37xmatrix8hub__mbt24runtime__transport__tail25plan__device__auth__routeN6recordS53601 : pathname === "/internal/setup-intent/decline" ? _M0FP37xmatrix8hub__mbt24runtime__transport__tail25plan__device__auth__routeN6recordS53602 : pathname === "/internal/setup-intent/machine" ? _M0FP37xmatrix8hub__mbt24runtime__transport__tail25plan__device__auth__routeN6recordS53603 : pathname === "/internal/device-auth/approve" ? _M0FP37xmatrix8hub__mbt24runtime__transport__tail25plan__device__auth__routeN6recordS53604 : pathname === "/internal/device-auth/describe" ? _M0FP37xmatrix8hub__mbt24runtime__transport__tail25plan__device__auth__routeN6recordS53605 : pathname === "/internal/device-auth/decline" ? _M0FP37xmatrix8hub__mbt24runtime__transport__tail25plan__device__auth__routeN6recordS53606 : pathname === "/internal/device-auth/token" ? _M0FP37xmatrix8hub__mbt24runtime__transport__tail25plan__device__auth__routeN6recordS53607 : pathname === "/internal/attempts/admit" ? _M0FP37xmatrix8hub__mbt24runtime__transport__tail25plan__device__auth__routeN6recordS53608 : pathname === "/internal/app-sign-in/start" ? _M0FP37xmatrix8hub__mbt24runtime__transport__tail25plan__device__auth__routeN6recordS53609 : pathname === "/internal/app-sign-in/answer" ? _M0FP37xmatrix8hub__mbt24runtime__transport__tail25plan__device__auth__routeN6recordS53610 : pathname === "/internal/app-sign-in/authorize" ? _M0FP37xmatrix8hub__mbt24runtime__transport__tail25plan__device__auth__routeN6recordS53611 : pathname === "/internal/app-sign-in/redeem" ? _M0FP37xmatrix8hub__mbt24runtime__transport__tail25plan__device__auth__routeN6recordS53612 : _M0FP37xmatrix8hub__mbt24runtime__transport__tail25plan__device__auth__routeN6recordS53613;
 }
 function _M0FP37xmatrix8hub__mbt24runtime__transport__tail29normalize__device__user__code(value) {
   const t = _M0FP37xmatrix8hub__mbt24runtime__transport__tail9trim__str(value);
@@ -141251,10 +141260,10 @@ function _M0FP37xmatrix8hub__mbt24runtime__transport__tail20plan__flush__verdict
   const want_tail = plan_str === "append" || plan_str === "both";
   const write_edits = plan_str === "edit" || plan_str === "both";
   if (want_tail && !client_can_append || write_edits && (!client_can_edit || !all_edits_editable)) {
-    return _M0FP37xmatrix8hub__mbt24runtime__transport__tail20plan__flush__verdictN6recordS53943;
+    return _M0FP37xmatrix8hub__mbt24runtime__transport__tail20plan__flush__verdictN6recordS53946;
   }
   if (plan_str === "covered") {
-    return _M0FP37xmatrix8hub__mbt24runtime__transport__tail20plan__flush__verdictN6recordS53944;
+    return _M0FP37xmatrix8hub__mbt24runtime__transport__tail20plan__flush__verdictN6recordS53947;
   }
   return new _M0TP37xmatrix8hub__mbt24runtime__transport__tail16FlushVerdictPlan("commit", "", "", want_tail, write_edits);
 }
@@ -142131,7 +142140,7 @@ function _M0FP37xmatrix8hub__mbt13session__core19u32__to__lower__hex(v) {
   while (true) {
     if (n >>> 0 > 0 >>> 0) {
       const d = n & 15;
-      _M0MPC15array5Array4pushGiE(buf, d >>> 0 < _M0FP37xmatrix8hub__mbt13session__core19u32__to__lower__hexN6digitsS54353.length ? _M0FP37xmatrix8hub__mbt13session__core19u32__to__lower__hexN6digitsS54353.charCodeAt(d) : $oob());
+      _M0MPC15array5Array4pushGiE(buf, d >>> 0 < _M0FP37xmatrix8hub__mbt13session__core19u32__to__lower__hexN6digitsS54356.length ? _M0FP37xmatrix8hub__mbt13session__core19u32__to__lower__hexN6digitsS54356.charCodeAt(d) : $oob());
       n = n >>> 4 | 0;
       continue;
     } else {
@@ -142528,10 +142537,10 @@ function _M0FP37xmatrix8hub__mbt13session__core12j__get__bool(m, key) {
       const _x = _Some;
       switch (_x.$tag) {
         case 1: {
-          return _M0FP37xmatrix8hub__mbt13session__core12j__get__boolN6constrS54495;
+          return _M0FP37xmatrix8hub__mbt13session__core12j__get__boolN6constrS54498;
         }
         case 2: {
-          return _M0FP37xmatrix8hub__mbt13session__core12j__get__boolN6constrS54496;
+          return _M0FP37xmatrix8hub__mbt13session__core12j__get__boolN6constrS54499;
         }
         default: {
           break _L;
@@ -142767,7 +142776,7 @@ function _M0FP37xmatrix8hub__mbt13session__core37filter__persisted__page__agents
             } else {
               const _Some$3 = _bind$7;
               const _u = _Some$3;
-              is_agent_kind = _M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt13session__core11j__get__str(_u, "kind"), _M0FP37xmatrix8hub__mbt13session__core37filter__persisted__page__agents__jsonN6constrS54574);
+              is_agent_kind = _M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt13session__core11j__get__str(_u, "kind"), _M0FP37xmatrix8hub__mbt13session__core37filter__persisted__page__agents__jsonN6constrS54577);
             }
           }
           if (!is_agent_kind) {
@@ -142775,7 +142784,7 @@ function _M0FP37xmatrix8hub__mbt13session__core37filter__persisted__page__agents
             break _L;
           }
           const at = _M0MPC16option6Option10unwrap__orGlE(_M0FP37xmatrix8hub__mbt13session__core11j__get__i64(a, "at"), 0n);
-          if (BigInt.asIntN(64, BigInt.asUintN(64, now_ms - at)) < BigInt.asIntN(64, _M0FP37xmatrix8hub__mbt13session__core37filter__persisted__page__agents__jsonN8rest__msS54575)) {
+          if (BigInt.asIntN(64, BigInt.asUintN(64, now_ms - at)) < BigInt.asIntN(64, _M0FP37xmatrix8hub__mbt13session__core37filter__persisted__page__agents__jsonN8rest__msS54578)) {
             _M0MPC15array5Array4pushGRP37xmatrix8hub__mbt16domain__policies15TextReplacementE(valid_agents, raw_a);
           }
           break _L;
@@ -142810,7 +142819,7 @@ function _M0FP37xmatrix8hub__mbt13session__core37filter__persisted__page__agents
             c = _Some$2;
           }
           const at = _M0MPC16option6Option10unwrap__orGlE(_M0FP37xmatrix8hub__mbt13session__core11j__get__i64(c, "at"), 0n);
-          if (BigInt.asIntN(64, BigInt.asUintN(64, now_ms - at)) < BigInt.asIntN(64, _M0FP37xmatrix8hub__mbt13session__core37filter__persisted__page__agents__jsonN8rest__msS54575)) {
+          if (BigInt.asIntN(64, BigInt.asUintN(64, now_ms - at)) < BigInt.asIntN(64, _M0FP37xmatrix8hub__mbt13session__core37filter__persisted__page__agents__jsonN8rest__msS54578)) {
             _M0MPC15array5Array4pushGRP37xmatrix8hub__mbt16domain__policies15TextReplacementE(valid_co_writers, raw_c);
           }
           break _L;
@@ -143652,7 +143661,7 @@ function _M0FP37xmatrix8hub__mbt13session__core31update__seen__co__writers__json
           }
           const ek = _M0MPC16option6Option10unwrap__orGlE(_M0FP37xmatrix8hub__mbt13session__core11j__get__str(e, "key"), "");
           const at = _M0MPC16option6Option10unwrap__orGlE(_M0FP37xmatrix8hub__mbt13session__core11j__get__i64(e, "at"), 0n);
-          if (!(ek === key) && BigInt.asIntN(64, BigInt.asUintN(64, now_ms - at)) < BigInt.asIntN(64, _M0FP37xmatrix8hub__mbt13session__core31update__seen__co__writers__jsonN8rest__msS54875)) {
+          if (!(ek === key) && BigInt.asIntN(64, BigInt.asUintN(64, now_ms - at)) < BigInt.asIntN(64, _M0FP37xmatrix8hub__mbt13session__core31update__seen__co__writers__jsonN8rest__msS54878)) {
             _M0MPC15array5Array4pushGRP37xmatrix8hub__mbt16domain__policies15TextReplacementE(kept, raw_e);
           }
           break _L;
@@ -143755,7 +143764,7 @@ function _M0FP37xmatrix8hub__mbt13session__core25plan__renew__agents__json(input
           }
           const cid = _M0MPC16option6Option10unwrap__orGlE(_M0FP37xmatrix8hub__mbt13session__core11j__get__i64(r, "clientId"), 0n);
           const at = _M0MPC16option6Option10unwrap__orGlE(_M0FP37xmatrix8hub__mbt13session__core11j__get__i64(r, "at"), 0n);
-          if (BigInt.asIntN(64, BigInt.asUintN(64, now_ms - at)) >= BigInt.asIntN(64, _M0FP37xmatrix8hub__mbt13session__core25plan__renew__agents__jsonN8rest__msS54921)) {
+          if (BigInt.asIntN(64, BigInt.asUintN(64, now_ms - at)) >= BigInt.asIntN(64, _M0FP37xmatrix8hub__mbt13session__core25plan__renew__agents__jsonN8rest__msS54924)) {
             _M0MPC15array5Array4pushGRP37xmatrix8hub__mbt16domain__policies15TextReplacementE(expired, cid);
             break _L;
           }
@@ -144244,10 +144253,10 @@ function _M0FP37xmatrix8hub__mbt13session__core28compute__page__present__json(in
             const _Some$2 = _bind$10;
             color = _Some$2;
           }
-          const kind = _M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt13session__core11j__get__str(user, "kind"), _M0FP37xmatrix8hub__mbt13session__core28compute__page__present__jsonN6constrS55092) ? "agent" : "user";
+          const kind = _M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt13session__core11j__get__str(user, "kind"), _M0FP37xmatrix8hub__mbt13session__core28compute__page__present__jsonN6constrS55095) ? "agent" : "user";
           const has_rest = _M0MPC16option6Option10unwrap__orGbE(_M0FP37xmatrix8hub__mbt13session__core12j__get__bool(entry, "hasResting"), false);
           const rest_at = _M0MPC16option6Option10unwrap__orGlE(_M0FP37xmatrix8hub__mbt13session__core11j__get__i64(entry, "restingAt"), 0n);
-          if (has_rest && BigInt.asIntN(64, BigInt.asUintN(64, now_ms - rest_at)) > BigInt.asIntN(64, _M0FP37xmatrix8hub__mbt13session__core28compute__page__present__jsonN11present__msS55093)) {
+          if (has_rest && BigInt.asIntN(64, BigInt.asUintN(64, now_ms - rest_at)) > BigInt.asIntN(64, _M0FP37xmatrix8hub__mbt13session__core28compute__page__present__jsonN11present__msS55096)) {
             break _L;
           }
           const conv_id_opt = _M0FP37xmatrix8hub__mbt13session__core11j__get__str(user, "conversationId");
@@ -144559,7 +144568,7 @@ function _M0FP37xmatrix8hub__mbt13session__core26filter__page__people__json(inpu
             const _Some$2 = _bind$8;
             name = _Some$2;
           }
-          if (_M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt13session__core11j__get__str(user, "kind"), _M0FP37xmatrix8hub__mbt13session__core26filter__page__people__jsonN6constrS55196)) {
+          if (_M0IPC16option6OptionPB2Eq5equalGsE(_M0FP37xmatrix8hub__mbt13session__core11j__get__str(user, "kind"), _M0FP37xmatrix8hub__mbt13session__core26filter__page__people__jsonN6constrS55199)) {
             break _L;
           }
           const _bind$9 = _M0FP37xmatrix8hub__mbt13session__core11j__get__obj(state, "cursor");
@@ -144689,10 +144698,10 @@ function _M0FP37xmatrix8hub__mbt13session__core6j__str(val) {
 function _M0FP37xmatrix8hub__mbt13session__core7j__bool(val) {
   switch (val.$tag) {
     case 1: {
-      return _M0FP37xmatrix8hub__mbt13session__core7j__boolN6constrS55255;
+      return _M0FP37xmatrix8hub__mbt13session__core7j__boolN6constrS55258;
     }
     case 2: {
-      return _M0FP37xmatrix8hub__mbt13session__core7j__boolN6constrS55256;
+      return _M0FP37xmatrix8hub__mbt13session__core7j__boolN6constrS55259;
     }
     default: {
       return -1;
@@ -145366,18 +145375,18 @@ function _M0FP37xmatrix8hub__mbt13session__core24xml__node__with__origins(node, 
     }
   }
 }
-function _M0FP37xmatrix8hub__mbt13session__core39merge__saved__with__recorded__xml__nodeN16deleted__by__tx1S55720(_env, client, clock) {
+function _M0FP37xmatrix8hub__mbt13session__core39merge__saved__with__recorded__xml__nodeN16deleted__by__tx1S55723(_env, client, clock) {
   const explicit_deleted_ranges = _env._1;
   const frame_deleted_ids = _env._0;
   return _M0FP37xmatrix8hub__mbt13session__core47was__mark__deleted__by__non__revoked__frame__tx(new _M0TP37xmatrix8hub__mbt13session__core11MarkIdTuple(client, clock), frame_deleted_ids, explicit_deleted_ranges);
 }
-function _M0FP37xmatrix8hub__mbt13session__core39merge__saved__with__recorded__xml__nodeN14to__attr__nodeS55721(_env, e, mark_del) {
-  return new _M0TP37xmatrix8hub__mbt13session__core12YataAttrNode(_M0FP37xmatrix8hub__mbt13session__core14mark__key__i64(e.client, e.clock), e.client, e.clock, e.deleted || mark_del && _M0FP37xmatrix8hub__mbt13session__core39merge__saved__with__recorded__xml__nodeN16deleted__by__tx1S55720(_env, e.client, e.clock), e.value, _M0FP37xmatrix8hub__mbt13session__core21mark__tuple__opt__key(e.origin), _M0FP37xmatrix8hub__mbt13session__core21mark__tuple__opt__key(e.right_origin));
+function _M0FP37xmatrix8hub__mbt13session__core39merge__saved__with__recorded__xml__nodeN14to__attr__nodeS55724(_env, e, mark_del) {
+  return new _M0TP37xmatrix8hub__mbt13session__core12YataAttrNode(_M0FP37xmatrix8hub__mbt13session__core14mark__key__i64(e.client, e.clock), e.client, e.clock, e.deleted || mark_del && _M0FP37xmatrix8hub__mbt13session__core39merge__saved__with__recorded__xml__nodeN16deleted__by__tx1S55723(_env, e.client, e.clock), e.value, _M0FP37xmatrix8hub__mbt13session__core21mark__tuple__opt__key(e.origin), _M0FP37xmatrix8hub__mbt13session__core21mark__tuple__opt__key(e.right_origin));
 }
-function _M0FP37xmatrix8hub__mbt13session__core39merge__saved__with__recorded__xml__nodeN10child__keyS55722(n) {
+function _M0FP37xmatrix8hub__mbt13session__core39merge__saved__with__recorded__xml__nodeN10child__keyS55725(n) {
   return _M0FP37xmatrix8hub__mbt13session__core21mark__tuple__opt__key(_M0FP37xmatrix8hub__mbt13session__core13xml__node__id(n));
 }
-function _M0FP37xmatrix8hub__mbt13session__core39merge__saved__with__recorded__xml__nodeN12expand__runsS55723(_env, runs, mark_tx1_deleted) {
+function _M0FP37xmatrix8hub__mbt13session__core39merge__saved__with__recorded__xml__nodeN12expand__runsS55726(_env, runs, mark_tx1_deleted) {
   const before_sv = _env._2;
   const _env$2 = _env._1;
   const recorded = _env._0;
@@ -145404,7 +145413,7 @@ function _M0FP37xmatrix8hub__mbt13session__core39merge__saved__with__recorded__x
             const _tmp$2 = _M0FP37xmatrix8hub__mbt13session__core14mark__key__i64(run.client, run.clock);
             const _tmp$3 = run.client;
             const _tmp$4 = run.clock;
-            const _tmp$5 = mark_tx1_deleted && _M0FP37xmatrix8hub__mbt13session__core39merge__saved__with__recorded__xml__nodeN16deleted__by__tx1S55720(_env$2, run.client, run.clock);
+            const _tmp$5 = mark_tx1_deleted && _M0FP37xmatrix8hub__mbt13session__core39merge__saved__with__recorded__xml__nodeN16deleted__by__tx1S55723(_env$2, run.client, run.clock);
             const _bind$4 = [];
             const _tmp$6 = _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind$4, 0, 0), undefined);
             const _bind$5 = [];
@@ -145439,7 +145448,7 @@ function _M0FP37xmatrix8hub__mbt13session__core39merge__saved__with__recorded__x
           const i = _tmp$2;
           if (i < slen) {
             const ch_clock = BigInt.asUintN(64, run.clock + BigInt.asUintN(64, BigInt(i)));
-            const is_del = mark_tx1_deleted && _M0FP37xmatrix8hub__mbt13session__core39merge__saved__with__recorded__xml__nodeN16deleted__by__tx1S55720(_env$2, run.client, ch_clock);
+            const is_del = mark_tx1_deleted && _M0FP37xmatrix8hub__mbt13session__core39merge__saved__with__recorded__xml__nodeN16deleted__by__tx1S55723(_env$2, run.client, ch_clock);
             const _bind$3 = run.attrs;
             let next_attrs;
             if (_bind$3 === undefined) {
@@ -145486,7 +145495,7 @@ function _M0FP37xmatrix8hub__mbt13session__core39merge__saved__with__recorded__x
                       const _x = _Some;
                       const _mk = _x._0;
                       const _mv = _x._1;
-                      if (_M0FP37xmatrix8hub__mbt13session__core39merge__saved__with__recorded__xml__nodeN16deleted__by__tx1S55720(_env$2, _mv.client, _mv.clock)) {
+                      if (_M0FP37xmatrix8hub__mbt13session__core39merge__saved__with__recorded__xml__nodeN16deleted__by__tx1S55723(_env$2, _mv.client, _mv.clock)) {
                         _M0MPC15array5Array4pushGRP37xmatrix8hub__mbt16domain__policies15TextReplacementE(to_remove, _mk);
                       }
                       continue;
@@ -145689,12 +145698,12 @@ function _M0FP37xmatrix8hub__mbt13session__core39merge__saved__with__recorded__x
         }
       }
       const use_format_stream = all_saved_origins && all_rec_origins;
-      const merged_chars = _M0FP37xmatrix8hub__mbt13session__core39merge__saved__with__recorded__xml__nodeN12expand__runsS55723(_env$2, saved_runs, true);
+      const merged_chars = _M0FP37xmatrix8hub__mbt13session__core39merge__saved__with__recorded__xml__nodeN12expand__runsS55726(_env$2, saved_runs, true);
       if (rec_runs_opt === undefined) {
       } else {
         const _Some = rec_runs_opt;
         const _rec_runs = _Some;
-        const recorded_chars = _M0FP37xmatrix8hub__mbt13session__core39merge__saved__with__recorded__xml__nodeN12expand__runsS55723(_env$2, _rec_runs, false);
+        const recorded_chars = _M0FP37xmatrix8hub__mbt13session__core39merge__saved__with__recorded__xml__nodeN12expand__runsS55726(_env$2, _rec_runs, false);
         if (!use_format_stream) {
           const _bind$3 = [];
           const rec_pre_map = _M0MPB3Map3MapGsRP37xmatrix8hub__mbt13session__core13YataCharEntryE(new _M0TPB9ArrayViewGUsRP37xmatrix8hub__mbt13session__core13YataCharEntryEE(_bind$3, 0, 0), undefined);
@@ -145741,7 +145750,7 @@ function _M0FP37xmatrix8hub__mbt13session__core39merge__saved__with__recorded__x
                       const _x = _Some$3;
                       const _k = _x._0;
                       const _mid = _x._1;
-                      if (!_M0MPB3Map8containsGsRPC14json4JsonE(_rec.attrs, _k) && _M0FP37xmatrix8hub__mbt13session__core39merge__saved__with__recorded__xml__nodeN16deleted__by__tx1S55720(_env, _mid.client, _mid.clock)) {
+                      if (!_M0MPB3Map8containsGsRPC14json4JsonE(_rec.attrs, _k) && _M0FP37xmatrix8hub__mbt13session__core39merge__saved__with__recorded__xml__nodeN16deleted__by__tx1S55723(_env, _mid.client, _mid.clock)) {
                         _M0MPC15array5Array4pushGRP37xmatrix8hub__mbt16domain__policies15TextReplacementE(drop_keys, _k);
                       }
                       continue;
@@ -146096,7 +146105,7 @@ function _M0FP37xmatrix8hub__mbt13session__core39merge__saved__with__recorded__x
               const _$2 = _tmp$2;
               if (_$2 < _bind$6) {
                 const e = _bind$7[_$2];
-                _M0MPC15array5Array4pushGRP37xmatrix8hub__mbt16domain__policies15TextReplacementE(merged_chain, _M0FP37xmatrix8hub__mbt13session__core39merge__saved__with__recorded__xml__nodeN14to__attr__nodeS55721(_env, e, true));
+                _M0MPC15array5Array4pushGRP37xmatrix8hub__mbt16domain__policies15TextReplacementE(merged_chain, _M0FP37xmatrix8hub__mbt13session__core39merge__saved__with__recorded__xml__nodeN14to__attr__nodeS55724(_env, e, true));
                 _tmp$2 = _$2 + 1 | 0;
                 continue;
               } else {
@@ -146139,7 +146148,7 @@ function _M0FP37xmatrix8hub__mbt13session__core39merge__saved__with__recorded__x
                   const e = _bind$11[_$2];
                   const ek = _M0FP37xmatrix8hub__mbt13session__core14mark__key__i64(e.client, e.clock);
                   if (_M0FP37xmatrix8hub__mbt13session__core37is__mark__created__in__current__frame(new _M0TP37xmatrix8hub__mbt13session__core11MarkIdTuple(e.client, e.clock), before_sv) && !_M0MPB3Map8containsGsbE(existing_ak, ek)) {
-                    _M0MPC15array5Array4pushGRP37xmatrix8hub__mbt16domain__policies15TextReplacementE(pending_attrs, _M0FP37xmatrix8hub__mbt13session__core39merge__saved__with__recorded__xml__nodeN14to__attr__nodeS55721(_env, e, false));
+                    _M0MPC15array5Array4pushGRP37xmatrix8hub__mbt16domain__policies15TextReplacementE(pending_attrs, _M0FP37xmatrix8hub__mbt13session__core39merge__saved__with__recorded__xml__nodeN14to__attr__nodeS55724(_env, e, false));
                   }
                   _tmp$3 = _$2 + 1 | 0;
                   continue;
@@ -146224,7 +146233,7 @@ function _M0FP37xmatrix8hub__mbt13session__core39merge__saved__with__recorded__x
               const _ra = _Some$3;
               present_in_rec = _M0MPB3Map8containsGsRPC14json4JsonE(_ra, _k);
             }
-            if (!present_in_rec && _M0FP37xmatrix8hub__mbt13session__core39merge__saved__with__recorded__xml__nodeN16deleted__by__tx1S55720(_env, _mid.client, _mid.clock)) {
+            if (!present_in_rec && _M0FP37xmatrix8hub__mbt13session__core39merge__saved__with__recorded__xml__nodeN16deleted__by__tx1S55723(_env, _mid.client, _mid.clock)) {
               _M0MPB3Map6removeGsRPC14json4JsonE(merged_attrs, _k);
             }
             continue;
@@ -146346,7 +146355,7 @@ function _M0FP37xmatrix8hub__mbt13session__core39merge__saved__with__recorded__x
           } else {
             const _Some = _bind$5;
             const _id = _Some;
-            if (_M0FP37xmatrix8hub__mbt13session__core39merge__saved__with__recorded__xml__nodeN16deleted__by__tx1S55720(_env, _id.client, _id.clock)) {
+            if (_M0FP37xmatrix8hub__mbt13session__core39merge__saved__with__recorded__xml__nodeN16deleted__by__tx1S55723(_env, _id.client, _id.clock)) {
               _M0MPC15array5Array4pushGRP37xmatrix8hub__mbt16domain__policies15TextReplacementE(merged_children, new _M0DTP37xmatrix8hub__mbt13session__core17SerializedXmlNode3Del(_id, sc_has_orig, sc_orig, sc_has_rorig, sc_rorig));
               break _L$4;
             }
@@ -146391,7 +146400,7 @@ function _M0FP37xmatrix8hub__mbt13session__core39merge__saved__with__recorded__x
         const _ = _tmp$2;
         if (_ < _bind$6) {
           const m = _bind$7[_];
-          const _bind$8 = _M0FP37xmatrix8hub__mbt13session__core39merge__saved__with__recorded__xml__nodeN10child__keyS55722(m);
+          const _bind$8 = _M0FP37xmatrix8hub__mbt13session__core39merge__saved__with__recorded__xml__nodeN10child__keyS55725(m);
           if (_bind$8 === undefined) {
           } else {
             const _Some$2 = _bind$8;
@@ -146477,7 +146486,7 @@ function _M0FP37xmatrix8hub__mbt13session__core39merge__saved__with__recorded__x
           break;
         }
       }
-      _M0FP37xmatrix8hub__mbt13session__core33integrate__pending__yata__entriesGRP37xmatrix8hub__mbt13session__core13YataCharEntryE(merged_children, new_children, existing_ck, _M0FP37xmatrix8hub__mbt13session__core39merge__saved__with__recorded__xml__nodeN10child__keyS55722, (n) => {
+      _M0FP37xmatrix8hub__mbt13session__core33integrate__pending__yata__entriesGRP37xmatrix8hub__mbt13session__core13YataCharEntryE(merged_children, new_children, existing_ck, _M0FP37xmatrix8hub__mbt13session__core39merge__saved__with__recorded__xml__nodeN10child__keyS55725, (n) => {
         const _bind$8 = _M0FP37xmatrix8hub__mbt13session__core13xml__node__id(n);
         if (_bind$8 === undefined) {
           return undefined;
@@ -149164,7 +149173,7 @@ function _M0FP37xmatrix8hub__mbt13session__core30plan__excise__yjs__items__json(
   _M0MPB3Map3setGsRPC14json4JsonE(res, "nodeDeletes", new _M0DTPC14json4Json5Array(node_deletes));
   return _M0MPC14json4Json17stringify_2einner(new _M0DTPC14json4Json6Object(res), false, 0, undefined);
 }
-function _M0FP37xmatrix8hub__mbt13session__core41subtree__belongs__solely__to__revoked__opN5checkS57121(_env, node, item_c, item_k, item_l) {
+function _M0FP37xmatrix8hub__mbt13session__core41subtree__belongs__solely__to__revoked__opN5checkS57124(_env, node, item_c, item_k, item_l) {
   const saw_revoked = _env._1;
   const created_ranges = _env._0;
   const kind = _M0MPC16option6Option10unwrap__orGlE(_M0FP37xmatrix8hub__mbt13session__core11j__get__str(node, "kind"), "");
@@ -149237,7 +149246,7 @@ function _M0FP37xmatrix8hub__mbt13session__core41subtree__belongs__solely__to__r
           const _Some = _bind$3;
           cm = _Some;
         }
-        if (!_M0FP37xmatrix8hub__mbt13session__core41subtree__belongs__solely__to__revoked__opN5checkS57121(_env, cm, _M0FP37xmatrix8hub__mbt13session__core11j__get__i64(cm, "itemClient"), _M0FP37xmatrix8hub__mbt13session__core11j__get__i64(cm, "itemClock"), _M0FP37xmatrix8hub__mbt13session__core11j__get__i64(cm, "itemLength"))) {
+        if (!_M0FP37xmatrix8hub__mbt13session__core41subtree__belongs__solely__to__revoked__opN5checkS57124(_env, cm, _M0FP37xmatrix8hub__mbt13session__core11j__get__i64(cm, "itemClient"), _M0FP37xmatrix8hub__mbt13session__core11j__get__i64(cm, "itemClock"), _M0FP37xmatrix8hub__mbt13session__core11j__get__i64(cm, "itemLength"))) {
           return false;
         }
         _tmp = _ + 1 | 0;
@@ -149253,7 +149262,7 @@ function _M0FP37xmatrix8hub__mbt13session__core41subtree__belongs__solely__to__r
 function _M0FP37xmatrix8hub__mbt13session__core41subtree__belongs__solely__to__revoked__op(tree_obj, root_client, root_clock, root_length, created_ranges) {
   const saw_revoked = _M0MPC13ref3Ref3RefGbE(_M0FP37xmatrix8hub__mbt13session__core31item__matches__identity__ranges(root_client, root_clock, root_length, created_ranges));
   const _env = { _0: created_ranges, _1: saw_revoked };
-  return _M0FP37xmatrix8hub__mbt13session__core41subtree__belongs__solely__to__revoked__opN5checkS57121(_env, tree_obj, root_client, root_clock, root_length) && saw_revoked.val;
+  return _M0FP37xmatrix8hub__mbt13session__core41subtree__belongs__solely__to__revoked__opN5checkS57124(_env, tree_obj, root_client, root_clock, root_length) && saw_revoked.val;
 }
 function _M0FP37xmatrix8hub__mbt13session__core38plan__restore__dropped__children__json(input_json) {
   const _bind = _M0FP37xmatrix8hub__mbt13session__core21parse__json__obj__opt(input_json);
@@ -149593,7 +149602,7 @@ function _M0FP37xmatrix8hub__mbt13session__core38plan__restore__dropped__childre
   _M0MPB3Map3setGsRPC14json4JsonE(res, "shellLiveIndices", _M0FP37xmatrix8hub__mbt13session__core13j__int__array(shell_live_indices));
   return _M0MPC14json4Json17stringify_2einner(new _M0DTPC14json4Json6Object(res), false, 0, undefined);
 }
-function _M0FP37xmatrix8hub__mbt13session__core35plan__restore__element__attrs__jsonN13apply__targetS57261(_env, key, target_present, target_val) {
+function _M0FP37xmatrix8hub__mbt13session__core35plan__restore__element__attrs__jsonN13apply__targetS57264(_env, key, target_present, target_val) {
   const live_val = _env._4;
   const live_present = _env._3;
   const ops = _env._2;
@@ -149771,14 +149780,14 @@ function _M0FP37xmatrix8hub__mbt13session__core35plan__restore__element__attrs__
                 }
                 const use_recorded_before = ac.has_before && (!has_saved || (_M0FP37xmatrix8hub__mbt13session__core37is__mark__created__in__current__frame(ac.before_mark_id, before_sv) || !ac.before_present && (saved_entry === undefined ? false : _M0FP37xmatrix8hub__mbt13session__core47was__mark__deleted__by__non__revoked__frame__tx(saved_mark, frame_deleted_ids, ctx.explicit_deleted_ranges))));
                 if (use_recorded_before) {
-                  _M0FP37xmatrix8hub__mbt13session__core35plan__restore__element__attrs__jsonN13apply__targetS57261(_env, ac.key, ac.before_present, ac.before_val);
+                  _M0FP37xmatrix8hub__mbt13session__core35plan__restore__element__attrs__jsonN13apply__targetS57264(_env, ac.key, ac.before_present, ac.before_val);
                 } else {
                   if (saved_entry === undefined) {
-                    _M0FP37xmatrix8hub__mbt13session__core35plan__restore__element__attrs__jsonN13apply__targetS57261(_env, ac.key, false, _M0DTPC14json4Json4Null__);
+                    _M0FP37xmatrix8hub__mbt13session__core35plan__restore__element__attrs__jsonN13apply__targetS57264(_env, ac.key, false, _M0DTPC14json4Json4Null__);
                   } else {
                     const _Some = saved_entry;
                     const _se = _Some;
-                    _M0FP37xmatrix8hub__mbt13session__core35plan__restore__element__attrs__jsonN13apply__targetS57261(_env, ac.key, true, _M0MPC16option6Option10unwrap__orGlE(_M0MPB3Map3getGsRPC14json4JsonE(_se, "value"), _M0DTPC14json4Json4Null__));
+                    _M0FP37xmatrix8hub__mbt13session__core35plan__restore__element__attrs__jsonN13apply__targetS57264(_env, ac.key, true, _M0MPC16option6Option10unwrap__orGlE(_M0MPB3Map3getGsRPC14json4JsonE(_se, "value"), _M0DTPC14json4Json4Null__));
                   }
                 }
                 break _L$2;
@@ -149852,11 +149861,11 @@ function _M0FP37xmatrix8hub__mbt13session__core35plan__restore__element__attrs__
                     if (_M0FP37xmatrix8hub__mbt13session__core31item__matches__identity__ranges(hc, hk, hl, ctx.legacy_attr_created_ranges)) {
                       head_matched = true;
                       if (saved_entry === undefined) {
-                        _M0FP37xmatrix8hub__mbt13session__core35plan__restore__element__attrs__jsonN13apply__targetS57261(_env, key, false, _M0DTPC14json4Json4Null__);
+                        _M0FP37xmatrix8hub__mbt13session__core35plan__restore__element__attrs__jsonN13apply__targetS57264(_env, key, false, _M0DTPC14json4Json4Null__);
                       } else {
                         const _Some$2 = saved_entry;
                         const _se = _Some$2;
-                        _M0FP37xmatrix8hub__mbt13session__core35plan__restore__element__attrs__jsonN13apply__targetS57261(_env, key, true, _M0MPC16option6Option10unwrap__orGlE(_M0MPB3Map3getGsRPC14json4JsonE(_se, "value"), _M0DTPC14json4Json4Null__));
+                        _M0FP37xmatrix8hub__mbt13session__core35plan__restore__element__attrs__jsonN13apply__targetS57264(_env, key, true, _M0MPC16option6Option10unwrap__orGlE(_M0MPB3Map3getGsRPC14json4JsonE(_se, "value"), _M0DTPC14json4Json4Null__));
                       }
                     }
                   }
@@ -149880,7 +149889,7 @@ function _M0FP37xmatrix8hub__mbt13session__core35plan__restore__element__attrs__
                         const _Some$3 = _bind$14;
                         const _mk = _Some$3;
                         if (_M0FP37xmatrix8hub__mbt13session__core46intersect__deleted__slice__with__explicit__ids(_mc, _mk, 1n, ctx.legacy_attr_deleted_ranges).len > 0) {
-                          _M0FP37xmatrix8hub__mbt13session__core35plan__restore__element__attrs__jsonN13apply__targetS57261(_env, key, true, _M0MPC16option6Option10unwrap__orGlE(_M0MPB3Map3getGsRPC14json4JsonE(_se, "value"), _M0DTPC14json4Json4Null__));
+                          _M0FP37xmatrix8hub__mbt13session__core35plan__restore__element__attrs__jsonN13apply__targetS57264(_env, key, true, _M0MPC16option6Option10unwrap__orGlE(_M0MPB3Map3getGsRPC14json4JsonE(_se, "value"), _M0DTPC14json4Json4Null__));
                         }
                       }
                     }
@@ -150918,7 +150927,7 @@ function _M0FP37xmatrix8hub__mbt13session__core34classify__yjs__recovery__ops__j
   _M0MPB3Map3setGsRPC14json4JsonE(res, "invalidated", _M0FP37xmatrix8hub__mbt13session__core13j__str__array(invalidated));
   return _M0MPC14json4Json17stringify_2einner(new _M0DTPC14json4Json6Object(res), false, 0, undefined);
 }
-function _M0FP37xmatrix8hub__mbt13session__core38collect__live__recovery__op__ids__jsonN11add__mergedS57729(_env, id) {
+function _M0FP37xmatrix8hub__mbt13session__core38collect__live__recovery__op__ids__jsonN11add__mergedS57732(_env, id) {
   const merged_seen = _env._2;
   const merged = _env._1;
   const blocked = _env._0;
@@ -150984,7 +150993,7 @@ function _M0FP37xmatrix8hub__mbt13session__core38collect__live__recovery__op__id
     const _ = _tmp$3;
     if (_ < _bind$11) {
       const id = _bind$12[_];
-      _M0FP37xmatrix8hub__mbt13session__core38collect__live__recovery__op__ids__jsonN11add__mergedS57729(_env, id);
+      _M0FP37xmatrix8hub__mbt13session__core38collect__live__recovery__op__ids__jsonN11add__mergedS57732(_env, id);
       _tmp$3 = _ + 1 | 0;
       continue;
     } else {
@@ -151007,7 +151016,7 @@ function _M0FP37xmatrix8hub__mbt13session__core38collect__live__recovery__op__id
         const raw_id = _bind$16[_];
         const trimmed = _M0FP37xmatrix8hub__mbt13session__core8js__trim(raw_id);
         if (trimmed.length > 0 && !_M0MPB3Map8containsGsbE(blocked, trimmed)) {
-          _M0FP37xmatrix8hub__mbt13session__core38collect__live__recovery__op__ids__jsonN11add__mergedS57729(_env, trimmed);
+          _M0FP37xmatrix8hub__mbt13session__core38collect__live__recovery__op__ids__jsonN11add__mergedS57732(_env, trimmed);
           if (!_M0MPB3Map8containsGsbE(norm_seen, trimmed)) {
             _M0MPB3Map3setGsbE(norm_seen, trimmed, true);
             _M0MPC15array5Array4pushGRP37xmatrix8hub__mbt16domain__policies15TextReplacementE(norm, trimmed);
@@ -151044,7 +151053,7 @@ function _M0FP37xmatrix8hub__mbt13session__core38collect__live__recovery__op__id
           const _ = _tmp$4;
           if (_ < _bind$15) {
             const id = _bind$16[_];
-            _M0FP37xmatrix8hub__mbt13session__core38collect__live__recovery__op__ids__jsonN11add__mergedS57729(_env, id);
+            _M0FP37xmatrix8hub__mbt13session__core38collect__live__recovery__op__ids__jsonN11add__mergedS57732(_env, id);
             _tmp$4 = _ + 1 | 0;
             continue;
           } else {
@@ -151181,7 +151190,7 @@ function _M0FP37xmatrix8hub__mbt13session__core28read__yjs__range__text__json(in
   }
   return "{\"found\":false,\"text\":\"\"}";
 }
-function _M0FP37xmatrix8hub__mbt13session__core30plan__delete__yjs__range__jsonN8push__opS57829(ops, ni, off, ln) {
+function _M0FP37xmatrix8hub__mbt13session__core30plan__delete__yjs__range__jsonN8push__opS57832(ops, ni, off, ln) {
   if (ln > 0) {
     const _bind = [];
     const m = _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind, 0, 0), undefined);
@@ -151227,7 +151236,7 @@ function _M0FP37xmatrix8hub__mbt13session__core30plan__delete__yjs__range__json(
   const ops = new _M0TPB5ArrayGRPC14json4JsonE([], 0);
   if (same_node) {
     if (start_node >= 0 && (start_node < lens.len && end_idx > start_idx)) {
-      _M0FP37xmatrix8hub__mbt13session__core30plan__delete__yjs__range__jsonN8push__opS57829(ops, start_node, start_idx, end_idx - start_idx | 0);
+      _M0FP37xmatrix8hub__mbt13session__core30plan__delete__yjs__range__jsonN8push__opS57832(ops, start_node, start_idx, end_idx - start_idx | 0);
     }
   } else {
     let deleting = false;
@@ -151243,7 +151252,7 @@ function _M0FP37xmatrix8hub__mbt13session__core30plan__delete__yjs__range__json(
           if (i === start_node) {
             deleting = true;
             if (ln > start_idx) {
-              _M0FP37xmatrix8hub__mbt13session__core30plan__delete__yjs__range__jsonN8push__opS57829(ops, i, start_idx, ln - start_idx | 0);
+              _M0FP37xmatrix8hub__mbt13session__core30plan__delete__yjs__range__jsonN8push__opS57832(ops, i, start_idx, ln - start_idx | 0);
             }
             break _L;
           }
@@ -151252,12 +151261,12 @@ function _M0FP37xmatrix8hub__mbt13session__core30plan__delete__yjs__range__json(
           }
           if (i === end_node) {
             if (end_idx > 0) {
-              _M0FP37xmatrix8hub__mbt13session__core30plan__delete__yjs__range__jsonN8push__opS57829(ops, i, 0, end_idx);
+              _M0FP37xmatrix8hub__mbt13session__core30plan__delete__yjs__range__jsonN8push__opS57832(ops, i, 0, end_idx);
             }
             break;
           }
           if (ln > 0) {
-            _M0FP37xmatrix8hub__mbt13session__core30plan__delete__yjs__range__jsonN8push__opS57829(ops, i, 0, ln);
+            _M0FP37xmatrix8hub__mbt13session__core30plan__delete__yjs__range__jsonN8push__opS57832(ops, i, 0, ln);
           }
           break _L;
         }
@@ -152056,7 +152065,7 @@ function _M0FP37xmatrix8hub__mbt13session__core27is__in__deleted__id__tuples(cli
   }
   return false;
 }
-function _M0FP37xmatrix8hub__mbt13session__core36build__presync__xml__node__from__rawN8is__liveS58184(_env, deleted, client, clock) {
+function _M0FP37xmatrix8hub__mbt13session__core36build__presync__xml__node__from__rawN8is__liveS58187(_env, deleted, client, clock) {
   const has_revoked_ranges = _env._1;
   const revoked_deleted_ranges = _env._0;
   return !deleted || has_revoked_ranges && _M0FP37xmatrix8hub__mbt13session__core27is__in__deleted__id__tuples(client, clock, revoked_deleted_ranges);
@@ -152142,7 +152151,7 @@ function _M0FP37xmatrix8hub__mbt13session__core36build__presync__xml__node__from
               const _v = _Some$2;
               rorig = _M0FP37xmatrix8hub__mbt13session__core22parse__mark__id__tuple(_v);
             }
-            const live = _M0FP37xmatrix8hub__mbt13session__core36build__presync__xml__node__from__rawN8is__liveS58184(_env, deleted, client, clock);
+            const live = _M0FP37xmatrix8hub__mbt13session__core36build__presync__xml__node__from__rawN8is__liveS58187(_env, deleted, client, clock);
             if (live && !countable) {
               const _bind$12 = _M0FP37xmatrix8hub__mbt13session__core11j__get__str(it, "fmtKey");
               if (_bind$12 === undefined) {
@@ -152257,7 +152266,7 @@ function _M0FP37xmatrix8hub__mbt13session__core36build__presync__xml__node__from
                   const client = _M0MPC16option6Option10unwrap__orGlE(_M0FP37xmatrix8hub__mbt13session__core11j__get__i64(e, "client"), 0n);
                   const clock = _M0MPC16option6Option10unwrap__orGlE(_M0FP37xmatrix8hub__mbt13session__core11j__get__i64(e, "clock"), 0n);
                   const deleted = _M0MPC16option6Option10unwrap__orGbE(_M0FP37xmatrix8hub__mbt13session__core12j__get__bool(e, "deleted"), false);
-                  const live = _M0FP37xmatrix8hub__mbt13session__core36build__presync__xml__node__from__rawN8is__liveS58184(_env, deleted, client, clock);
+                  const live = _M0FP37xmatrix8hub__mbt13session__core36build__presync__xml__node__from__rawN8is__liveS58187(_env, deleted, client, clock);
                   const has_arr = _M0MPC16option6Option10unwrap__orGbE(_M0FP37xmatrix8hub__mbt13session__core12j__get__bool(e, "hasVal"), false);
                   const val = live && has_arr ? _M0MPC16option6Option10unwrap__orGlE(_M0MPB3Map3getGsRPC14json4JsonE(e, "val"), _M0DTPC14json4Json4Null__) : _M0DTPC14json4Json4Null__;
                   if (live && (has_arr && !found_live)) {
@@ -152361,7 +152370,7 @@ function _M0FP37xmatrix8hub__mbt13session__core36build__presync__xml__node__from
               const _v = _Some$2;
               c_rorig = _M0FP37xmatrix8hub__mbt13session__core22parse__mark__id__tuple(_v);
             }
-            if (_M0FP37xmatrix8hub__mbt13session__core36build__presync__xml__node__from__rawN8is__liveS58184(_env, c_deleted, c_client, c_clock) && c_countable) {
+            if (_M0FP37xmatrix8hub__mbt13session__core36build__presync__xml__node__from__rawN8is__liveS58187(_env, c_deleted, c_client, c_clock) && c_countable) {
               const _bind$14 = _M0FP37xmatrix8hub__mbt13session__core11j__get__obj(c, "node");
               if (_bind$14 === undefined) {
               } else {
