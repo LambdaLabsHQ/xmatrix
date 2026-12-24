@@ -1507,6 +1507,7 @@ async fn run_acp_app_external(config: AcpVendorConfig, run: ExternalRun<'_>) -> 
         pending_bg_message: None,
         reactive_wakeup: None,
         subagent_wakeup_grace_deadline: None,
+        signed_out_since_last_reply: false,
     };
     let mut events = RunLoopEvents::new(event_rx, &relay, auto_join_channel_id.as_deref(), &agent);
     // Every message's local attachment copies stay for the whole Run: its
@@ -1530,7 +1531,9 @@ async fn run_acp_app_external(config: AcpVendorConfig, run: ExternalRun<'_>) -> 
         }
         run.sync();
     }
-    if let Some(initial_message) = initial_message {
+    if !events.has_shutdown_requested()
+        && let Some(initial_message) = initial_message
+    {
         let initial_attachments_empty = initial_message_attachments
             .as_deref()
             .is_none_or(|items| items.is_empty());
@@ -1601,6 +1604,18 @@ async fn run_acp_app_external(config: AcpVendorConfig, run: ExternalRun<'_>) -> 
                 messages: inbound_messages,
                 passthrough,
             } => {
+                if run.signed_out_since_last_reply
+                    && passthrough.is_none()
+                    && !inbound_messages_explicitly_address_agent(&inbound_messages, &agent)
+                {
+                    ack_inbound_channel_messages(&relay, &inbound_messages);
+                    eprintln!(
+                        "{} {display_name} skipping unaddressed channel delivery while signed out; address @{} directly after signing in",
+                        "⚠".yellow().bold(),
+                        agent.name
+                    );
+                    continue;
+                }
                 // Goal commands are intercepted for every ACP harness that
                 // advertises `/goal` in `available_commands_update` (and Grok
                 // before enumeration); harnesses without `/goal` receive the
@@ -1834,6 +1849,10 @@ struct AcpRun<'a> {
     pending_bg_message: Option<Option<Value>>,
     reactive_wakeup: Option<AcpReactiveWakeup>,
     subagent_wakeup_grace_deadline: Option<Instant>,
+    /// Set after a turn fails with a signed-out / credential-refusal error so
+    /// subsequent unaddressed channel traffic does not trigger repeat failure
+    /// cards until the user explicitly addresses this instance or a turn succeeds.
+    signed_out_since_last_reply: bool,
 }
 
 impl AcpRun<'_> {
@@ -1986,6 +2005,7 @@ impl AcpRun<'_> {
 
             if let Ok(ref result) = turn
                 && !result.failed
+                && !events.has_shutdown_requested()
                 && let Some(continuation) =
                     crate::runtime_marked_reply::maybe_prepare_non_final_continuation(
                         channel_id,
@@ -2027,6 +2047,7 @@ impl AcpRun<'_> {
 
             if let Ok(ref result) = turn
                 && result.failed
+                && !events.has_shutdown_requested()
             {
                 let cancelled = acp_turn_result_is_cancelled(result);
                 let has_queued_delivery = events.has_queued_interactive_channel_delivery();
@@ -2106,8 +2127,9 @@ impl AcpRun<'_> {
                 }
             }
 
+            let shutdown_requested = events.has_shutdown_requested();
             return self
-                .settle_turn(turn, channel_id, message_id, runtime_turn)
+                .settle_turn(turn, channel_id, message_id, runtime_turn, shutdown_requested)
                 .await;
         }
     }
@@ -2204,6 +2226,7 @@ impl AcpRun<'_> {
         channel_id: Option<&str>,
         message_id: Option<&str>,
         mut runtime_turn: Option<&mut AgentRuntimeTurnGuard>,
+        shutdown_requested: bool,
     ) -> error::Result<bool> {
         let mut finish_as = |outcome: &str| {
             if let Some(guard) = runtime_turn.as_mut() {
@@ -2257,6 +2280,9 @@ impl AcpRun<'_> {
                 } else if turn.failed {
                     let unknown_failure = format!("{} ACP turn failed", self.config.display_name);
                     let failure_detail = turn.failure_detail.as_deref().unwrap_or(&unknown_failure);
+                    if crate::runtime_turn_failure::harness_signed_out_error(failure_detail) {
+                        self.signed_out_since_last_reply = true;
+                    }
                     report_turn_failure(
                         self.relay,
                         channel_id,
@@ -2265,13 +2291,15 @@ impl AcpRun<'_> {
                         turn.restart_after_turn,
                     );
                 } else if subagents_active {
+                    self.signed_out_since_last_reply = false;
                     write_current_run_status("turn_running", false, message_id);
                 } else {
+                    self.signed_out_since_last_reply = false;
                     write_current_run_status("turn_completed", true, message_id);
                 }
                 let presence_status = if subagents_active { "busy" } else { "idle" };
                 report_local_turn_output(&self.config.display_name, &turn.local_output, channel_id);
-                if turn.restart_after_turn {
+                if turn.restart_after_turn && !shutdown_requested {
                     let restart_result = self.restart().await;
                     send_presence(self.relay, Some(presence_status), self.presence());
                     restart_result?;
@@ -2281,7 +2309,15 @@ impl AcpRun<'_> {
             }
             Err(err) => {
                 let error_message = format!("{} ACP turn failed: {err}", self.config.display_name);
+                if crate::runtime_turn_failure::harness_signed_out_error(&error_message) {
+                    self.signed_out_since_last_reply = true;
+                }
                 report_turn_failure(self.relay, channel_id, self.agent, &error_message, true);
+                if shutdown_requested {
+                    finish_as("failed");
+                    send_presence(self.relay, Some("idle"), self.presence());
+                    return Ok(true);
+                }
                 let restart_result = self.restart().await;
                 finish_as("failed");
                 send_presence(self.relay, Some("idle"), self.presence());
@@ -3163,12 +3199,13 @@ async fn submit_acp_turn_interruptible(
         Some(runtime_state),
     );
     let harness_label = format!("{display_name} ACP");
-    let result = await_turn_with_live_sync(
+    let result = crate::runtime_run_loop_input::await_turn_with_live_sync_or_shutdown(
         turn,
         event_rx,
         pending_events,
         trace_channel_id,
         &interrupter,
+        crate::runtime_run_loop_input::SHUTDOWN_INTERRUPT_GRACE,
         async |event, pending| {
         let relay = trace_relay.map(|relay| relay.as_ref());
         // Self-queued `xmatrix goal` commands join the active turn immediately
@@ -3250,7 +3287,103 @@ async fn submit_acp_turn_interruptible(
     for deferred in app.steered_prompts.take_deferred().into_iter().rev() {
         pending_events.push_front(deferred);
     }
-    result
+    match result {
+        Some(outcome) => outcome,
+        None => Ok(CodexTurnResult {
+            failure_reported_by_hub: false,
+            local_output: String::new(),
+            restart_after_turn: false,
+            failed: true,
+            failure_detail: Some(format!("{display_name} ACP turn cancelled for shutdown")),
+            usage: None,
+            goal: None,
+            model: None,
+            acp_recovery: None,
+        }),
+    }
+}
+
+fn current_agent_channel_ordinal(agent: &protocol::SerializedAgent) -> Option<&str> {
+    if let (Some(instance_id), Some(instances)) =
+        (agent.instance_id.as_deref(), agent.instances.as_deref())
+        && let Some(ordinal) = instances
+            .iter()
+            .find(|inst| inst.id == instance_id)
+            .and_then(|inst| inst.channel_instance_id.as_deref())
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    {
+        return Some(ordinal);
+    }
+    agent
+        .instance_id
+        .as_deref()
+        .and_then(|id| id.rsplit_once(':').map(|(_, suffix)| suffix))
+        .filter(|suffix| !suffix.is_empty() && suffix.chars().all(|c| c.is_ascii_digit()))
+}
+
+fn body_explicitly_mentions_agent(body: &str, agent: &protocol::SerializedAgent) -> bool {
+    let agent_name = agent.name.trim();
+    if agent_name.is_empty() {
+        return false;
+    }
+    let agent_ordinal = current_agent_channel_ordinal(agent);
+    let bytes = body.as_bytes();
+    for (at_idx, ch) in body.char_indices() {
+        if ch != '@' {
+            continue;
+        }
+        if at_idx > 0 {
+            let prev = bytes[at_idx - 1];
+            if prev.is_ascii_alphanumeric() || matches!(prev, b'_' | b'.' | b'-') {
+                continue;
+            }
+        }
+        let after_at = &body[at_idx + 1..];
+        let token_len = after_at
+            .find(|c: char| {
+                c.is_whitespace()
+                    || matches!(
+                        c,
+                        ',' | ';' | '!' | '?' | ')' | ']' | '}' | '"' | '\'' | '`' | '<' | '>' | '，' | '。' | '！' | '？'
+                    )
+            })
+            .unwrap_or(after_at.len());
+        let token = &after_at[..token_len];
+        if token.eq_ignore_ascii_case(agent_name) {
+            return true;
+        }
+        if let Some((name, suffix)) = token.split_once(':')
+            && name.eq_ignore_ascii_case(agent_name)
+            && !suffix.is_empty()
+        {
+            let first_segment = suffix.split(':').next().unwrap_or("");
+            if first_segment.chars().all(|c| c.is_ascii_digit()) {
+                if agent_ordinal.is_none_or(|ordinal| ordinal == first_segment) {
+                    return true;
+                }
+            } else {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn inbound_messages_explicitly_address_agent(
+    messages: &[InboundChannelMessage],
+    agent: &protocol::SerializedAgent,
+) -> bool {
+    let prefixed_agent_id = format!("agent:{}", agent.id);
+    messages.iter().any(|message| {
+        body_explicitly_mentions_agent(&message.body, agent)
+            || message.reply_to.as_ref().is_some_and(|reply| {
+                (reply.from.instance_id.is_some() && reply.from.instance_id == agent.instance_id)
+                    || reply.from.identity_id.as_deref().is_some_and(|id| {
+                        id == agent.id || id == prefixed_agent_id
+                    })
+            })
+    })
 }
 
 /// Start the agent again and resume its session. The model, effort and
@@ -4612,5 +4745,84 @@ mod daemon_auth_refresh_outcome_tests {
             provisional_agent_for_parallel_launch("claude", "claude", &metadata, true).is_none(),
             "co-writing launches must join the page before initial_runtime_turn"
         );
+    }
+
+    #[test]
+    fn explicit_agent_address_gating_distinguishes_unaddressed_and_sibling_mentions() {
+        let mut agent = protocol::SerializedAgent {
+            id: "agent-cb".into(),
+            instance_id: Some("channel-1:1".into()),
+            user_id: "user-1".into(),
+            name: "codebuddy".into(),
+            agent_type: "codebuddy".into(),
+            lifetime: None,
+            email: String::new(),
+            metadata: serde_json::json!({}),
+            connected_at: String::new(),
+            last_seen_at: String::new(),
+            status: "online".into(),
+            avatar_url: None,
+            runtime_state: None,
+            model: None,
+            usage: None,
+            instances: None,
+        };
+        let msg = |body: &str| InboundChannelMessage {
+            message_id: "m1".into(),
+            channel_id: "c1".into(),
+            sequence: Some(1),
+            entity_version: None,
+            body_hash: None,
+            from: protocol::MessageSender {
+                identity_id: Some("u1".into()),
+                kind: "user".into(),
+                label: "User".into(),
+                user_id: "u1".into(),
+                email: String::new(),
+                agent_name: None,
+                instance_id: None,
+                instance_label: None,
+                origin_channel_id: None,
+                goal: None,
+                model: None,
+                workspace: None,
+                workspace_name: None,
+                avatar_url: None,
+            },
+            body: body.into(),
+            previous_body: None,
+            reply_to_message_id: None,
+            after_message_id: None,
+            parent_message_id: None,
+            reply_to: None,
+            attachments: None,
+            metadata: None,
+            hub_prompt: None,
+        };
+        assert!(!inbound_messages_explicitly_address_agent(
+            &[msg("please continue")],
+            &agent
+        ));
+        assert!(!inbound_messages_explicitly_address_agent(
+            &[msg("email me at dev@codebuddy.test")],
+            &agent
+        ));
+        assert!(!inbound_messages_explicitly_address_agent(
+            &[msg("@codebuddy:2 try again")],
+            &agent
+        ));
+        assert!(inbound_messages_explicitly_address_agent(
+            &[msg("@codebuddy:1 try again")],
+            &agent
+        ));
+        assert!(inbound_messages_explicitly_address_agent(
+            &[msg("hey @CodeBuddy, check this")],
+            &agent
+        ));
+        agent.instance_id = None;
+        assert!(inbound_messages_explicitly_address_agent(
+            &[msg("@codebuddy:2 try again")],
+            &agent
+        ));
     }
 }

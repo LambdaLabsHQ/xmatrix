@@ -827,59 +827,62 @@ async fn queued_self_reconfigure_continuation_matrix() {
     ));
 }
 
+struct RecordingInterrupter {
+    can_steer: bool,
+    live_sync: bool,
+    parked_questions: bool,
+    queue_edit_steer: bool,
+    steered: Arc<std::sync::Mutex<Vec<String>>>,
+    interrupted: Arc<std::sync::Mutex<bool>>,
+    questions_cancelled: Arc<std::sync::Mutex<bool>>,
+    cancel_reason: Arc<std::sync::Mutex<Option<String>>>,
+}
+
+impl crate::ActiveTurnInterrupter for RecordingInterrupter {
+    fn can_steer(&self) -> bool {
+        self.can_steer
+    }
+    fn has_parked_questions(&self) -> bool {
+        self.parked_questions
+    }
+    fn supports_live_sync_nudge(&self) -> bool {
+        self.live_sync
+    }
+    fn queues_edit_steer_until_turn_end(&self) -> bool {
+        self.queue_edit_steer
+    }
+    async fn answer_question(
+        &self,
+        _reply: &crate::runtime_harness_questions::QuestionnaireReply,
+    ) -> bool {
+        false
+    }
+    async fn cancel_questions_with_reason(&self, reason: Option<&str>) {
+        *self.questions_cancelled.lock().unwrap() = true;
+        *self.cancel_reason.lock().unwrap() = reason.map(str::to_string);
+    }
+    async fn steer_active_turn_blocks(
+        &self,
+        blocks: Vec<serde_json::Value>,
+    ) -> crate::error::Result<bool> {
+        let text = blocks
+            .first()
+            .and_then(|value| value["text"].as_str())
+            .unwrap_or_default()
+            .to_string();
+        self.steered.lock().unwrap().push(text);
+        Ok(true)
+    }
+    async fn interrupt_active_turn(&self) -> crate::error::Result<()> {
+        *self.interrupted.lock().unwrap() = true;
+        Ok(())
+    }
+}
+
 #[tokio::test]
 async fn active_turn_steers_local_control_failure_and_edit_cases() {
     use std::sync::Mutex;
     use xmatrix_cli_core::page_co_write::PageCoWriteEvent;
-
-    struct RecordingInterrupter {
-        can_steer: bool,
-        live_sync: bool,
-        parked_questions: bool,
-        queue_edit_steer: bool,
-        steered: Arc<Mutex<Vec<String>>>,
-        interrupted: Arc<Mutex<bool>>,
-        questions_cancelled: Arc<Mutex<bool>>,
-    }
-    impl crate::ActiveTurnInterrupter for RecordingInterrupter {
-        fn can_steer(&self) -> bool {
-            self.can_steer
-        }
-        fn has_parked_questions(&self) -> bool {
-            self.parked_questions
-        }
-        fn supports_live_sync_nudge(&self) -> bool {
-            self.live_sync
-        }
-        fn queues_edit_steer_until_turn_end(&self) -> bool {
-            self.queue_edit_steer
-        }
-        async fn answer_question(
-            &self,
-            _reply: &crate::runtime_harness_questions::QuestionnaireReply,
-        ) -> bool {
-            false
-        }
-        async fn cancel_questions_with_reason(&self, _reason: Option<&str>) {
-            *self.questions_cancelled.lock().unwrap() = true;
-        }
-        async fn steer_active_turn_blocks(
-            &self,
-            blocks: Vec<serde_json::Value>,
-        ) -> crate::error::Result<bool> {
-            let text = blocks
-                .first()
-                .and_then(|value| value["text"].as_str())
-                .unwrap_or_default()
-                .to_string();
-            self.steered.lock().unwrap().push(text);
-            Ok(true)
-        }
-        async fn interrupt_active_turn(&self) -> crate::error::Result<()> {
-            *self.interrupted.lock().unwrap() = true;
-            Ok(())
-        }
-    }
 
     let agent = test_serialized_agent("antigravity");
     let runtime_state = crate::AgentRuntimeStateTracker::new("test");
@@ -908,6 +911,7 @@ async fn active_turn_steers_local_control_failure_and_edit_cases() {
                 steered: steered.clone(),
                 interrupted: interrupted.clone(),
                 questions_cancelled: Arc::new(Mutex::new(false)),
+                cancel_reason: Arc::new(Mutex::new(None)),
             },
             None,
             Some("channel"),
@@ -986,6 +990,7 @@ async fn active_turn_steers_local_control_failure_and_edit_cases() {
                 steered: steered.clone(),
                 interrupted: interrupted.clone(),
                 questions_cancelled: questions_cancelled.clone(),
+                cancel_reason: Arc::new(Mutex::new(None)),
             },
             None,
             Some("channel"),
@@ -1006,4 +1011,88 @@ async fn active_turn_steers_local_control_failure_and_edit_cases() {
         assert_eq!(*interrupted.lock().unwrap(), interrupted_exp, "v{version}");
         assert!(*questions_cancelled.lock().unwrap(), "v{version}");
     }
+}
+
+#[tokio::test]
+async fn shutdown_requested_interrupts_active_turn_and_bounds_unresponsive_harness() {
+    let agent = test_serialized_agent("opencode");
+    let runtime_state = crate::AgentRuntimeStateTracker::for_current_run("opencode");
+    let interrupted = Arc::new(Mutex::new(false));
+    let questions_cancelled = Arc::new(Mutex::new(false));
+    let cancel_reason = Arc::new(Mutex::new(None));
+    let interrupter = RecordingInterrupter {
+        can_steer: false,
+        live_sync: false,
+        parked_questions: true,
+        queue_edit_steer: false,
+        steered: Arc::new(Mutex::new(Vec::new())),
+        interrupted: interrupted.clone(),
+        questions_cancelled: questions_cancelled.clone(),
+        cancel_reason: cancel_reason.clone(),
+    };
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut pending = VecDeque::new();
+    let mut images = Vec::new();
+    let shutdown_event = AgentInstanceConnectionEvent::Server(
+        AgentInstanceServerMessage::ShutdownRequested {
+            reason: Some("launch cancelled before connect".into()),
+        },
+    );
+    tx.send(shutdown_event).unwrap();
+
+    // Even if the underlying harness ignores session/cancel and never resolves,
+    // the bounded grace window aborts the turn and leaves ShutdownRequested in
+    // `pending` so the outer run loop tears down cleanly.
+    let outcome: Option<()> = tokio::time::timeout(
+        Duration::from_secs(1),
+        crate::runtime_run_loop_input::await_turn_with_live_sync_or_shutdown(
+            std::future::pending::<()>(),
+            &mut rx,
+            &mut pending,
+            Some("channel"),
+            &interrupter,
+            Duration::from_millis(40),
+            async |event, pending_q| {
+                crate::handle_active_turn_event(
+                    event,
+                    &interrupter,
+                    None,
+                    Some("channel"),
+                    &agent,
+                    &runtime_state,
+                    &None,
+                    false,
+                    "OpenCode ACP",
+                    None,
+                    None,
+                    pending_q,
+                    &mut images,
+                    |text, _, _| vec![serde_json::json!({ "type": "text", "text": text })],
+                )
+                .await
+            },
+        ),
+    )
+    .await
+    .expect("shutdown grace must abort an unresponsive active turn promptly");
+    assert_eq!(outcome, None);
+    assert!(
+        *interrupted.lock().unwrap(),
+        "ShutdownRequested must call interrupt_active_turn"
+    );
+    assert!(*questions_cancelled.lock().unwrap());
+    assert_eq!(
+        cancel_reason.lock().unwrap().as_deref(),
+        Some("shutdown"),
+        "ShutdownRequested must cancel parked questions with shutdown reason"
+    );
+    assert!(
+        matches!(
+            pending.front(),
+            Some(AgentInstanceConnectionEvent::Server(
+                AgentInstanceServerMessage::ShutdownRequested { .. }
+            ))
+        ),
+        "ShutdownRequested must remain queued for the outer run loop to exit"
+    );
 }

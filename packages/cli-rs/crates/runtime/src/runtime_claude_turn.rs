@@ -17,7 +17,7 @@ use crate::runtime_claude_stream_session::ClaudeStreamSession;
 use crate::runtime_claude_stream_session::ClaudeTurnStatus;
 use crate::{
     GoalCommand, ImageBlockShape, JsonExt, LocalImageFiles, PresencePatch,
-    agent_instance_connection, await_turn_with_live_sync, clean_run_effort, clean_run_model,
+    agent_instance_connection, clean_run_effort, clean_run_model,
     config, error, handle_active_turn_event, materialize_local_image_files, merge_llm_usage,
     prompt_content_blocks, protocol, resume_session_path, send_llm_trace_with_source,
     send_presence, trace_attachment_summaries,
@@ -171,12 +171,13 @@ pub(crate) async fn run_claude_stream_turn(
             let active_effort = active_presentation.current_effort;
             crate::runtime_turn_timing::record_prompt_sent();
             let turn = session.submit_turn(&active_prompt, content_blocks, &channel_id);
-            await_turn_with_live_sync(
+            crate::runtime_run_loop_input::await_turn_with_live_sync_or_shutdown(
                 turn,
                 event_rx,
                 pending_events,
                 Some(channel_id.as_str()),
                 &interrupter,
+                crate::runtime_run_loop_input::SHUTDOWN_INTERRUPT_GRACE,
                 async |event, pending| {
                     handle_active_turn_event(
                         event,
@@ -212,6 +213,12 @@ pub(crate) async fn run_claude_stream_turn(
                 },
             )
             .await
+            .unwrap_or_else(|| crate::runtime_claude_stream_session::ClaudeStreamOutcome {
+                answer: String::new(),
+                usage: None,
+                status: ClaudeTurnStatus::Interrupted,
+                usage_limit: None,
+            })
         };
 
         let gate_exhausted =
@@ -296,6 +303,7 @@ pub(crate) async fn run_claude_stream_turn(
         .await;
 
         if turn_completed
+            && !crate::runtime_run_loop_input::has_queued_shutdown(event_rx, pending_events)
             && let Some(continuation) =
                 crate::runtime_marked_reply::maybe_prepare_non_final_continuation(
                     Some(channel_id.as_str()),
