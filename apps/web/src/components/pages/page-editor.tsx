@@ -75,7 +75,7 @@ import { LocalHumanEditorCursor } from "./local-human-editor-cursor";
 import { resolveWorkingCursorColor } from "../dashboard/working-cursor-state";
 import type { ReadGitHubFile } from "./page-github-file-embeds";
 import {
-  insertPageMediaFiles, PAGE_MEDIA_ACCEPT, resolvePageFileDownloadHref, type LocalMedia, type PageMediaInsertAt, type PageMediaUrl, type UploadPageMedia,
+  insertPageMediaFiles, PAGE_MEDIA_ACCEPT, pageMediaOwnKey, resolvePageFileDownloadHref, type LocalMedia, type PageMediaInsertAt, type PageMediaUrl, type UploadPageMedia,
 } from "./page-media";
 import { referencesKey, type PageReferenceTargets } from "./page-reference-chips";
 import type { PageCommentComposerContext, PageCommentText } from "./page-comment-box";
@@ -1061,7 +1061,9 @@ export function PageEditor(props: PageEditorProps) {
         if (this.isDestroyed || imeGuard.deferTransaction(tr, this, PAGE_DEFERRABLE_IME_KEYS)) return;
         const applied = applyDocumentTransaction(this, tr);
         if (!applied) return;
-        if (applied.docChanged || applied.selectionSet) localCursorSyncRef.current?.();
+        if (applied.docChanged || applied.selectionSet || applied.transactions.some((a) => a.getMeta(pageMediaOwnKey) !== undefined)) {
+          localCursorSyncRef.current?.();
+        }
         if (applied.docChanged) {
           readBlocks(this);
           const nextDoc = this.state.doc;

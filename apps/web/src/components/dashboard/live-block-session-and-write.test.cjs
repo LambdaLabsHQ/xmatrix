@@ -403,11 +403,22 @@ test("live-block-media-insert splits paragraphs, headings, lists, blockquotes, a
       ["ul:[one]", "img:attachment:u1", "ul:[two|three]"],
     ],
     [stateAt(doc(n.blockquote.create(null, [p(t("quote part"))])), 7), IMG, undefined, ["blockquote:quote", "img:attachment:u1", "blockquote: part"]],
+    // Media pasted before another media-only paragraph or leaf node creates an editable paragraph between them.
+    [stateAt(doc(p(), p(n.image.create({ src: "attachment:old", alt: "old.png" }))), 1), IMG, undefined, ["img:attachment:u1", "paragraph:", "img:attachment:old"]],
+    [stateAt(doc(p(t("Lead")), p(n.image.create({ src: "attachment:old", alt: "old.mp4" }))), 5), IMG, undefined, ["paragraph:Lead", "img:attachment:u1", "paragraph:", "img:attachment:old"]],
+    [stateAt(doc(p(n.image.create({ src: "attachment:old", alt: "old.mp4" }))), 1), IMG, undefined, ["img:attachment:u1", "paragraph:", "img:attachment:old"]],
+    [stateAt(doc(n.horizontal_rule.create(), p(t("End"))), 2), IMG, 0, ["img:attachment:u1", "paragraph:", "horizontal_rule:", "paragraph:End"]],
   ];
   for (const [st, items, at, expected] of cases) {
     const next = st.apply(buildLiveBlockMediaInsertTransaction(st, items, at));
     assert.deepEqual(summarize(next.doc), expected);
+    assert.ok(next.selection instanceof TextSelection && next.selection.empty, "caret must be collapsed text selection after media insert");
+    assert.equal(next.selection.$from.parent.isTextblock, true, "caret must land in an editable textblock after media insert");
   }
+  const beforeMediaNext = stateAt(doc(p(n.image.create({ src: "attachment:old", alt: "old.mp4" }))), 1);
+  const beforeMediaRes = beforeMediaNext.apply(buildLiveBlockMediaInsertTransaction(beforeMediaNext, IMG));
+  assert.equal(beforeMediaRes.selection.from, 4);
+  assert.equal(beforeMediaRes.selection.$from.parent.content.size, 0);
   const splitDoc = stateAt(doc(p(t("Hello world"))), 6).apply(buildLiveBlockMediaInsertTransaction(stateAt(doc(p(t("Hello world"))), 6), IMG)).doc;
   const sent = sentPictures({ body: editableMarkdownOf(splitDoc), selections: [] }, (ref) => (ref === "u1" ? 1 : undefined));
   assert.ok(sent.body.indexOf("Hello") < sent.body.indexOf("attachment:1") && sent.body.indexOf("attachment:1") < sent.body.indexOf("world"));
@@ -417,6 +428,7 @@ test("live-block-media-insert splits paragraphs, headings, lists, blockquotes, a
   const read = (rel) => fs.readFileSync(path.join(__dirname, rel), "utf8");
   const viewSrc = read("live-block-view.ts");
   assert.ok(viewSrc.includes("buildLiveBlockMediaInsertTransaction(") && !viewSrc.includes("$from.after(1)"));
+  assert.ok(viewSrc.includes("recommitFocusedSelection(view.dom)") && viewSrc.includes("localCursorSyncRef.current?.()"));
   assert.ok(viewSrc.includes("dropView.posAtCoords({ left: event.clientX, top: event.clientY })"));
   const dzSrc = read("composer-attachment-drop-zone.tsx");
   assert.ok(dzSrc.includes("if (event.defaultPrevented)") && dzSrc.includes("entry.canAccept(event.target, point)"));

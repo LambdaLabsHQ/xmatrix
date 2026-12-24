@@ -1,5 +1,5 @@
 import type { Node as DocNode } from "prosemirror-model";
-import { PluginKey, TextSelection, type EditorState, type Transaction } from "prosemirror-state";
+import { PluginKey, Selection, TextSelection, type EditorState, type Transaction } from "prosemirror-state";
 import { Decoration, DecorationSet } from "prosemirror-view";
 import { pageSchema } from "@xmatrix/protocol/page-document";
 
@@ -42,15 +42,18 @@ export function pageMediaOwnSpec() {
       return [];
     },
     apply(tr: Transaction, pending: PendingMediaPlaceholder[]): PendingMediaPlaceholder[] {
+      const meta = tr.getMeta(pageMediaOwnKey) as PendingMediaMeta | undefined;
+      // Keep pending media before text typed immediately after paste (`assoc = -1`),
+      // while letting remaining concurrent uploads advance past a just-committed image (`assoc = 1`).
+      const assoc = meta?.kind === "remove" ? 1 : -1;
       const next = tr.docChanged
         ? pending.map((item) => ({
             ...item,
             pos: item.atEnd
               ? tr.doc.content.size
-              : Math.max(0, Math.min(tr.mapping.map(item.pos, 1), tr.doc.content.size)),
+              : Math.max(0, Math.min(tr.mapping.map(item.pos, assoc), tr.doc.content.size)),
           }))
         : pending;
-      const meta = tr.getMeta(pageMediaOwnKey) as PendingMediaMeta | undefined;
       if (!meta) return next;
       if (meta.kind === "add") {
         return [...next, ...meta.items];
@@ -66,8 +69,14 @@ export function pageMediaOwnSpec() {
 export function addPendingMediaPlaceholders(
   state: EditorState,
   items: readonly PendingMediaPlaceholder[],
+  selectionPos?: number,
 ): Transaction {
-  return state.tr.setMeta(pageMediaOwnKey, { kind: "add", items } satisfies PendingMediaMeta);
+  const tr = state.tr.setMeta(pageMediaOwnKey, { kind: "add", items } satisfies PendingMediaMeta);
+  if (selectionPos !== undefined) {
+    const clamped = Math.max(0, Math.min(selectionPos, tr.doc.content.size));
+    tr.setSelection(TextSelection.near(tr.doc.resolve(clamped), 1)).scrollIntoView();
+  }
+  return tr;
 }
 
 export function updatePendingMediaProgress(
@@ -120,7 +129,9 @@ export function buildPendingMediaDecorations(state: EditorState): DecorationSet 
         frame.append(el);
         return frame;
       },
-      { side: 1, ignoreSelection: true, key: `pending-media:${item.id}:${item.progress}` },
+      // `side: -1` places the uploading preview before the caret at `pos` so the
+      // cursor immediately sits at the next editable position after the media.
+      { side: -1, ignoreSelection: true, key: `pending-media:${item.id}:${item.progress}` },
     );
   });
   return DecorationSet.create(state.doc, widgets);
@@ -154,6 +165,48 @@ function targetsRange(span: { pos: number; end: number }, from: number, to: numb
 }
 
 /**
+ * Resolves where a pasted/dropped/picked page media placeholder and its immediate
+ * post-paste caret should land before the upload commits into `Y.Doc`.
+ */
+export function resolvePendingMediaTarget(
+  doc: DocNode,
+  selection: Selection,
+  at: number | null | "end",
+): { readonly pos: number; readonly atEnd: boolean; readonly selectionPos: number } {
+  if (at === "end") {
+    return { pos: doc.content.size, atEnd: true, selectionPos: Selection.atEnd(doc).from };
+  }
+  const rawFrom = at === null ? selection.from : Math.max(0, Math.min(at, doc.content.size));
+  const rawTo = at === null ? selection.to : rawFrom;
+  const firstH1 = findFirstTitleHeading(doc);
+  if (firstH1 && targetsRange(firstH1, rawFrom, rawTo)) {
+    const nextChild = firstH1.index + 1 < doc.childCount ? doc.child(firstH1.index + 1) : null;
+    if (nextChild && nextChild.type === pageSchema.nodes.paragraph && nextChild.content.size === 0) {
+      const insidePos = firstH1.end + 1;
+      return { pos: insidePos, atEnd: false, selectionPos: insidePos };
+    }
+    const selectionPos = firstH1.end < doc.content.size
+      ? TextSelection.near(doc.resolve(firstH1.end), 1).from
+      : Selection.atEnd(doc).from;
+    return { pos: firstH1.end, atEnd: false, selectionPos };
+  }
+  return {
+    pos: rawFrom,
+    atEnd: false,
+    selectionPos: TextSelection.near(doc.resolve(rawFrom), 1).from,
+  };
+}
+
+/** True when the user's caret is still sitting at the placeholder's post-paste position. */
+export function isSelectionAtPendingMedia(state: EditorState, placeholder: PendingMediaPlaceholder): boolean {
+  if (!state.selection.empty) return false;
+  const expectedPos = placeholder.atEnd
+    ? Selection.atEnd(state.doc).from
+    : TextSelection.near(state.doc.resolve(Math.max(0, Math.min(placeholder.pos, state.doc.content.size))), 1).from;
+  return state.selection.from === expectedPos;
+}
+
+/**
  * Builds the ProseMirror transaction inserting pasted/dropped media nodes.
  * When the target lands inside the document's opening title `<h1>`, redirects
  * the media into a body paragraph directly below the title heading so raw
@@ -163,17 +216,20 @@ export function buildPageMediaInsertTransaction(
   state: EditorState,
   imageNodes: readonly DocNode[],
   at: number | null | "end",
+  options?: { readonly preserveMovedSelection?: boolean },
 ): { tr: Transaction; range: { from: number; to: number } } {
   const insertedSize = imageNodes.reduce((sum, node) => sum + node.nodeSize, 0);
+  const moveSelection = !options?.preserveMovedSelection;
   if (at === "end") {
     const endPos = state.doc.content.size;
     const paragraph = pageSchema.nodes.paragraph.create(null, imageNodes);
-    return {
-      tr: state.tr.insert(endPos, paragraph),
-      range: { from: endPos, to: endPos },
-    };
+    const tr = state.tr.insert(endPos, paragraph);
+    if (moveSelection) {
+      tr.setSelection(TextSelection.near(tr.doc.resolve(endPos + 1 + insertedSize)));
+    }
+    return { tr, range: { from: endPos, to: endPos } };
   }
-  const insertAt = at === null ? null : Math.min(at, state.doc.content.size);
+  const insertAt = at === null ? null : Math.max(0, Math.min(at, state.doc.content.size));
   const targetFrom = insertAt ?? state.selection.from;
   const targetTo = insertAt ?? state.selection.to;
   const firstH1 = findFirstTitleHeading(state.doc);
@@ -182,18 +238,28 @@ export function buildPageMediaInsertTransaction(
     if (nextChild && nextChild.type === pageSchema.nodes.paragraph && nextChild.content.size === 0) {
       const insidePos = firstH1.end + 1;
       const tr = state.tr.insert(insidePos, imageNodes);
-      tr.setSelection(TextSelection.near(tr.doc.resolve(insidePos + insertedSize)));
+      if (moveSelection) tr.setSelection(TextSelection.near(tr.doc.resolve(insidePos + insertedSize)));
       return { tr, range: { from: insidePos, to: insidePos } };
     }
     const insertPos = firstH1.end;
     const paragraph = pageSchema.nodes.paragraph.create(null, imageNodes);
     const tr = state.tr.insert(insertPos, paragraph);
-    tr.setSelection(TextSelection.near(tr.doc.resolve(insertPos + 1 + insertedSize)));
+    if (moveSelection) tr.setSelection(TextSelection.near(tr.doc.resolve(insertPos + 1 + insertedSize)));
     return { tr, range: { from: insertPos, to: insertPos } };
+  }
+  if (insertAt !== null && state.doc.resolve(insertAt).depth === 0) {
+    const paragraph = pageSchema.nodes.paragraph.create(null, imageNodes);
+    const tr = state.tr.insert(insertAt, paragraph);
+    if (moveSelection) tr.setSelection(TextSelection.near(tr.doc.resolve(insertAt + 1 + insertedSize)));
+    return { tr, range: { from: insertAt, to: insertAt } };
   }
   const tr = insertAt === null
     ? state.tr.replaceWith(state.selection.from, state.selection.to, imageNodes)
     : state.tr.insert(insertAt, imageNodes);
+  if (moveSelection) {
+    const afterPos = Math.min((insertAt ?? state.selection.from) + insertedSize, tr.doc.content.size);
+    tr.setSelection(TextSelection.near(tr.doc.resolve(afterPos)));
+  }
   const range = insertAt === null
     ? { from: state.selection.from, to: state.selection.to }
     : { from: insertAt, to: insertAt };
