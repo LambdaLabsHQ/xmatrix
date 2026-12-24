@@ -361,10 +361,19 @@ test("channel-activity work/PR normalization, retired plans, lines, and command 
   assert.equal(handoffDone.problem?.handoff?.status, "handed_off");
   assert.equal(handoffDone.problem?.handoff?.successorName, "Codex");
   assert.equal(handoffDone.problem?.retryId, "a".repeat(64));
-  // Out-of-order replay of handing_off must never downgrade handed_off.
+  // Out-of-order replay of handing_off or failed must never downgrade handed_off.
   const noRegress = P.mergeCommandResults(handoffDone, handoffStart);
   assert.equal(noRegress.problem?.handoff?.status, "handed_off");
   assert.equal(noRegress.problem?.handoff?.successorInstanceId, "ch:2");
+  const handoffFailed = P.mergeCommandResult(undefined, "ann-h", {
+    problem: {
+      count: 1,
+      handoff: { status: "failed", mode: "auto", source: "@antigravity:1", reasonCode: "lifecycle_source_not_found", at: "2026-12-24T16:00:09Z" },
+    },
+  });
+  const noRegressFailed = P.mergeCommandResults(handoffDone, handoffFailed);
+  assert.equal(noRegressFailed.problem?.handoff?.status, "handed_off");
+  assert.equal(noRegressFailed.problem?.handoff?.successorInstanceId, "ch:2");
 });
 
 test("invocation-failure refusal notices, parsers, and message-preview formatting", () => {

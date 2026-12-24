@@ -212,6 +212,23 @@ const NO_SUCCESSOR_CODES = new Set(["registration_quota_exhausted", "registratio
   "registration_model_unavailable", "registration_effort_unavailable", "registration_parameter_unavailable",
   "registration_capability_unavailable", "registration_directory_unavailable", "invalid_registration_repository"]);
 
+/** Expected operational refusal codes when Hub attempts an automatic usage-limit handoff (warn, never Sentry error). */
+export const EXPECTED_USAGE_LIMIT_HANDOFF_REFUSAL_CODES = new Set([
+  ...USAGE_LIMIT_RECOVERY_REFUSAL_CODES,
+  ...NO_SUCCESSOR_CODES,
+  "handoff_kept_quota_exhausted",
+  "handoff_kept_placement_quota_exhausted",
+  "handoff_kept_placement",
+  "handoff_kept_unavailable",
+  "handoff_same_agent",
+  "handoff_location_conflict",
+  "handoff_source_not_transferable",
+  "handoff_source_stop_unavailable",
+  "handoff_source_stop_pending",
+  "lifecycle_source_not_found",
+  "instance_not_found",
+]);
+
 /**
  * The successor's launch conditions, checked before the source stops: the
  * source's machine when a successor can start there, else the authored

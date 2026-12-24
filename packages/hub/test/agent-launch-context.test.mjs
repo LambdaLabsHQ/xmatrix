@@ -11,6 +11,7 @@ import {
   renderLinkedPages,
 } from "../src/agent-launch-context.ts";
 import { recordProblemHandoffForInstance, recordRepeatedAgentProblem, updateAgentProblem } from "../src/agent-problem-notice.ts";
+import { classifyUsageLimitHandoffOutcome } from "../src/runtime-transport/postgres-agent-instance-port.ts";
 import { signedOutTurn } from "../src/agent-signed-out-turn.ts";
 import { machineRunFailureNoticeCommand, signedOutStartNoticeCommand } from "../src/machine-run-failure-notice.ts";
 import { appendNoticeWithReplyFallback, stalledTurnNotice } from "../src/runtime-transport/agent-stalled-turn-notice.ts";
@@ -149,9 +150,17 @@ test("repeated problem notices, turn-failure notices, signed-out turns, and stal
   assert.equal(hf.pushes.length, 1);
   assert.equal(await updateAgentProblem({}, hSrc, { handoff: handed }, hf.deps), true);
   assert.equal(hf.anchor.commandResult.problem.handoff.successorName, "Codex");
-  // Stale handing_off never downgrades handed_off.
+  // Stale handing_off or replay failed never downgrades handed_off.
   assert.equal(await updateAgentProblem({}, hSrc, { handoff: handing }, hf.deps), true);
+  assert.equal(await updateAgentProblem({}, hSrc, { handoff: { status: "failed", mode: "auto", source: "@antigravity:1", reasonCode: "lifecycle_source_not_found", at: "2026-12-24T16:00:09Z" } }, hf.deps), true);
   assert.equal(hf.anchor.commandResult.problem.handoff.status, "handed_off");
+  // Outcome classifier: 200 ok without handoff entry is noop; expected refusal codes warn instead of error.
+  assert.equal(classifyUsageLimitHandoffOutcome({ status: 200, body: { ok: true, applied: [{ kind: "handoff", target: "antigravity:160", status: "queued", detail: "Codex" }] } }).kind, "handed_off");
+  assert.equal(classifyUsageLimitHandoffOutcome({ status: 200, body: { ok: true, applied: [] } }).kind, "noop");
+  assert.deepEqual(classifyUsageLimitHandoffOutcome({ status: 200, body: { ok: false, applied: [{ kind: "handoff", target: "antigravity:160", status: "error", code: "handoff_source_stop_unavailable" }] } }), { kind: "failed", code: "handoff_source_stop_unavailable", expectedRefusal: true });
+  assert.deepEqual(classifyUsageLimitHandoffOutcome({ status: 200, body: { ok: false, applied: [{ kind: "handoff", target: "antigravity:160", status: "error", code: "lifecycle_source_not_found" }] } }), { kind: "failed", code: "lifecycle_source_not_found", expectedRefusal: true });
+  assert.deepEqual(classifyUsageLimitHandoffOutcome({ status: 200, body: { ok: false, applied: [{ kind: "handoff", target: "antigravity:160", status: "error", code: "registration_machine_unavailable" }] } }), { kind: "failed", code: "registration_machine_unavailable", expectedRefusal: true });
+  assert.deepEqual(classifyUsageLimitHandoffOutcome({ status: 403, body: { ok: false, applied: [], code: "channel_write_forbidden" } }), { kind: "failed", code: "channel_write_forbidden", expectedRefusal: false });
   // Manual handoff via recordProblemHandoffForInstance updates open usage_limited card in place.
   const hfManual = mkProbFixture(usageCmd);
   assert.equal(await recordProblemHandoffForInstance({}, {
