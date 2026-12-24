@@ -686,3 +686,127 @@ test("revocation stop reconciliation: state machine, serialization, pass budget,
   assert.equal(releases, 1);
   assert.deepEqual(slow.settlements.map((s) => s.errorCode), intents.map(() => "registration_stop_deferred:registration_stop_timeout"));
 });
+
+test("stale-source launch dispatch retries surviving summons on live edits without duplicating or leaking removed summons", async (t) => {
+  // 1) Top-level invocation_selection_stale retries against latest edited body with versioned commandId.
+  const calls = [];
+  const dispatched = [];
+  const res = await dispatchRegistrationLaunchesAfterMessage(
+    { env: {}, channelId: "ch", messageId: "m-live", body: "@machine:Laptop 去操作", actorUserId: "caller" },
+    {
+      launch: async (req) => {
+        calls.push({ commandId: req.commandId, body: req.body, allowedSummonTexts: req.allowedSummonTexts });
+        if (calls.length === 1) throw new ControlError("invocation_selection_stale", 409, "Invocation source has changed");
+        return { selectionCount: 1, prepared: [{ launchId: "l-v2" }], rejected: [] };
+      },
+      readLatestMessage: async () => ({ body: "@machine:Laptop 去操作拿到吧", entityVersion: 2 }),
+      dispatchPrepared: async ({ launchIds }) => { dispatched.push(...launchIds); },
+      refreshQuota: async () => undefined,
+    },
+  );
+  assert.deepEqual(calls, [
+    { commandId: "registration-launch:m-live", body: "@machine:Laptop 去操作", allowedSummonTexts: undefined },
+    { commandId: "registration-launch:m-live:v2", body: "@machine:Laptop 去操作拿到吧", allowedSummonTexts: ["@machine:Laptop"] },
+  ]);
+  assert.deepEqual(dispatched, ["l-v2"]);
+  assert.deepEqual(res, { selectionCount: 1, prepared: [{ launchId: "l-v2" }], rejected: [] });
+
+  // 2) Partial multi-summon mid-routing registration_source_changed retries only the stale summon.
+  const partialCalls = [];
+  const partialDispatched = [];
+  const partial = await dispatchRegistrationLaunchesAfterMessage(
+    { env: {}, channelId: "ch", messageId: "m-multi", body: "@codex @machine:Laptop 去操作", actorUserId: "caller" },
+    {
+      launch: async (req) => {
+        partialCalls.push({ commandId: req.commandId, body: req.body, allowedSummonTexts: req.allowedSummonTexts });
+        if (partialCalls.length === 1) {
+          return {
+            selectionCount: 2,
+            prepared: [{ launchId: "l-codex" }],
+            rejected: [{ selectionIndex: 1, code: "registration_source_changed", sourceMention: "@machine:Laptop" }],
+          };
+        }
+        return { selectionCount: 2, prepared: [{ launchId: "l-laptop" }], rejected: [] };
+      },
+      readLatestMessage: async () => ({ body: "@codex @machine:Laptop 去操作拿到吧", entityVersion: 2 }),
+      dispatchPrepared: async ({ launchIds }) => { partialDispatched.push(...launchIds); },
+      refreshQuota: async () => undefined,
+    },
+  );
+  assert.deepEqual(partialCalls, [
+    { commandId: "registration-launch:m-multi", body: "@codex @machine:Laptop 去操作", allowedSummonTexts: undefined },
+    { commandId: "registration-launch:m-multi:v2", body: "@codex @machine:Laptop 去操作拿到吧", allowedSummonTexts: ["@machine:Laptop"] },
+  ]);
+  assert.deepEqual(partialDispatched, ["l-codex", "l-laptop"]);
+  assert.deepEqual(partial, { selectionCount: 2, prepared: [{ launchId: "l-codex" }, { launchId: "l-laptop" }], rejected: [] });
+
+  // 3) Removing or replacing the summon stops silently with zero retries and zero rejections.
+  for (const editedBody of ["算了不用了", "@machine:Workstation 去操作"]) {
+    let attempts = 0;
+    const silent = await dispatchRegistrationLaunchesAfterMessage(
+      { env: {}, channelId: "ch", messageId: "m-removed", body: "@machine:Laptop 去操作", actorUserId: "caller" },
+      {
+        launch: async () => {
+          attempts += 1;
+          throw new ControlError("invocation_selection_stale", 409, "Invocation source has changed");
+        },
+        readLatestMessage: async () => ({ body: editedBody, entityVersion: 2 }),
+        refreshQuota: async () => undefined,
+      },
+    );
+    assert.equal(attempts, 1);
+    assert.deepEqual(silent, { selectionCount: 0, prepared: [], rejected: [] });
+  }
+
+  // 4) Deleted/unchanged source fails closed by rethrowing invocation_selection_stale; retries stay bounded at 2.
+  for (const latest of [null, { body: "@machine:Laptop 去操作", entityVersion: 1 }]) {
+    await assert.rejects(
+      dispatchRegistrationLaunchesAfterMessage(
+        { env: {}, channelId: "ch", messageId: "m-fail", body: "@machine:Laptop 去操作", actorUserId: "caller" },
+        {
+          launch: async () => { throw new ControlError("invocation_selection_stale", 409, "Invocation source has changed"); },
+          readLatestMessage: async () => latest,
+        },
+      ),
+      (err) => err instanceof ControlError && err.code === "invocation_selection_stale",
+    );
+  }
+  let version = 1;
+  let boundedAttempts = 0;
+  await assert.rejects(
+    dispatchRegistrationLaunchesAfterMessage(
+      { env: {}, channelId: "ch", messageId: "m-bound", body: "@machine:Laptop v1", actorUserId: "caller" },
+      {
+        launch: async () => {
+          boundedAttempts += 1;
+          throw new ControlError("invocation_selection_stale", 409, "Invocation source has changed");
+        },
+        readLatestMessage: async () => ({ body: `@machine:Laptop v${++version}`, entityVersion: version }),
+      },
+    ),
+    (err) => err instanceof ControlError && err.code === "invocation_selection_stale",
+  );
+  assert.equal(boundedAttempts, 3);
+
+  // 5) executeRegistrationLaunchDispatch does not persist routing rejections for stale-source codes.
+  const recordedWrites = [];
+  t.mock.method(PostgresRegistrationLaunchRepository.prototype, "dispatchFromMessage", async () => ({
+    selectionCount: 1,
+    prepared: [],
+    rejected: [{ selectionIndex: 0, sourceMention: "@machine:Laptop", code: "invocation_selection_stale" }],
+  }));
+  const database = placedChannelDirectory((query) => {
+    if (query.name === "runtime_replay_upsert_v1") {
+      recordedWrites.push(query);
+      return [];
+    }
+    return undefined;
+  });
+  const staleExec = await executeRegistrationLaunchDispatch({
+    database, directory: database, commandId: "dispatch-stale", actorUserId: "caller",
+    channelId: "channel", sourceMessageId: "message", body: "@machine:Laptop 去操作",
+  });
+  assert.equal(recordedWrites.length, 0);
+  assert.equal(staleExec.rejected.length, 1);
+  assert.equal(staleExec.rejected[0].code, "invocation_selection_stale");
+});
