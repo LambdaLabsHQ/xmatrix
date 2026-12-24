@@ -703,6 +703,148 @@ test("ChannelDocumentSession hydrates sections, refuses readonly edits, appends 
     assert.deepEqual(sess.currentHead.sections.map((sec) => sec.blockId), ["agent-1", "b1", "agent-mid", "agent-2"]);
     assert.equal(readShardFragment(findSectionDoc(sess.yDoc, "agent-2")).trim(), "Follow-up");
   }
+
+  // 8) CRDT desync (pendingStructs, deleted/evicted section, sliding-window tail append)
+  // never masquerades as 4003 forbidden; true readonly/viewer violations remain 4003 forbidden.
+  {
+    const mkSec = (blockId, body, editable = true, entityVersion = 1) => ({ blockId, editable, entityVersion, body });
+    const mkSnap = (contentRevision, sections) => ({
+      contentRevision, hasOlder: false, sections,
+      windowToken: { contentRevision, firstBlockId: sections[0]?.blockId ?? null, lastBlockId: sections.at(-1)?.blockId ?? null, totalChars: sections.map((s) => s.body).join("\n\n").length },
+      blocks: sections.map(({ body: _b, ...blk }) => ({ ...blk, start: 0, end: 5, hasAttachments: false })),
+    });
+    const sentFrames = [];
+    const closedFrames = [];
+    const initial = mkSnap(1, [mkSec("b1", "Alpha"), mkSec("b2", "Beta"), mkSec("ro", "Card", false)]);
+    const sess = new ChannelDocumentSession({
+      channelId: "ch-auth-sep",
+      windowScopeHash: await computeChannelDocumentWindowScopeHash(["b1", "b2", "ro"]),
+      loadHead: async () => initial,
+      commitChanges: async (input) => {
+        // Simulate a sliding window on tail append: b1 rolls off the front while b-new is appended.
+        const next = mkSnap(2, [mkSec("b2", "Beta"), mkSec("ro", "Card", false), mkSec("b-new", input.tailAppendText)]);
+        return { ...next, appendedBlockId: "b-new", updatedBlocks: [next.sections[2]], removedBlockIds: [], evictBlockIds: [], editedAt: new Date().toISOString() };
+      },
+      send: (id, data) => sentFrames.push({ id, data, notice: decodeNotice(data) }),
+      broadcast() {},
+      close: (id, code, reason) => closedFrames.push({ id, code, reason }),
+    });
+    t.after(() => sess.destroy());
+    const writer = { id: "w1", principal: { kind: "user", id: "u1", label: "Daniel" }, canEdit: true, canAppend: true };
+    const viewer = { id: "v1", principal: { kind: "user", id: "u2", label: "Viewer" }, canEdit: false, canAppend: false };
+    await sess.connect(writer);
+    await sess.connect(viewer);
+
+    // Viewer empty SyncStep2 handshake is allowed; non-empty edit is 4003 forbidden.
+    const viewerDoc = syncClientDoc(sess);
+    t.after(() => viewerDoc.destroy());
+    const emptyStep2 = encoding.createEncoder();
+    encoding.writeVarUint(emptyStep2, CHANNEL_DOC_YJS_MSG_SYNC);
+    syncProtocol.writeSyncStep2(emptyStep2, viewerDoc, Y.encodeStateVector(sess.yDoc));
+    await sess.receive("v1", encoding.toUint8Array(emptyStep2));
+    assert.equal(sess.hasClient("v1"), true);
+    await editSection(sess, "v1", [["b1", "Viewer tamper"]]);
+    assert.equal(sess.hasClient("v1"), false);
+    assert.equal(closedFrames.at(-1)?.code, 4003);
+
+    // Out-of-order client update (pendingStructs) triggers SyncStep1 resync without closing or sending forbidden,
+    // and heals cleanly once the client replies with SyncStep2.
+    const clientDoc = syncClientDoc(sess);
+    t.after(() => clientDoc.destroy());
+    writeShardFragment(findSectionDoc(clientDoc, ""), "有病啊，从来都不需要");
+    const sv1 = Y.encodeStateVector(clientDoc);
+    const tailDoc = findSectionDoc(clientDoc, "");
+    clientDoc.transact(() => {
+      const p = tailDoc.get(0);
+      const t = p.get(0);
+      t.insert(t.length, "sho");
+    });
+    const gapUpdate = Y.encodeStateAsUpdate(clientDoc, sv1);
+    const gapFrame = encoding.createEncoder();
+    encoding.writeVarUint(gapFrame, CHANNEL_DOC_YJS_MSG_SYNC);
+    syncProtocol.writeUpdate(gapFrame, gapUpdate);
+    const sentBeforeGap = sentFrames.length;
+    const closedBeforeGap = closedFrames.length;
+    await sess.receive("w1", encoding.toUint8Array(gapFrame));
+    assert.equal(sess.hasClient("w1"), true);
+    assert.equal(closedFrames.length, closedBeforeGap);
+    const resyncFrame = sentFrames.slice(sentBeforeGap).find((f) => f.id === "w1" && !f.notice);
+    assert.ok(resyncFrame, "server must send SyncStep1 to heal pendingStructs");
+    const resyncDec = decoding.createDecoder(resyncFrame.data);
+    assert.equal(decoding.readVarUint(resyncDec), CHANNEL_DOC_YJS_MSG_SYNC);
+    const replyEnc = encoding.createEncoder();
+    encoding.writeVarUint(replyEnc, CHANNEL_DOC_YJS_MSG_SYNC);
+    syncProtocol.readSyncMessage(resyncDec, replyEnc, clientDoc, "server");
+    await sess.receive("w1", encoding.toUint8Array(replyEnc));
+    assert.equal(sess.hasClient("w1"), true);
+    assert.equal(readShardFragment(findSectionDoc(sess.yDoc, "")).trim(), "有病啊，从来都不需要sho");
+
+    // Sliding-window tail append prunes rolled-off b1 atomically so root.length === sections.length + 1
+    // and subsequent typing into the newly promoted block succeeds without 4003.
+    await sess.receive("w1", encodeFlush({ mode: "append", reason: "pause", opId: "op-slide", expectedContentRevision: 1 }));
+    assert.equal(findSectionDoc(sess.yDoc, "b1"), null);
+    assert.equal(sess.yDoc.getXmlFragment("prosemirror").length, sess.currentHead.sections.length + 1);
+    await editSection(sess, "w1", [["b-new", "有病啊，从来都不需要show"]]);
+    assert.equal(sess.hasClient("w1"), true);
+    assert.equal(closedFrames.length, closedBeforeGap);
+    assert.equal(readShardFragment(findSectionDoc(sess.yDoc, "b-new")).trim(), "有病啊，从来都不需要show");
+
+    // In-flight edit targeting a section concurrently deleted from the window merges harmlessly into
+    // the Yjs tombstone without disconnecting the writer or emitting 4003 forbidden.
+    const staleClient = syncClientDoc(sess);
+    t.after(() => staleClient.destroy());
+    await sess.applyExternalSync({
+      authorLabel: "agent",
+      head: mkSnap(3, [mkSec("ro", "Card", false), mkSec("b-new", "有病啊，从来都不需要show")]),
+    });
+    const staleSv = Y.encodeStateVector(staleClient);
+    writeShardFragment(findSectionDoc(staleClient, "b2"), "Edited deleted section");
+    const staleFrame = encoding.createEncoder();
+    encoding.writeVarUint(staleFrame, CHANNEL_DOC_YJS_MSG_SYNC);
+    syncProtocol.writeUpdate(staleFrame, Y.encodeStateAsUpdate(staleClient, staleSv));
+    await sess.receive("w1", encoding.toUint8Array(staleFrame));
+    assert.equal(sess.hasClient("w1"), true);
+    assert.equal(findSectionDoc(sess.yDoc, "b2"), null);
+    assert.equal(closedFrames.length, closedBeforeGap);
+
+    // Structural root mutation (non-permission CRDT divergence) closes with 4009 lineage_reset, NEVER 4003 forbidden.
+    const strayClient = syncClientDoc(sess);
+    t.after(() => strayClient.destroy());
+    const straySv = Y.encodeStateVector(strayClient);
+    strayClient.transact(() => {
+      const stray = new Y.XmlElement("section");
+      stray.setAttribute("blockId", "ghost");
+      strayClient.getXmlFragment("prosemirror").insert(0, [stray]);
+    });
+    const strayFrame = encoding.createEncoder();
+    encoding.writeVarUint(strayFrame, CHANNEL_DOC_YJS_MSG_SYNC);
+    syncProtocol.writeUpdate(strayFrame, Y.encodeStateAsUpdate(strayClient, straySv));
+    await sess.receive("w1", encoding.toUint8Array(strayFrame));
+    assert.equal(sess.hasClient("w1"), false);
+    assert.equal(closedFrames.at(-1)?.code, 4009);
+    assert.deepEqual(sentFrames.at(-1)?.notice, { type: "closed", reason: "lineage_reset" });
+
+    // Bounded pendingStructs resync cap escalates to 4009 lineage_reset (never 4003 forbidden).
+    const w2 = { id: "w2", principal: { kind: "user", id: "u1", label: "Daniel" }, canEdit: true, canAppend: true };
+    await sess.connect(w2);
+    const badGapDoc = syncClientDoc(sess);
+    t.after(() => badGapDoc.destroy());
+    writeShardFragment(findSectionDoc(badGapDoc, ""), "part1");
+    const badSv = Y.encodeStateVector(badGapDoc);
+    findSectionDoc(badGapDoc, "").get(0).get(0).insert(5, "part2");
+    const badGapFrame = encoding.createEncoder();
+    encoding.writeVarUint(badGapFrame, CHANNEL_DOC_YJS_MSG_SYNC);
+    syncProtocol.writeUpdate(badGapFrame, Y.encodeStateAsUpdate(badGapDoc, badSv));
+    const badBytes = encoding.toUint8Array(badGapFrame);
+    for (let i = 0; i < 3; i += 1) {
+      await sess.receive("w2", badBytes);
+      assert.equal(sess.hasClient("w2"), true);
+    }
+    await sess.receive("w2", badBytes);
+    assert.equal(sess.hasClient("w2"), false);
+    assert.equal(closedFrames.at(-1)?.code, 4009);
+    assert.deepEqual(sentFrames.at(-1)?.notice, { type: "closed", reason: "lineage_reset" });
+  }
 });
 
 test("ChannelDocumentDoHost access outages/revocation and buildChannelDocumentHistory + agentRun routes", async () => {

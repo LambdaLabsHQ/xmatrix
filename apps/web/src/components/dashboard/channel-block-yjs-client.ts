@@ -466,12 +466,15 @@ export class ChannelBlockYjsSession {
 
   private readonly handleLocalDocUpdate = (update: Uint8Array, origin: unknown): void => {
     if (origin === this || this.destroyed || this.draining || this.fallback) return;
-    if (!this.canTransmitSync()) { this.pendingLocalUpdates.push(update); return; }
+    if (!this.synced || !this.canTransmitSync() || !isSocketOpen(this.connection.current)) {
+      this.pendingLocalUpdates.push(update);
+      return;
+    }
     this.sendBinary(encodePageSync((enc) => syncProtocol.writeUpdate(enc, update)));
   };
 
   private flushPendingLocalUpdates(): void {
-    if (!this.canTransmitSync()) return;
+    if (!this.synced || !this.canTransmitSync() || !isSocketOpen(this.connection.current)) return;
     if (this.deferredSyncReplyOnSettle) {
       this.deferredSyncReplyOnSettle = false; this.pendingLocalUpdates = [];
       this.sendBinary(encodePageSync((enc) => syncProtocol.writeUpdate(enc, Y.encodeStateAsUpdate(this.doc))));
@@ -544,8 +547,16 @@ export class ChannelBlockYjsSession {
     if (kind === CHANNEL_BLOCK_YJS_MSG_SYNC) {
       if (this.draining || this.fallback || this.awaitingEpochCheck || this.inboundDefer.deferSyncFrameIfNeeded(decoder, bytes, this.synced)) return;
       const { kind: syncKind, reply } = readPageSyncReply(decoder, this.doc, this);
-      if (reply) { if (this.isComposing()) this.deferredSyncReplyOnSettle = true; else this.sendBinary(reply); }
-      if (syncKind === syncProtocol.messageYjsSyncStep2 && !this.synced) { this.synced = true; this.hasSyncedOnce = true; this.connection.markHealthy(); this.emit({ type: "synced" }); }
+      if (reply) {
+        this.pendingLocalUpdates = [];
+        if (this.isComposing()) this.deferredSyncReplyOnSettle = true;
+        else this.sendBinary(reply);
+      }
+      if (syncKind === syncProtocol.messageYjsSyncStep2 && !this.synced) {
+        this.synced = true; this.hasSyncedOnce = true; this.connection.markHealthy();
+        this.flushPendingLocalUpdates();
+        this.emit({ type: "synced" });
+      }
       return;
     }
     if (kind === CHANNEL_BLOCK_YJS_MSG_AWARENESS) {
@@ -589,8 +600,9 @@ export class ChannelBlockYjsSession {
     this.serverCrdtEpoch = check.nextEpoch;
     if (this.awaitingEpochCheck) {
       this.awaitingEpochCheck = false;
+      this.pendingLocalUpdates = [];
       const s = this.connection.current;
-      if (isSocketOpen(s)) { sendYjsInitialSync(s, this.doc, this.awareness, this.parked); this.flushPendingLocalUpdates(); }
+      if (isSocketOpen(s)) sendYjsInitialSync(s, this.doc, this.awareness, this.parked);
     }
     return true;
   }
