@@ -171,6 +171,8 @@ export interface Env {
   STRIPE_WEBHOOK_SECRET?: string;
   STRIPE_PRO_MONTHLY_PRICE_ID?: string;
   STRIPE_PRO_ANNUAL_PRICE_ID?: string;
+  STRIPE_BUSINESS_MONTHLY_PRICE_ID?: string;
+  STRIPE_BUSINESS_ANNUAL_PRICE_ID?: string;
   /** Jev provider key remains inside the Worker; never returned to callers. */
   JEV_AI_GATEWAY_API_KEY?: string;
   /** Deployment-owned comma-separated Human ids allowed to use this key. */

@@ -14,7 +14,7 @@ import { ErrorSlip } from "@/components/ui/error-notice";
 import { noticeClass, statusChipClass } from "@/components/ui/status-tone";
 import { SegmentedTabs } from "@/components/ui/segmented-tabs";
 import { LiquidGlassCard, WoodPanel } from "@/components/ui/material-surfaces";
-import { PRO_PLAN_FEATURES, PRO_SEAT_PRICE_USD } from "@/lib/space-plans";
+import { BUSINESS_PLAN_FEATURES, BUSINESS_SEAT_PRICE_USD, PRO_PLAN_FEATURES, PRO_SEAT_PRICE_USD } from "@/lib/space-plans";
 import { prorateSeatCreditChange, utcMonthRemainingPermille } from "@xmatrix/core-mbt";
 import { billingCheckoutReturn } from "@/lib/billing-checkout-return";
 import { xmatrixApiRequest } from "@/lib/query/api-client";
@@ -23,11 +23,21 @@ import { spacePlanMark } from "./space-plan-mark";
 import { SkeletonBar } from "./content-skeleton";
 import { allowanceUsed, SpaceUsage } from "./space-usage";
 import { replaceBrowserPath } from "./workspace-shell-navigation";
-import { spaceBillingKey, useSpaceBilling, type SpaceBilling, type SpaceCredits } from "./space-billing";
+import { spaceBillingKey, useSpaceBilling, type SpaceAiCredits, type SpaceBilling, type SpaceCredits } from "./space-billing";
 
 /** The return parameters `/billing` forwards; removed once they have been acted on. */
 const CHECKOUT_RETURN_PARAMS = ["checkout", "checkout_session_id", "ai_checkout", "ai_checkout_session_id", "credit_pack_checkout", "credit_pack_session_id"] as const;
-type BillingCommand = "checkout" | "portal" | "reconcile" | "seats" | "apple-reconcile" | "credits/checkout" | "credits/reconcile";
+type BillingCommand =
+  | "checkout"
+  | "plan"
+  | "portal"
+  | "reconcile"
+  | "seats"
+  | "apple-reconcile"
+  | "credits/checkout"
+  | "credits/reconcile"
+  | "ai-credits/checkout"
+  | "ai-credits/reconcile";
 
 function capitalized(value: string): string {
   return value ? value[0].toUpperCase() + value.slice(1).replace(/_/g, " ") : value;
@@ -74,12 +84,16 @@ function StripeSpaceBillingSection({ userId, space }: {
   const billingQuery = useSpaceBilling(userId, spaceId);
   const billing = billingQuery.data ?? null;
   const [interval, setInterval] = useState<"month" | "year">("month");
+  const [selectedPlan, setSelectedPlan] = useState<"pro" | "business">("pro");
   const [seats, setSeats] = useState(1);
   const [proSeats, setProSeats] = useState(1);
   const [seatsUpdated, setSeatsUpdated] = useState(false);
+  const [planUpdated, setPlanUpdated] = useState(false);
   const returned = useCheckoutReturn();
   const [packSession] = useState(() => typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("credit_pack_session_id"));
+  const [aiPackSession] = useState(() => typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("ai_checkout_session_id"));
   const [packConfirmed, setPackConfirmed] = useState(false);
+  const [aiPackConfirmed, setAiPackConfirmed] = useState(false);
   const reconciled = useRef<string | null>(null);
   const command = useMutation({
     mutationKey: [...spaceBillingKey(userId, spaceId ?? ""), "command"],
@@ -122,6 +136,16 @@ function StripeSpaceBillingSection({ userId, space }: {
     });
   }, [spaceId, billing?.canManage, packSession, run, returned]);
 
+  useEffect(() => {
+    if (!spaceId || !billing?.canManage || !aiPackSession) return;
+    const key = `${spaceId}:ai-pack:${aiPackSession}`;
+    if (reconciled.current === key) return;
+    reconciled.current = key;
+    void run("ai-credits/reconcile", { sessionId: aiPackSession }).then(payload => {
+      if (payload?.billing) { setAiPackConfirmed(true); returned.clear(); }
+    });
+  }, [spaceId, billing?.canManage, aiPackSession, run, returned]);
+
   // A return from Checkout is confirmed by asking the Hub to reconcile that
   // session with Stripe; the webhook may not have arrived yet.
   useEffect(() => {
@@ -132,7 +156,7 @@ function StripeSpaceBillingSection({ userId, space }: {
     reconciled.current = key;
     returned.clear();
     if (returned.spaceSessionId) void run("reconcile", { checkoutSessionId: returned.spaceSessionId });
-    else if (billing.plan !== "pro") void run("reconcile");
+    else if (billing.plan === "free") void run("reconcile");
   }, [billing?.canManage, billing?.plan, returned, run, spaceId]);
 
   if (!space) return <p className="text-sm text-muted-foreground">Open a Space to see its plan.</p>;
@@ -141,44 +165,54 @@ function StripeSpaceBillingSection({ userId, space }: {
   const subscription = billing?.subscription ?? null;
   const periodEnd = subscription?.currentPeriodEnd ? formatPlanDate(subscription.currentPeriodEnd) : null;
   const complimentary = subscription?.billingProvider === "grant";
-  const price = PRO_SEAT_PRICE_USD[interval];
+  const businessAvailable = billing?.availablePlans?.business === true;
+  const offerPlan: "pro" | "business" = businessAvailable ? selectedPlan : "pro";
+  const price = offerPlan === "business" ? BUSINESS_SEAT_PRICE_USD[interval] : PRO_SEAT_PRICE_USD[interval];
+  const isPaid = billing?.plan === "pro" || billing?.plan === "business";
+  const isBusiness = billing?.plan === "business";
   const upgradeCard = billing ? (
     <StripeUpgradePlanCard
       billing={billing}
       busy={busy}
+      plan={offerPlan}
+      businessAvailable={businessAvailable}
       interval={interval}
       price={price}
       seats={seats}
+      onPlanChange={setSelectedPlan}
       onIntervalChange={setInterval}
       onSeatsChange={setSeats}
-      onCheckout={() => void run("checkout", { interval, seatQuantity: seats })}
+      onCheckout={() => void run("checkout", { plan: offerPlan, interval, seatQuantity: seats })}
     />
   ) : null;
   return (
     <div className="app-settings-section min-w-0 space-y-4" data-testid="space-billing">
       {seatsUpdated && <p role="status" className={noticeClass("settled")}>Seats updated. Your Space&apos;s seat limit and prorated Agent credits are live.</p>}
+      {planUpdated && <p role="status" className={noticeClass("settled")}>Plan updated. Your Space&apos;s new tier and AI Credits allowance are live.</p>}
       {packConfirmed && <p role="status" className={noticeClass("settled")}>Credit pack payment confirmed. Its credits were added to the Space.</p>}
+      {aiPackConfirmed && <p role="status" className={noticeClass("settled")}>AI credit pack payment confirmed. Its credits were added to the Space&apos;s shared pool.</p>}
       {returned.spaceNotice === "success" && (
         <p className={noticeClass("settled")}>
-          {billing?.plan === "pro" ? `Payment received. ${space.name} is on Pro.` : "Payment received. Confirming the checkout with Stripe…"}
+          {isPaid ? `Payment received. ${space.name} is on ${isBusiness ? "Business" : "Pro"}.` : "Payment received. Confirming the checkout with Stripe…"}
         </p>
       )}
       {returned.spaceNotice === "cancelled" && <p className={noticeClass("settled")}>Checkout was cancelled; nothing was changed.</p>}
       {!billing ? (
         !error && <PlanCardSkeleton />
-      ) : billing.plan === "pro" ? (
+      ) : isPaid ? (
         <>
           <PlanCard
             plan="pro"
-            name={complimentary ? "Pro · complimentary" : "Pro"}
+            name={isBusiness ? "Business" : complimentary ? "Pro · complimentary" : "Pro"}
             aside={periodEnd ? `${subscription?.cancelAtPeriodEnd ? "Ends" : "Renews"} ${periodEnd}` : undefined}
             title={space.name}
             state={mark && mark.state !== "active" ? { label: mark.state === "blocked" ? "Blocked" : capitalized(subscription?.status ?? "Ending"), title: mark.title, alert: mark.state === "blocked" } : null}
           >
             <SeatPips used={billing.seats.used} limit={billing.seats.limit} />
             {billing.credits && <CreditUsage billing={billing} credits={billing.credits} />}
+            {billing.aiCredits && <AiCreditUsage aiCredits={billing.aiCredits} />}
             <SpaceUsage billing={billing} userId={userId} />
-            <PlanFeatures features={PRO_PLAN_FEATURES} />
+            <PlanFeatures features={isBusiness ? BUSINESS_PLAN_FEATURES : PRO_PLAN_FEATURES} />
           </PlanCard>
           <BillingWarnings billing={billing} spaceName={space.name} />
           {complimentary && <p className="text-sm text-muted-foreground">Complimentary Pro is active. This Space returns to Free at the end of the period with no charge.</p>}
@@ -208,6 +242,27 @@ function StripeSpaceBillingSection({ userId, space }: {
                   })}
                 />
               )}
+              {!isBusiness && businessAvailable && subscription?.billingProvider === "stripe" && subscription.access !== "read_only" && (
+                <div className="rounded-xl border border-border bg-card/60 p-3.5 space-y-2" data-testid="business-plan-upgrade">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="space-y-0.5">
+                      <p className="text-sm font-medium">Upgrade to Business</p>
+                      <p className="text-xs text-muted-foreground">Unlocks 1,500 Standard (Auto) + 500 Select AI Credits per seat each month and Space AI packs ($20/seat/mo annual or $24 monthly).</p>
+                    </div>
+                    <button
+                      type="button"
+                      className={actionClass({ variant: "primary", size: "sm" })}
+                      disabled={busy !== null}
+                      onClick={() => void run("plan", { plan: "business", interval }).then((payload) => {
+                        if (payload?.billing) setPlanUpdated(true);
+                      })}
+                    >
+                      {busy === "plan" && <AnimatedIcon icon={Loader2} className="size-3.5 animate-spin" />}
+                      Upgrade to Business
+                    </button>
+                  </div>
+                </div>
+              )}
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                 {subscription?.billingProvider === "apple" ? <a className={actionClass({ variant: "secondary", size: "md" })} href="https://apps.apple.com/account/subscriptions">Manage in App Store</a>
                   : subscription?.billingProvider === "google" ? <a className={actionClass({ variant: "secondary", size: "md" })} href="https://play.google.com/store/account/subscriptions">Manage in Google Play</a> : <button type="button" className={actionClass({ variant: "secondary", size: "md" })} disabled={busy !== null} onClick={() => void run("portal")}>
@@ -223,6 +278,22 @@ function StripeSpaceBillingSection({ userId, space }: {
                   {busy === "credits/checkout" && <AnimatedIcon icon={Loader2} className="size-4 animate-spin" />}
                   Buy {billing.credits.packCredits.toLocaleString("en-US")} credits · $10
                 </button>}
+                {isBusiness && billing.aiCredits && (
+                  <>
+                    <button type="button" className={actionClass({ variant: "secondary", size: "md" })}
+                      disabled={busy !== null || subscription?.access === "read_only"}
+                      onClick={() => void run("ai-credits/checkout", { packKind: "monthly" })}>
+                      {busy === "ai-credits/checkout" && <AnimatedIcon icon={Loader2} className="size-4 animate-spin" />}
+                      Buy {billing.aiCredits.sharedPacks.monthlyPackCredits.toLocaleString("en-US")} AI credits · $10 (monthly)
+                    </button>
+                    <button type="button" className={actionClass({ variant: "secondary", size: "md" })}
+                      disabled={busy !== null || subscription?.access === "read_only"}
+                      onClick={() => void run("ai-credits/checkout", { packKind: "permanent" })}>
+                      {busy === "ai-credits/checkout" && <AnimatedIcon icon={Loader2} className="size-4 animate-spin" />}
+                      Buy {billing.aiCredits.sharedPacks.permanentPackCredits.toLocaleString("en-US")} AI credits · $13 (never expires)
+                    </button>
+                  </>
+                )}
               </div>
             </div>
           )}
@@ -242,6 +313,7 @@ function StripeSpaceBillingSection({ userId, space }: {
                 {billing.freeUsage.resetsOn ? ` · resets ${formatPlanDate(billing.freeUsage.resetsOn)}` : ""}
               </p>
             </div>
+            {billing.aiCredits && <AiCreditUsage aiCredits={billing.aiCredits} />}
             <SpaceUsage billing={billing} userId={userId} />
             <SeatPips used={billing.seats.used} limit={billing.seats.limit} />
           </PlanCard>
@@ -354,6 +426,35 @@ function CreditUsage({ billing, credits }: { billing: SpaceBilling; credits: Spa
       <PlanMeter label="Agent credits" used={waived ? allowanceUsed(billing) : credits.includedUsed} limit={credits.included}
         charged={!waived} />
       <p className="text-xs text-muted-foreground">{extra}</p>
+    </div>
+  );
+}
+
+function AiCreditUsage({ aiCredits }: { aiCredits: SpaceAiCredits }) {
+  if (aiCredits.plan !== "business") {
+    return (
+      <div className="space-y-1" data-testid="ai-credits-trial">
+        <PlanMeter label="Built-in AI trial (one-time)" used={aiCredits.trial.used} limit={aiCredits.trial.limit} />
+        <p className="text-xs text-muted-foreground">
+          {aiCredits.trial.remaining > 0
+            ? `${aiCredits.trial.remaining.toLocaleString()} one-time Auto credits left across your account. Upgrade to Business for monthly AI pools.`
+            : "One-time Built-in AI trial used up. Upgrade to Business for 1,500 Standard + 500 Select credits per seat each month."}
+        </p>
+      </div>
+    );
+  }
+  const sharedSummary = [
+    aiCredits.sharedPacks.monthlyBalance > 0 || aiCredits.sharedPacks.monthlyUsed > 0
+      ? `${aiCredits.sharedPacks.monthlyBalance.toLocaleString()} monthly shared pack left` : null,
+    aiCredits.sharedPacks.permanentBalance > 0 || aiCredits.sharedPacks.permanentUsed > 0
+      ? `${aiCredits.sharedPacks.permanentBalance.toLocaleString()} non-expiring pack left` : null,
+    `resets ${formatPlanDate(aiCredits.resetsOn)}`,
+  ].filter(Boolean).join(" · ");
+  return (
+    <div className="space-y-3" data-testid="ai-credits-business">
+      <PlanMeter label="AI Credits · Standard (Auto)" used={aiCredits.standard.used} limit={aiCredits.standard.included} />
+      <PlanMeter label="AI Credits · Select & Managed" used={aiCredits.select.used} limit={aiCredits.select.included} />
+      <p className="text-xs text-muted-foreground">{sharedSummary}</p>
     </div>
   );
 }
@@ -477,36 +578,56 @@ function StripeSeatAdjustment({ billing, proSeats, busy, onSeatsChange, onSubmit
 function StripeUpgradePlanCard({
   billing,
   busy,
+  plan,
+  businessAvailable,
   interval,
   price,
   seats,
+  onPlanChange,
   onIntervalChange,
   onSeatsChange,
   onCheckout,
 }: {
   billing: SpaceBilling;
   busy: string | null;
+  plan: "pro" | "business";
+  businessAvailable: boolean;
   interval: "month" | "year";
   price: number;
   seats: number;
+  onPlanChange: (next: "pro" | "business") => void;
   onIntervalChange: (next: "month" | "year") => void;
   onSeatsChange: (next: number) => void;
   onCheckout: () => void;
 }) {
+  const isBusiness = plan === "business";
   return (
     <PlanCard
       plan="pro"
-      name="Pro"
+      name={isBusiness ? "Business" : "Pro"}
       aside={interval === "year" ? `$${price} a seat, yearly` : `$${price} a seat, monthly`}
-      title="Room for your whole team, with Agent credits for every seat."
+      title={isBusiness
+        ? "Built-in Document AI, xMatrix Managed credits, and full team collaboration."
+        : "Room for your whole team, with Collaboration Credits for every seat."}
       stub={billing.canManage ? (
         <div className="space-y-3">
+          {businessAvailable && (
+            <SegmentedTabs
+              label="Plan tier"
+              value={plan}
+              onChange={onPlanChange}
+              items={[
+                { key: "pro", label: "Pro · $10" },
+                { key: "business", label: "Business · $20/yr" },
+              ]}
+            />
+          )}
           <div className="flex flex-wrap items-center justify-between gap-3">
             <SegmentedTabs
               label="Billing interval"
               value={interval}
               onChange={onIntervalChange}
-              items={[{ key: "month", label: "Monthly" }, { key: "year", label: "Yearly, save 20%" }]}
+              items={[{ key: "month", label: "Monthly" }, { key: "year", label: isBusiness ? "Yearly, $20/mo" : "Yearly, save 20%" }]}
             />
             <label className="flex w-full items-center justify-between gap-3 text-sm font-medium sm:w-auto">
               People
@@ -523,7 +644,7 @@ function StripeUpgradePlanCard({
           <button type="button" className={actionClass({ variant: "primary", size: "lg" }, "w-full")} disabled={busy !== null}
             onClick={onCheckout}>
             {busy === "checkout" && <AnimatedIcon icon={Loader2} className="size-4 animate-spin" />}
-            Upgrade to Pro for ${price * seats} a {interval === "year" ? "year" : "month"}
+            Upgrade to {isBusiness ? "Business" : "Pro"} for ${price * seats} a {interval === "year" ? "year" : "month"}
           </button>
           <p className="text-xs text-muted-foreground">
             Renews until you cancel in the billing portal; cancelling takes effect at the end of the paid period.
@@ -532,7 +653,7 @@ function StripeUpgradePlanCard({
         </div>
       ) : <p className="text-sm">Ask the Space owner to upgrade.</p>}
     >
-      <PlanFeatures features={PRO_PLAN_FEATURES} />
+      <PlanFeatures features={isBusiness ? BUSINESS_PLAN_FEATURES : PRO_PLAN_FEATURES} />
     </PlanCard>
   );
 }

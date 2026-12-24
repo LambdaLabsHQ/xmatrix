@@ -14,7 +14,7 @@ import { spacePlansAbsent, type SpacePlanBilling } from "./space-plan-mark";
 export const SPACE_BILLING_SECTION = "billing";
 
 export type SpaceBilling = SpacePlanBilling & {
-  plan: "free" | "pro";
+  plan: "free" | "pro" | "business";
   canManage: boolean;
   seats: { used: number; limit: number };
   freeUsage: {
@@ -28,6 +28,7 @@ export type SpaceBilling = SpacePlanBilling & {
   };
   subscription: {
     billingProvider?: "stripe" | "apple" | "google" | "grant";
+    plan?: "pro" | "business";
     status: string;
     seatQuantity: number;
     currentPeriodEnd?: string | null;
@@ -36,10 +37,39 @@ export type SpaceBilling = SpacePlanBilling & {
     access?: "full" | "read_only";
   } | null;
   seatAdjustmentRequired?: boolean;
-  /** A Pro Space's Agent credits this month (docs/design/agent-credits.md). */
+  /** A paid Space's Agent credits this month (docs/design/agent-credits.md). */
   credits?: SpaceCredits;
-  /** Who used the allowance: this month's credits on Pro or monthly Free. */
+  /** Dual-pool AI Credits balances (Standard / Select / Space shared packs / Trial). */
+  aiCredits?: SpaceAiCredits;
+  /** Which paid plan tiers have Stripe prices configured on this Hub. */
+  availablePlans?: { business: boolean };
+  /** Who used the allowance: this month's credits on paid plans or monthly Free. */
   usage?: SpaceUsage;
+};
+
+export type SpaceAiCredits = {
+  periodStart: string;
+  resetsOn: string;
+  plan: "free" | "pro" | "business";
+  defaultTaskCapCredits: number;
+  standard: { included: number; used: number; remaining: number };
+  select: { included: number; used: number; remaining: number };
+  sharedPacks: {
+    monthlyBalance: number;
+    monthlyUsed: number;
+    permanentBalance: number;
+    permanentUsed: number;
+    monthlyPackCredits: number;
+    monthlyPackPriceCents: number;
+    permanentPackCredits: number;
+    permanentPackPriceCents: number;
+  };
+  trial: {
+    limit: number;
+    used: number;
+    remaining: number;
+    scope: "account_lifetime";
+  };
 };
 
 export type SpaceUsageItem = {

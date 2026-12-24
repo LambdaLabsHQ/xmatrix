@@ -138,6 +138,7 @@ export async function createStripeCheckoutSession(input: {
   expiresAt: string;
   allowPromotionCodes: boolean;
   creditPack?: { credits: number; amountCents: number; productId: string };
+  aiCreditPack?: { packKind: "monthly" | "permanent"; credits: number; amountCents: number; productId: string };
 }): Promise<{ id: string; url: string }> {
   const expiresAtSeconds = Math.floor(Date.parse(input.expiresAt) / 1_000);
   if (!Number.isSafeInteger(expiresAtSeconds) || expiresAtSeconds <= Math.floor(Date.now() / 1_000)) {
@@ -166,9 +167,10 @@ export async function createStripeCheckoutSession(input: {
     "automatic_tax[enabled]": "true",
     allow_promotion_codes: input.allowPromotionCodes ? "true" : "false",
   });
-  if (input.creditPack) {
-    if (input.seatQuantity !== 1 || !Number.isSafeInteger(input.creditPack.credits) || input.creditPack.credits < 1 ||
-      !Number.isSafeInteger(input.creditPack.amountCents) || input.creditPack.amountCents < 1) {
+  if (input.creditPack || input.aiCreditPack) {
+    const pack = input.aiCreditPack ?? input.creditPack!;
+    if (input.seatQuantity !== 1 || !Number.isSafeInteger(pack.credits) || pack.credits < 1 ||
+      !Number.isSafeInteger(pack.amountCents) || pack.amountCents < 1) {
       throw new StripeBillingError("Credit pack is invalid");
     }
     form.set("mode", "payment");
@@ -177,9 +179,14 @@ export async function createStripeCheckoutSession(input: {
       form.delete(`subscription_data[metadata][${field}]`);
     }
     form.set("line_items[0][price_data][currency]", "usd");
-    form.set("line_items[0][price_data][unit_amount]", String(input.creditPack.amountCents));
-    form.set("line_items[0][price_data][product]", text(input.creditPack.productId, "Credit pack product"));
-    form.set("metadata[xmatrix_purchase_kind]", "credit_pack");
+    form.set("line_items[0][price_data][unit_amount]", String(pack.amountCents));
+    form.set("line_items[0][price_data][product]", text(pack.productId, "Credit pack product"));
+    if (input.aiCreditPack) {
+      form.set("metadata[xmatrix_purchase_kind]", "ai_credit_pack");
+      form.set("metadata[xmatrix_ai_pack_kind]", input.aiCreditPack.packKind);
+    } else {
+      form.set("metadata[xmatrix_purchase_kind]", "credit_pack");
+    }
     form.set("payment_method_types[0]", "card");
     form.set("allow_promotion_codes", "false");
   }
@@ -212,11 +219,47 @@ export async function retrieveStripeSubscription(secretKey: string, subscription
   return stripeRequest(secretKey, `/subscriptions/${encodeURIComponent(subscriptionId)}`);
 }
 
+async function readSoleStripeSubscriptionLine(secretKey: string, subscriptionId: string): Promise<{
+  current: Record<string, unknown>;
+  line: Record<string, unknown>;
+  itemId: string;
+}> {
+  const current = await retrieveStripeSubscription(secretKey, subscriptionId);
+  const items = record(current.items, "Stripe subscription items");
+  const data = items.data;
+  if (!Array.isArray(data) || data.length !== 1) {
+    throw new StripeBillingError("Stripe subscription items are invalid");
+  }
+  const line = record(data[0], "Stripe subscription line item");
+  return { current, line, itemId: text(line.id, "Stripe subscription item id") };
+}
+
+function postStripeSubscriptionLineUpdate(input: {
+  secretKey: string;
+  subscriptionId: string;
+  itemId: string;
+  field: "quantity" | "price";
+  value: string;
+  immediateInvoice: boolean;
+  idempotencyKey: string;
+}): Promise<Record<string, unknown>> {
+  const form = new URLSearchParams({
+    "items[0][id]": input.itemId,
+    [`items[0][${input.field}]`]: input.value,
+    proration_behavior: input.immediateInvoice ? "always_invoice" : "create_prorations",
+    payment_behavior: input.immediateInvoice ? "error_if_incomplete" : "allow_incomplete",
+  });
+  return stripeRequest(input.secretKey, `/subscriptions/${encodeURIComponent(input.subscriptionId)}`, {
+    method: "POST",
+    form,
+    idempotencyKey: input.idempotencyKey,
+  });
+}
+
 /**
- * Update the sole licensed seat item's quantity on an active Stripe subscription.
- * Increases invoice and collect the prorated charge immediately (`always_invoice`
- * + `error_if_incomplete`) so extra seats and prorated credits are never granted
- * without confirmed payment; decreases apply proration credits on the next invoice.
+ * Change the sole licensed seat item's quantity on an active Stripe subscription.
+ * Increases invoice immediately (`always_invoice` + `error_if_incomplete`);
+ * decreases apply proration credits on the next invoice.
  */
 export async function updateStripeSubscriptionSeats(input: {
   secretKey: string;
@@ -227,29 +270,46 @@ export async function updateStripeSubscriptionSeats(input: {
   if (!Number.isSafeInteger(input.seatQuantity) || input.seatQuantity < 1 || input.seatQuantity > 99) {
     throw new StripeBillingError("Stripe subscription quantity is invalid");
   }
-  const current = await retrieveStripeSubscription(input.secretKey, input.subscriptionId);
-  const items = record(current.items, "Stripe subscription items");
-  const data = items.data;
-  if (!Array.isArray(data) || data.length !== 1) {
-    throw new StripeBillingError("Stripe subscription items are invalid");
-  }
-  const line = record(data[0], "Stripe subscription line item");
-  const itemId = text(line.id, "Stripe subscription item id");
+  const { current, line, itemId } = await readSoleStripeSubscriptionLine(input.secretKey, input.subscriptionId);
   const currentQuantity = Number(line.quantity);
   if (!Number.isSafeInteger(currentQuantity) || currentQuantity < 1 || currentQuantity > 99) {
     throw new StripeBillingError("Stripe subscription quantity is invalid");
   }
   if (currentQuantity === input.seatQuantity) return current;
-  const increasing = input.seatQuantity > currentQuantity;
-  const form = new URLSearchParams({
-    "items[0][id]": itemId,
-    "items[0][quantity]": String(input.seatQuantity),
-    proration_behavior: increasing ? "always_invoice" : "create_prorations",
-    payment_behavior: increasing ? "error_if_incomplete" : "allow_incomplete",
+  return postStripeSubscriptionLineUpdate({
+    secretKey: input.secretKey,
+    subscriptionId: input.subscriptionId,
+    itemId,
+    field: "quantity",
+    value: String(input.seatQuantity),
+    immediateInvoice: input.seatQuantity > currentQuantity,
+    idempotencyKey: input.idempotencyKey,
   });
-  return stripeRequest(input.secretKey, `/subscriptions/${encodeURIComponent(input.subscriptionId)}`, {
-    method: "POST",
-    form,
+}
+
+/**
+ * Switch the sole licensed seat item's price on an active Stripe subscription
+ * (e.g. Pro -> Business). Invoices immediately when upgrading so Business AI
+ * credits are never granted without confirmed payment.
+ */
+export async function updateStripeSubscriptionPlan(input: {
+  secretKey: string;
+  subscriptionId: string;
+  targetPriceId: string;
+  upgrade: boolean;
+  idempotencyKey: string;
+}): Promise<Record<string, unknown>> {
+  const targetPriceId = text(input.targetPriceId, "Stripe target price id");
+  const { current, line, itemId } = await readSoleStripeSubscriptionLine(input.secretKey, input.subscriptionId);
+  const currentPrice = record(line.price, "Stripe subscription price");
+  if (currentPrice.id === targetPriceId) return current;
+  return postStripeSubscriptionLineUpdate({
+    secretKey: input.secretKey,
+    subscriptionId: input.subscriptionId,
+    itemId,
+    field: "price",
+    value: targetPriceId,
+    immediateInvoice: input.upgrade,
     idempotencyKey: input.idempotencyKey,
   });
 }
