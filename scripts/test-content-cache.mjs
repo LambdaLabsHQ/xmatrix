@@ -57,7 +57,12 @@ const HUB_PRODUCTION_SECRETS_REL = "scripts/hub-production-secrets.mjs";
 const HTTPS_ENFORCEMENT_TEST_REL = "scripts/https-enforcement.test.mjs";
 const UNIDIRECTIONAL_IFC_REDTEAM_TEST_REL = "scripts/unidirectional-ifc-redteam.test.mjs";
 const WORKERD_OR_FULL_HUB_RE = /\b(?:startHubWorker|startPgHubWorker|startMockUserHubWorker|startJwtPgHubWorker|startGitHubUserWorker|startInProcessHub|createInProcessHub|unstable_dev)\b|index-scoped-authority-test|wrangler\.test\.toml|in-process-hub/u;
-const POSTGRES_OR_MIGRATION_RE = /\b(?:XMATRIX_TEST_POSTGRES_URL|XMATRIX_REQUIRE_POSTGRES_TEST|isolatedPostgres|spaceSecretFixture|inTestTransaction)\b|from\s+["']pg["']|packages\/db\/migrations/u;
+const POSTGRES_HARNESS_RE = /\b(?:XMATRIX_TEST_POSTGRES_URL|XMATRIX_REQUIRE_POSTGRES_TEST|isolatedPostgres|spaceSecretFixture|inTestTransaction)\b/u;
+const PG_DRIVER_IMPORT_RE = /(?:^[ \t]*import\s+(?:type\s+)?[^;"'`]*?\bfrom\s+["']pg["']|^[ \t]*(?:const|let|var)\s+[^=\n]+=\s*require\(\s*["']pg["']\s*\))/mu;
+const MIGRATION_DIR_REF_RE = /packages\/db\/migrations/u;
+const PRODUCTION_SRC_FILE_RE = /^(?:packages|apps)\/[^/]+\/src\//u;
+const REPO_ROOT_BINDING_RE = /\b(?:const|let|var)\s+(?:root|repoRoot|rootDir|repositoryRoot|REPO_ROOT)\s*=\s*[^;\n]*(?:import\.meta\.(?:url|dirname)|__dirname)/u;
+const REPO_ROOT_IMPORT_RE = /\bimport\s*\{[^}]*\b(?:rootDir|repoRoot|REPO_ROOT)\b[^}]*\}\s*from\s*["']\.\/(?:script-test-fixture|repository-paths)\.mjs["']/u;
 const WHOLE_REPO_SCAN_RE = /\b(?:scanWholeRepo\w*|scanRepo\w*|collectFormalCoverageReport)\s*\(/u;
 const GIT_LS_FILES_RE = /\bgit\s+ls-files\b/u;
 const EXPORT_DECL_RE = /\bexport\s+(?:declare\s+)?(?:async\s+)?(?:function|const|let|var|class|enum|type|interface)\s+([A-Za-z_$][A-Za-z0-9_$]*)/gu;
@@ -1983,8 +1988,11 @@ function createTestHasher(rawRootDir, { env = process.env } = {}) {
         dynamicImport: false,
         opaqueIo: false,
         pureTmpdirTest: false,
+        cliOnlyRepoAssets: false,
+        refsRepoRoot: false,
         fullHub: false,
         postgres: false,
+        migrationDirRef: false,
         wholeRepoScan: false,
       };
       fileAnalysisCache.set(absFile, empty);
@@ -2784,28 +2792,27 @@ function createTestHasher(rawRootDir, { env = process.env } = {}) {
         );
       }
 
-      if (relFile === DB_MIGRATE_SCRIPT_REL) {
-        return (
-          countNonImportFsCalls() === 2
-          && commentStripped.includes("readdir(directory)")
-          && commentStripped.includes('readFile(resolve(directory, name), "utf8")')
-          && POSTGRES_OR_MIGRATION_RE.test(source)
-          && !DYNAMIC_REQUIRE_RE.test(stripped)
-        );
-      }
-
-      if (relFile === DB_POSTGRES_MIGRATION_FIXTURE_REL) {
-        if (
-          countNonImportFsCalls() === 1
-          && commentStripped.includes("MIGRATION_FILE_RE = /^[A-Za-z0-9_.-]+\\.sql$/u")
-          && commentStripped.includes('!MIGRATION_FILE_RE.test(filename) || filename.includes("..")')
-          && commentStripped.includes('readFile(new URL(`../migrations/${filename}`, import.meta.url), "utf8")')
-          && !DYNAMIC_REQUIRE_RE.test(stripped)
-        ) {
-          repoAssetDirs.add(path.join(rootDir, "packages/db/migrations"));
-          return true;
-        }
-        return false;
+      if (relFile === DB_MIGRATE_SCRIPT_REL || relFile === DB_POSTGRES_MIGRATION_FIXTURE_REL) {
+        const verified = relFile === DB_MIGRATE_SCRIPT_REL
+          ? (
+              countNonImportFsCalls() === 2
+              && commentStripped.includes("readdir(directory)")
+              && commentStripped.includes('readFile(resolve(directory, name), "utf8")')
+              && (
+                POSTGRES_HARNESS_RE.test(source)
+                || PG_DRIVER_IMPORT_RE.test(commentStripped)
+                || MIGRATION_DIR_REF_RE.test(source)
+              )
+            )
+          : (
+              countNonImportFsCalls() === 1
+              && commentStripped.includes("MIGRATION_FILE_RE = /^[A-Za-z0-9_.-]+\\.sql$/u")
+              && commentStripped.includes('!MIGRATION_FILE_RE.test(filename) || filename.includes("..")')
+              && commentStripped.includes('readFile(new URL(`../migrations/${filename}`, import.meta.url), "utf8")')
+            );
+        if (!verified || DYNAMIC_REQUIRE_RE.test(stripped)) return false;
+        repoAssetDirs.add(path.join(rootDir, "packages/db/migrations"));
+        return true;
       }
 
       if (relFile === DB_DINGTALK_CROSSDB_FIXTURE_REL) {
@@ -3505,6 +3512,44 @@ function createTestHasher(rawRootDir, { env = process.env } = {}) {
       }
     }
 
+    const hasTopLevelRepoRootBinding = () => {
+      if (REPO_ROOT_IMPORT_RE.test(commentStripped) || /\bprocess\s*\.\s*cwd\s*\(/u.test(stripped)) {
+        return true;
+      }
+      // Scan top-level statements (brace depth 0) so repo-root bindings
+      // scoped strictly inside CLI entry points (`function main()` or
+      // `if (process.argv[1] ...)`) do not taint pure library importers.
+      let depth = 0;
+      let topLevel = "";
+      for (let i = 0; i < stripped.length; i += 1) {
+        const ch = stripped[i];
+        if (ch === "{") {
+          depth += 1;
+          topLevel += " ";
+          continue;
+        }
+        if (ch === "}") {
+          depth = Math.max(0, depth - 1);
+          topLevel += " ";
+          continue;
+        }
+        topLevel += depth === 0 ? ch : " ";
+      }
+      return REPO_ROOT_BINDING_RE.test(topLevel);
+    };
+
+    const isProductionSource = PRODUCTION_SRC_FILE_RE.test(relFile);
+    const refsRepoRoot = (
+      REPO_ROOT_BINDING_RE.test(commentStripped)
+      || REPO_ROOT_IMPORT_RE.test(commentStripped)
+      || /\bprocess\s*\.\s*cwd\s*\(/u.test(stripped)
+    );
+    const cliOnlyRepoAssets = (
+      relFile.startsWith("scripts/")
+      && (repoAssetDirs.size > 0 || repoAssetFiles.size > 0 || repoAssetDirsNoTest.size > 0 || repoAssetDocsCorpus)
+      && !hasTopLevelRepoRootBinding()
+    );
+
     const analysis = {
       relativeImports: [...relativeImports],
       symbolImports: [...symbolImportsMap.entries()].map(([target, syms]) => ({
@@ -3524,8 +3569,11 @@ function createTestHasher(rawRootDir, { env = process.env } = {}) {
       }),
       opaqueIo,
       pureTmpdirTest,
+      cliOnlyRepoAssets,
+      refsRepoRoot,
       fullHub: WORKERD_OR_FULL_HUB_RE.test(source),
-      postgres: POSTGRES_OR_MIGRATION_RE.test(source),
+      postgres: POSTGRES_HARNESS_RE.test(source) || (!isProductionSource && PG_DRIVER_IMPORT_RE.test(commentStripped)),
+      migrationDirRef: MIGRATION_DIR_REF_RE.test(source),
       wholeRepoScan: WHOLE_REPO_SCAN_RE.test(stripped) || GIT_LS_FILES_RE.test(commentStripped),
     };
     fileAnalysisCache.set(absFile, analysis);
@@ -3566,9 +3614,15 @@ function createTestHasher(rawRootDir, { env = process.env } = {}) {
 
   function computeTestInputHash(
     testRelPath,
-    { extraFiles = [], forcePostgres = false, skipOpaqueIo = true, ignoreOpaqueFiles = [] } = {},
+    { extraFiles = [], forcePostgres = false, postgresDisabled = false, skipOpaqueIo = true, ignoreOpaqueFiles = [] } = {},
   ) {
     const absEntry = path.resolve(rootDir, testRelPath);
+    const effectivePostgresDisabled = Boolean(
+      postgresDisabled
+      && !forcePostgres
+      && !env.XMATRIX_TEST_POSTGRES_URL?.trim()
+      && env.XMATRIX_REQUIRE_POSTGRES_TEST !== "true",
+    );
     const ignoreOpaqueSet = skipOpaqueIo && ignoreOpaqueFiles.length > 0
       ? new Set(ignoreOpaqueFiles.map((file) => toPosix(file)))
       : null;
@@ -3587,6 +3641,8 @@ function createTestHasher(rawRootDir, { env = process.env } = {}) {
     let needsPostgres = forcePostgres;
     let needsRepoMeta = false;
     let entryIsPureTmpdir = false;
+    let entryRefsRepoRoot = false;
+    let entrySourceForUrlProbe = "";
 
     while (queue.length > 0) {
       const current = queue.pop();
@@ -3597,8 +3653,14 @@ function createTestHasher(rawRootDir, { env = process.env } = {}) {
       const ownerMeta = ownerDir ? workspaceByDir.get(ownerDir) : null;
       if (ownerMeta) workspaceManifests.add(ownerMeta.name);
       const analysis = analyzeFile(current);
-      if (current === absEntry && analysis.pureTmpdirTest) {
-        entryIsPureTmpdir = true;
+      if (current === absEntry) {
+        if (analysis.pureTmpdirTest) entryIsPureTmpdir = true;
+        if (analysis.refsRepoRoot) entryRefsRepoRoot = true;
+        try {
+          entrySourceForUrlProbe = readFileSync(current, "utf8");
+        } catch {
+          entrySourceForUrlProbe = "";
+        }
       }
       const isIgnoredOpaque = Boolean(ignoreOpaqueSet?.has(relPosix(current)));
       if (analysis.wholeRepoScan && (current === absEntry || !isIgnoredOpaque)) {
@@ -3625,14 +3687,33 @@ function createTestHasher(rawRootDir, { env = process.env } = {}) {
       for (const pkg of analysis.workspaceImports) workspacePkgs.add(pkg);
       for (const pkg of analysis.workspaceManifests) workspaceManifests.add(pkg);
       for (const subImp of analysis.subpathImports ?? []) subpathImports.add(subImp);
-      if (!(entryIsPureTmpdir && isIgnoredOpaque)) {
+      const entrySpawnsCurrentViaMetaUrl = Boolean(
+        current !== absEntry
+        && analysis.cliOnlyRepoAssets
+        && entrySourceForUrlProbe
+        && new RegExp(`new\\s+URL\\(\\s*["'][^"']*${path.basename(current).replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}["']\\s*,\\s*import\\.meta\\.url\\s*\\)`, "u").test(entrySourceForUrlProbe),
+      );
+      const skipIgnoredScriptAssets = Boolean(
+        isIgnoredOpaque
+        && (
+          entryIsPureTmpdir
+          || (analysis.cliOnlyRepoAssets && !entryRefsRepoRoot && !entrySpawnsCurrentViaMetaUrl)
+        ),
+      );
+      if (!skipIgnoredScriptAssets) {
         for (const assetFile of analysis.repoAssetFiles) repoAssetFiles.add(assetFile);
         for (const assetDir of analysis.repoAssetDirs) repoAssetDirs.add(assetDir);
         for (const assetDir of analysis.repoAssetDirsNoTest) repoAssetDirsNoTest.add(assetDir);
         if (analysis.repoAssetDocsCorpus) needsDocsCorpus = true;
       }
       if (analysis.fullHub) needsFullHub = true;
-      if (analysis.postgres) needsPostgres = true;
+      if (analysis.postgres && !effectivePostgresDisabled) needsPostgres = true;
+      if (
+        analysis.migrationDirRef
+        && !((current === absEntry && analysis.pureTmpdirTest) || skipIgnoredScriptAssets)
+      ) {
+        repoAssetDirs.add(path.join(rootDir, "packages/db/migrations"));
+      }
       if (analysis.unresolvedRelative || analysis.dynamicImport) {
         if (ownerDir) fallbackDirs.add(ownerDir);
         else needsRepoMeta = true;
@@ -3672,6 +3753,7 @@ function createTestHasher(rawRootDir, { env = process.env } = {}) {
     const parts = [
       `v:${CACHE_SCHEMA_VERSION}`,
       `node:${process.versions.node}`,
+      `pg-mode:${effectivePostgresDisabled ? "disabled" : "enabled"}`,
       `lock:${lockHash}`,
       `cache-impl:${selfHash}`,
       `entry:${toPosix(testRelPath)}`,
@@ -3888,6 +3970,7 @@ export function partitionCachedTests({
   files,
   extraFiles = [],
   forcePostgres = false,
+  postgresDisabled = false,
   skipOpaqueIo = true,
   ignoreOpaqueFiles = [],
   planFile = "",
@@ -3926,6 +4009,7 @@ export function partitionCachedTests({
     const digest = hasher.computeTestInputHash(key, {
       extraFiles,
       forcePostgres,
+      postgresDisabled,
       skipOpaqueIo,
       ignoreOpaqueFiles,
     });

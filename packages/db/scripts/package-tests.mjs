@@ -246,6 +246,7 @@ async function main() {
       scope: "db-unit",
       files: files.map((file) => join("packages", "db", file).replaceAll("\\", "/")),
       extraFiles: ["packages/db/scripts/package-tests.mjs"],
+      postgresDisabled: true,
     });
     const activeFiles = cachePlan.enabled
       ? cachePlan.uncachedFiles.map((file) => file.slice("packages/db/".length))

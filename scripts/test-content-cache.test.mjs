@@ -2026,3 +2026,176 @@ test("pnpm-lock.yaml patchedDependencies scopes per workspace closure and fails 
   assert.deepEqual(afterUnmapped.cachedFiles, []);
   assert.deepEqual(afterUnmapped.uncachedFiles, files);
 });
+
+test("production src pg imports do not taint pure unit tests with migrations while real PG tests stay tracked", async (t) => {
+  const { root, env } = await setupFixture(t, {
+    "packages/db/package.json": JSON.stringify({ name: "@xmatrix/db", type: "module", exports: { ".": "./src/index.ts" } }),
+    "packages/db/migrations/0001_expand_init.sql": "CREATE TABLE data.t (id TEXT);\n",
+    "packages/db/scripts/migrate.mjs": [
+      'import { readdir, readFile } from "node:fs/promises";',
+      'import { resolve } from "node:path";',
+      'import { Client } from "pg";',
+      'export async function loadMigrationManifest(directory) { for (const name of await readdir(directory)) await readFile(resolve(directory, name), "utf8"); return []; }',
+      "export { Client };",
+    ].join("\n"),
+    "packages/db/src/client.ts": [
+      'import { DatabaseError, type PoolClient } from "pg";',
+      "export function isPgUnique(err: unknown): boolean { return err instanceof DatabaseError && err.code === '23505'; }",
+      "export type { PoolClient };",
+    ].join("\n"),
+    "packages/db/src/index.ts": 'export { isPgUnique } from "./client.js";\n',
+    "packages/hub/package.json": JSON.stringify({ name: "@xmatrix/hub", type: "module" }),
+    "packages/hub/test/pure-unit.test.mjs": 'import { isPgUnique } from "@xmatrix/db"; export const ok = isPgUnique(null);\n',
+    "packages/hub/test/real-pg.test.mjs": 'import { Client } from "pg"; import { isPgUnique } from "@xmatrix/db"; export { Client, isPgUnique };\n',
+    "packages/hub/test/fixture-pg.test.mjs": 'import { isPgUnique } from "@xmatrix/db"; export const url = process.env.XMATRIX_TEST_POSTGRES_URL; export { isPgUnique };\n',
+    "scripts/literal-fixture.test.mjs": [
+      'import fs from "node:fs";',
+      'import os from "node:os";',
+      'import path from "node:path";',
+      'const sample = { "apps/web/src/bad.ts": \'import { Pool } from "pg";\\n\', "packages/db/migrations/0001.sql": "CREATE TABLE t(id INT);" };',
+      'export function run() { const dir = fs.mkdtempSync(path.join(os.tmpdir(), "x-")); return fs.existsSync(path.join(dir, "ok")) && Boolean(sample); }',
+    ].join("\n"),
+  });
+
+  const files = [
+    "packages/hub/test/pure-unit.test.mjs",
+    "packages/hub/test/real-pg.test.mjs",
+    "packages/hub/test/fixture-pg.test.mjs",
+    "scripts/literal-fixture.test.mjs",
+  ];
+  const initial = partitionCachedTests({ rootDir: root, scope: "pg-scoping", files, env });
+  assert.deepEqual(initial.uncacheableFiles, []);
+  initial.recordPassed();
+
+  // Adding a SQL migration invalidates real PG tests but leaves pure mocked unit tests and synthetic string-literal tests cached.
+  await writeFile(path.join(root, "packages/db/migrations/0002_expand_col.sql"), "ALTER TABLE data.t ADD COLUMN x TEXT;\n");
+  const afterMigration = partitionCachedTests({ rootDir: root, scope: "pg-scoping", files, env });
+  assert.deepEqual(afterMigration.cachedFiles, [
+    "packages/hub/test/pure-unit.test.mjs",
+    "scripts/literal-fixture.test.mjs",
+  ]);
+  assert.deepEqual(afterMigration.uncachedFiles, [
+    "packages/hub/test/real-pg.test.mjs",
+    "packages/hub/test/fixture-pg.test.mjs",
+  ]);
+});
+
+test("postgresDisabled skips live-PG harness hashing while keeping disk migration readers tracked and failing closed when PG env is set", async (t) => {
+  const { root, env } = await setupFixture(t, {
+    "packages/db/package.json": JSON.stringify({ name: "@xmatrix/db", type: "module" }),
+    "packages/db/migrations/0001_expand_init.sql": "CREATE TABLE data.t (id TEXT);\n",
+    "packages/db/scripts/migrate.mjs": [
+      'import { readdir, readFile } from "node:fs/promises";',
+      'import { resolve } from "node:path";',
+      'import { Client } from "pg";',
+      'export async function loadMigrationManifest(directory) { for (const name of await readdir(directory)) await readFile(resolve(directory, name), "utf8"); return []; }',
+      "export { Client };",
+    ].join("\n"),
+    "packages/db/test/gated-unit.test.mjs": [
+      'import { Client } from "pg";',
+      "export const gated = Boolean(process.env.XMATRIX_TEST_POSTGRES_URL) && Boolean(Client);",
+    ].join("\n"),
+    "packages/db/test/migrations-reader.test.mjs": [
+      'import { loadMigrationManifest } from "../scripts/migrate.mjs";',
+      "export const run = () => loadMigrationManifest();",
+    ].join("\n"),
+  });
+
+  const files = [
+    "packages/db/test/gated-unit.test.mjs",
+    "packages/db/test/migrations-reader.test.mjs",
+  ];
+  const noPgEnv = { ...env };
+  delete noPgEnv.XMATRIX_TEST_POSTGRES_URL;
+  delete noPgEnv.XMATRIX_REQUIRE_POSTGRES_TEST;
+
+  const first = partitionCachedTests({ rootDir: root, scope: "db-pg-disabled", files, postgresDisabled: true, env: noPgEnv });
+  assert.deepEqual(first.uncacheableFiles, []);
+  first.recordPassed();
+
+  // Editing migrations invalidates the explicit migrate.mjs disk reader, while the PG-gated unit test stays cached.
+  await writeFile(path.join(root, "packages/db/migrations/0002_expand_col.sql"), "ALTER TABLE data.t ADD COLUMN y TEXT;\n");
+  const afterMig = partitionCachedTests({ rootDir: root, scope: "db-pg-disabled", files, postgresDisabled: true, env: noPgEnv });
+  assert.deepEqual(afterMig.cachedFiles, ["packages/db/test/gated-unit.test.mjs"]);
+  assert.deepEqual(afterMig.uncachedFiles, ["packages/db/test/migrations-reader.test.mjs"]);
+
+  // Fail closed: setting XMATRIX_TEST_POSTGRES_URL disables postgresDisabled and never reuses disabled-mode cache entries.
+  const withPgEnv = { ...noPgEnv, XMATRIX_TEST_POSTGRES_URL: "postgres://localhost/test" };
+  const afterPgEnabled = partitionCachedTests({ rootDir: root, scope: "db-pg-disabled", files, postgresDisabled: true, env: withPgEnv });
+  assert.deepEqual(afterPgEnabled.cachedFiles, []);
+  assert.deepEqual(afterPgEnabled.uncachedFiles, files);
+});
+
+test("CLI-only repoAssetDirs on ignored scripts do not taint library unit tests, while top-level repo roots and CLI callers fail closed", async (t) => {
+  const { root, env } = await setupFixture(t, {
+    "docs/releases/5.1.55/web.md": "- Release note.\n",
+    "deploy/profiles/production.json": '{"name":"production"}\n',
+    "scripts/release-notes-cli.mjs": [
+      'import fs from "node:fs";',
+      'import path from "node:path";',
+      'import { fileURLToPath } from "node:url";',
+      'export function validate(root, v) { return fs.existsSync(path.join(root, "docs/releases", v)); }',
+      "if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {",
+      '  const root = path.resolve(fileURLToPath(new URL("..", import.meta.url)));',
+      '  validate(root, "5.1.55");',
+      "}",
+    ].join("\n"),
+    "scripts/deploy-profile-cli.mjs": [
+      'import fs from "node:fs";',
+      'import path from "node:path";',
+      'import { fileURLToPath } from "node:url";',
+      'const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");',
+      'export function loadProfile(name) { return fs.readFileSync(path.join(REPO_ROOT, "deploy/profiles", `${name}.json`), "utf8"); }',
+    ].join("\n"),
+    "scripts/pure-consumer.test.mjs": [
+      'import { validate } from "./release-notes-cli.mjs";',
+      'export const check = (tmp) => validate(tmp, "1.0.0");',
+    ].join("\n"),
+    "scripts/repo-root-caller.test.mjs": [
+      'import path from "node:path";',
+      'import { fileURLToPath } from "node:url";',
+      'import { validate } from "./release-notes-cli.mjs";',
+      'const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");',
+      'export const check = () => validate(repoRoot, "5.1.55");',
+    ].join("\n"),
+    "scripts/cli-spawner.test.mjs": [
+      'import { validate } from "./release-notes-cli.mjs";',
+      'export const cliUrl = new URL("./release-notes-cli.mjs", import.meta.url);',
+      "export { validate };",
+    ].join("\n"),
+    "scripts/top-level-root-consumer.test.mjs": [
+      'import { loadProfile } from "./deploy-profile-cli.mjs";',
+      'export const check = () => loadProfile("production");',
+    ].join("\n"),
+  });
+
+  const ignoreOpaqueFiles = ["scripts/release-notes-cli.mjs", "scripts/deploy-profile-cli.mjs"];
+  const files = [
+    "scripts/pure-consumer.test.mjs",
+    "scripts/repo-root-caller.test.mjs",
+    "scripts/cli-spawner.test.mjs",
+    "scripts/top-level-root-consumer.test.mjs",
+  ];
+  const initial = partitionCachedTests({ rootDir: root, scope: "cli-assets", files, ignoreOpaqueFiles, env });
+  assert.deepEqual(initial.uncacheableFiles, []);
+  initial.recordPassed();
+
+  // Editing docs/releases/ must NOT invalidate pure-consumer.test.mjs or top-level-root-consumer.test.mjs,
+  // while repo-root-caller.test.mjs and cli-spawner.test.mjs MUST fail closed and invalidate.
+  await writeFile(path.join(root, "docs/releases/5.1.55/web.md"), "- Updated release note.\n");
+  const afterReleaseNote = partitionCachedTests({ rootDir: root, scope: "cli-assets", files, ignoreOpaqueFiles, env });
+  assert.deepEqual(afterReleaseNote.cachedFiles, [
+    "scripts/pure-consumer.test.mjs",
+    "scripts/top-level-root-consumer.test.mjs",
+  ]);
+  assert.deepEqual(afterReleaseNote.uncachedFiles, [
+    "scripts/repo-root-caller.test.mjs",
+    "scripts/cli-spawner.test.mjs",
+  ]);
+  afterReleaseNote.recordPassed();
+
+  // Editing deploy/profiles/ MUST still invalidate top-level-root-consumer.test.mjs because REPO_ROOT is top-level.
+  await writeFile(path.join(root, "deploy/profiles/production.json"), '{"name":"production","v":2}\n');
+  const afterProfile = partitionCachedTests({ rootDir: root, scope: "cli-assets", files, ignoreOpaqueFiles, env });
+  assert.deepEqual(afterProfile.uncachedFiles, ["scripts/top-level-root-consumer.test.mjs"]);
+});

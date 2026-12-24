@@ -16,7 +16,7 @@ import {
 } from "../dist/index.js";
 import { MACHINE_RESOURCE_HISTORY_BATCH_MAX, machineResourceHistorySamples } from "../dist/machine-control.js";
 import { historicalDaemonIds } from "./machine-identity.fixture.mjs";
-import { assertControlError, makeRoutedDb } from "./pg-seed.fixture.mjs";
+import { assertControlError, makeRoutedDb } from "./unit-helpers.fixture.mjs";
 import { placedChannel, recordingDatabase as database } from "./recording-database.fixture.mjs";
 import { wireRecoveryDatabase } from "./wire-recovery.fixture.mjs";
 

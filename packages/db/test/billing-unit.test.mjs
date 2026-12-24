@@ -4,7 +4,7 @@ import test from "node:test";
 import { PostgresAppleCommerceRepository } from "../dist/index.js";
 import { BillingControlError, PostgresBillingRepository } from "../dist/billing-control.js";
 import { createAuthorityDatabaseRouter } from "../dist/router.js";
-import { makeRoutedDb } from "./pg-seed.fixture.mjs";
+import { makeRoutedDb } from "./unit-helpers.fixture.mjs";
 import {
   publicationPlacement,
   recordingDatabase,

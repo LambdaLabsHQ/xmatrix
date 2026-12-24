@@ -29,7 +29,7 @@ import {
   nextVerifyPhase,
   preflightMovement,
 } from "../scripts/space-shard-move.mjs";
-import { assertControlError, makeRoutedDb } from "./pg-seed.fixture.mjs";
+import { assertControlError, makeRoutedDb } from "./unit-helpers.fixture.mjs";
 import { activePlacementRow, recordingDatabase as database } from "./recording-database.fixture.mjs";
 import { registeredRunRows } from "./registered-run.fixture.mjs";
 import {
