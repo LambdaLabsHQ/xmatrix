@@ -6,7 +6,7 @@ import {
   MessageAuthorityError,
   PostgresMessageRepository,
 } from "../dist/message-control.js";
-import { assertControlError } from "./pg-seed.fixture.mjs";
+import { assertControlError } from "./unit-helpers.fixture.mjs";
 import { activePlacementRow, recordingDatabase as database, storedMessageRow } from "./recording-database.fixture.mjs";
 import { registeredRunRows } from "./registered-run.fixture.mjs";
 

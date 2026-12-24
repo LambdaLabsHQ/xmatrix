@@ -36,7 +36,7 @@ import {
 import { passageBasis } from "@xmatrix/protocol/page-document";
 import { openDocumentCrdt } from "../dist/document-crdt.js";
 import { bindPageComment } from "../dist/page-comments.js";
-import { assertControlError, makeRoutedDb } from "./pg-seed.fixture.mjs";
+import { assertControlError, makeRoutedDb } from "./unit-helpers.fixture.mjs";
 import { activePlacementRow, recordingDatabase } from "./recording-database.fixture.mjs";
 
 // ── Page title, body size, and fractional positions ───────────────────────────

@@ -26,7 +26,7 @@ import {
 import { readMessagePreview, storedMessagePreview } from "../dist/message-preview.js";
 import { resolveMessageWorkTarget } from "../dist/message-work-target.js";
 import { reanchorPageCommentsInTx } from "../dist/page-comments.js";
-import { assertControlError } from "./pg-seed.fixture.mjs";
+import { assertControlError } from "./unit-helpers.fixture.mjs";
 import {
   activePlacementRow,
   openMessageChannel,

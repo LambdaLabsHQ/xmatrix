@@ -10,7 +10,7 @@ import {
   postgresDatabase,
   seedTestSpacePlacement,
 } from "./postgres-database.fixture.mjs";
-import { recordingDatabase } from "./recording-database.fixture.mjs";
+export { assertControlError, expectErrorCode, makeRoutedDb } from "./unit-helpers.fixture.mjs";
 
 /** Runs `fn` with a connected pg Client against `XMATRIX_TEST_POSTGRES_URL` and closes it on exit. */
 export async function withPgClient(fn) {
@@ -244,48 +244,6 @@ export async function seedSpaceGraph(client, {
   }
   return { spaceId, ownerUserId };
 }
-
-/**
- * Builds a `recordingDatabase` from a declarative query-name -> rows/handler table,
- * with an optional fallback function for unmatched queries.
- */
-export function makeRoutedDb(routes = {}, fallback = () => [], options = {}) {
-  return recordingDatabase((query) => {
-    const handler = routes[query.name];
-    if (handler !== undefined) {
-      return typeof handler === "function" ? handler(query) : handler;
-    }
-    return fallback(query);
-  }, options);
-}
-
-/**
- * Asserts that `action` (Promise or async thunk) rejects with an error matching
- * the specified `ErrorClass`, `code`, `status`, `retryable`, or `message` pattern.
- */
-export async function assertControlError(action, {
-  ErrorClass,
-  code,
-  status,
-  retryable,
-  message,
-} = {}) {
-  const promise = typeof action === "function" ? action() : action;
-  await assert.rejects(promise, (error) => {
-    if (ErrorClass && !(error instanceof ErrorClass)) return false;
-    if (code !== undefined && error?.code !== code) return false;
-    if (status !== undefined && error?.status !== status) return false;
-    if (retryable !== undefined && error?.retryable !== retryable) return false;
-    if (message instanceof RegExp && !message.test(String(error?.message ?? ""))) return false;
-    if (typeof message === "string" && error?.message !== message) return false;
-    return true;
-  });
-}
-
-export const expectErrorCode = (expected) => (error) => {
-  assert.equal(error.code, expected, error.message);
-  return true;
-};
 
 export async function cleanupSpaceRowsAndClose(sql, database, client, tables, spaceValue) {
   const op = Array.isArray(spaceValue) ? "=ANY($1::text[])" : "=$1";

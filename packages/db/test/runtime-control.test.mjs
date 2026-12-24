@@ -28,7 +28,7 @@ import { invocationProgress, readInvocationProgress } from "../dist/runtime-invo
 import { PostgresMachineLifecycleRepository } from "../dist/runtime-lifecycle-control.js";
 import { publicLaunchFailureCode, publicLaunchFailureMessage, publicRuntimeErrorCode } from "../dist/runtime-public-failure.js";
 import { advanceReborn, prepareReborn } from "../dist/runtime-reborn.js";
-import { assertControlError, makeRoutedDb } from "./pg-seed.fixture.mjs";
+import { assertControlError, makeRoutedDb } from "./unit-helpers.fixture.mjs";
 import { activePlacementRow, placedChannel, recordingDatabase as database, routedEntityDirectory } from "./recording-database.fixture.mjs";
 import { registeredRunRows } from "./registered-run.fixture.mjs";
 import { originLostError, placedSingleReadRow, wireRecoveryDatabase } from "./wire-recovery.fixture.mjs";

@@ -9,7 +9,7 @@ import {
 } from "../dist/index.js";
 import { ContentControlError } from "../dist/content-control.js";
 import { createAuthorityDatabaseRouter } from "../dist/router.js";
-import { assertControlError, makeRoutedDb } from "./pg-seed.fixture.mjs";
+import { assertControlError, makeRoutedDb } from "./unit-helpers.fixture.mjs";
 import {
   activePlacementRow,
   dedicatedPlacementRow,
