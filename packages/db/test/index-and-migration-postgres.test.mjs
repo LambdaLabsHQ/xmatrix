@@ -23,6 +23,7 @@ import {
   recordMachineRunTerminalReport,
 } from "../dist/machine-run-terminal-reports.js";
 import { applyMigration, loadMigrationManifest } from "../scripts/migrate.mjs";
+import { parseLifecycleOptions, runLifecycleMaintenance } from "../scripts/postgres-lifecycle-maintenance.mjs";
 import {
   assertMigrationTooLarge,
   captureQuery,
@@ -78,6 +79,143 @@ const ACCEPTED_IMPLICIT_LOSSES = new Map([
 ]);
 
 describe("index and migration postgres", { concurrency: 2 }, () => {
+  integration("0346 online indexes and stable now() lifecycle bounds eliminate Seq Scans and full-index expiry scans", async () => {
+    const f = await isolatedPostgres("p24_patrol_idx");
+    try {
+      // 1. page_revisions_space_created_idx for page_briefing_spans_v1.
+      const pageIds = Array.from({ length: 200 }, (_, i) => `page-${i + 1}`);
+      await f.client.query(`
+        INSERT INTO data.page_revisions (space_id, page_id, revision, body, authors_json, conversation_ids, kind, created_at)
+        SELECT 'sp-1', 'page-' || ((g % 200) + 1), (g / 200) + 1, '# Page ' || g || E'\n' || repeat('x', 500),
+          '[]'::jsonb, '{}'::text[], 'edit',
+          CASE WHEN g <= 10 THEN now() - (g || ' minutes')::interval ELSE now() - ((g % 45 + 3) || ' days')::interval END
+        FROM generate_series(1, 6000) g`);
+      await f.client.query("VACUUM ANALYZE data.page_revisions");
+      const nowIso = new Date().toISOString();
+      const dayAgoIso = new Date(Date.now() - 86_400_000).toISOString();
+      await checkPlans(f.client, `SELECT page_id, min(revision)::text AS first, max(revision)::text AS last, max(created_at) AS at
+        FROM data.page_revisions
+        WHERE space_id=$1 AND page_id=ANY($2::text[]) AND created_at >= $3 AND created_at < $4
+          AND created_at > now() - make_interval(days => $5)
+        GROUP BY page_id ORDER BY max(created_at) DESC, page_id LIMIT 50`,
+      ["sp-1", pageIds, dayAgoIso, nowIso, 366], {
+        name: "page_briefing_spans_v1",
+        noSeqScan: ["page_revisions"],
+        expectedIndexes: ["page_revisions_space_created_idx"],
+        maxBuffers: 60,
+      });
+      await checkPlans(f.client, `SELECT r.space_id, r.page_id, r.revision, r.based_on_revision, r.created_at, r.authors_json
+        FROM data.page_revisions r
+        WHERE r.space_id=$1 AND r.page_id = ANY($2::text[]) AND r.conversation_ids @> ARRAY[$3::text]
+          AND r.kind IN ('edit','accepted','restore')`,
+      ["sp-1", ["page-1"], "conv-1"], {
+        name: "page_message_edits_revs_no_regression",
+        noSeqScan: ["page_revisions"],
+        forbiddenIndexes: ["page_revisions_space_created_idx"],
+      });
+
+      // 2. page_briefings_reader_done_updated_idx for page_briefing_earlier_v3.
+      await f.client.query(`
+        INSERT INTO data.page_briefings (space_id, source_hash, state, reader_user_id, stretch_from, stretch_to, source_json, body_json, attempts, started_at, updated_at)
+        SELECT 'sp-1', lpad(to_hex(g), 64, '0'),
+          CASE WHEN g % 5 = 0 THEN 'failed' ELSE 'done' END,
+          CASE WHEN g % 3 = 0 THEN 'reader-1' ELSE 'reader-other' END,
+          now() - ((g + 1) || ' days')::interval,
+          now() - (g || ' days')::interval,
+          '{}'::jsonb,
+          CASE WHEN g % 5 = 0 THEN NULL ELSE '{}'::jsonb END,
+          1, now() - (g || ' hours')::interval, now() - (g || ' hours')::interval
+        FROM generate_series(1, 1500) g`);
+      await f.client.query("VACUUM ANALYZE data.page_briefings");
+      await checkPlans(f.client, `SELECT body_json,source_json,updated_at FROM data.page_briefings
+        WHERE space_id=$1 AND reader_user_id=$2 AND stretch_to - stretch_from = $4::timestamptz - $3::timestamptz
+          AND stretch_to <= $4::timestamptz AND state='done' AND source_hash<>$5
+        ORDER BY updated_at DESC LIMIT 1`,
+      ["sp-1", "reader-1", dayAgoIso, nowIso, "f".repeat(64)], {
+        name: "page_briefing_earlier_v3",
+        noSeqScan: ["page_briefings"],
+        expectedIndexes: ["page_briefings_reader_done_updated_idx"],
+        maxBuffers: 40,
+      });
+
+      // 3. app_gmail_notifications_pending_idx for gmail_route_pending_v1 & gmail_route_outbox_capacity_v1.
+      await f.client.query(`
+        INSERT INTO data.app_gmail_routes (route_id, space_id, connection_id, credential_version, connection_generation, created_by, mailbox_digest, token_digest, oauth_nonce_digest, encrypted_value_json, history_id, enabled)
+        VALUES ('route-hot', 'sp-1', 'conn-1', 1, 'gen-1', 'user-1', repeat('a', 64), repeat('b', 64), repeat('c', 64), '{}'::jsonb, '1', true),
+               ('route-cold', 'sp-1', 'conn-2', 1, 'gen-1', 'user-1', repeat('d', 64), repeat('e', 64), repeat('f', 64), '{}'::jsonb, '1', true);
+        INSERT INTO data.app_gmail_notifications (route_id, message_id, delivered_at, created_at)
+        SELECT CASE WHEN g <= 3900 THEN 'route-hot' ELSE 'route-cold' END,
+          'msg-' || lpad(g::text, 6, '0'),
+          CASE WHEN g <= 2 THEN NULL ELSE now() - (g || ' minutes')::interval END,
+          now() - (g || ' minutes')::interval
+        FROM generate_series(1, 4000) g`);
+      await f.client.query("VACUUM ANALYZE data.app_gmail_notifications");
+      await checkPlans(f.client, `SELECT message_id FROM data.app_gmail_notifications
+        WHERE route_id=$1 AND delivered_at IS NULL ORDER BY message_id LIMIT 50`,
+      ["route-hot"], {
+        name: "gmail_route_pending_v1",
+        noSeqScan: ["app_gmail_notifications"],
+        expectedIndexes: ["app_gmail_notifications_pending_idx"],
+        maxBuffers: 20,
+      });
+      await checkPlans(f.client, `SELECT count(*) AS count
+        FROM (SELECT 1 FROM data.app_gmail_notifications WHERE route_id=$1 AND delivered_at IS NULL LIMIT 201) n`,
+      ["route-hot"], {
+        name: "gmail_route_outbox_capacity_v1",
+        noSeqScan: ["app_gmail_notifications"],
+        expectedIndexes: ["app_gmail_notifications_pending_idx"],
+        maxBuffers: 20,
+      });
+
+      // 4. Lifecycle maintenance uses stable now() so partial expiry batches bound the index scan.
+      await f.client.query(`
+        INSERT INTO data.idempotency_keys (space_id, idempotency_key, command_kind, request_digest, result_json, created_at, expires_at)
+        SELECT 'sp-1', 'idem-' || g, 'message.append', repeat('1', 64), '{}'::jsonb,
+          now() - interval '2 days',
+          CASE WHEN g <= 5 THEN now() - (g || ' minutes')::interval ELSE now() + (g || ' minutes')::interval END
+        FROM generate_series(1, 5005) g;
+        INSERT INTO data.message_sequence_reservations (space_id, command_id, channel_id, sequence, state, created_at, updated_at, expires_at)
+        SELECT 'sp-1', 'cmd-' || g, 'ch-1', g, 'committed',
+          now() - interval '2 days', now() - interval '2 days',
+          CASE WHEN g <= 5 THEN now() - (g || ' minutes')::interval ELSE now() + (g || ' minutes')::interval END
+        FROM generate_series(1, 5005) g;
+        INSERT INTO data.agent_message_executions (binding_id, space_id, channel_id, run_id, instance_id, execution_id, revision, binding_digest, report_digest, source_message_id, source_entity_version, source_body_hash, source_sequence, source_count, state, started_at_millis, updated_at_millis, created_at, observed_at, expires_at)
+        SELECT 'bind-' || g, 'sp-1', 'ch-1', 'run-' || g, 'inst-' || g, 'exec-' || g, 1,
+          repeat('2', 64), repeat('3', 64), 'msg-' || g, 1, repeat('4', 64), g, 1, 'completed',
+          1000, 1000, now() - interval '2 days', now() - interval '2 days',
+          CASE WHEN g <= 5 THEN now() - (g || ' minutes')::interval ELSE now() + (g || ' minutes')::interval END
+        FROM generate_series(1, 5005) g`);
+      await f.client.query("VACUUM ANALYZE data.idempotency_keys, data.message_sequence_reservations, data.agent_message_executions");
+
+      for (const [name, table, orderBy, idx] of [
+        ["lifecycle_idempotency_partial", "data.idempotency_keys", "expires_at,space_id,idempotency_key", "idempotency_keys_expiry_idx"],
+        ["lifecycle_seq_res_partial", "data.message_sequence_reservations", "expires_at,space_id,command_id", "message_sequence_reservations_expiry_idx"],
+        ["lifecycle_msg_exec_partial", "data.agent_message_executions", "expires_at,binding_id", "agent_message_execution_expiry_idx"],
+      ]) {
+        const plan = await explainPlanNodes(f.client,
+          `SELECT ctid FROM ${table} WHERE expires_at<=now() ORDER BY ${orderBy} LIMIT $1`, [1000],
+          { generic: false, statementName: name, readOnly: true });
+        assert.ok(indexNames(plan).has(idx), `${name}: expected ${idx}`);
+        const idxNode = plan.nodes.find((n) => n["Index Name"] === idx);
+        assert.match(idxNode?.["Index Cond"] ?? "", /expires_at <= now\(\)/u, `${name}: expected Index Cond on expires_at <= now()`);
+        assert.ok(planBuffers(plan.root) <= 60, `${name}: buffers ${planBuffers(plan.root)} > 60`);
+      }
+
+      const report = await runLifecycleMaintenance(f.client, parseLifecycleOptions(["--batch-size=1000", "--max-rows=1000"]));
+      assert.equal(report.deletedExpiredIdempotencyRows, 5);
+      assert.equal(report.deletedExpiredSequenceReservationRows, 5);
+      assert.equal(report.deletedExpiredMessageExecutionRows, 5);
+      assert.equal(report.after.expiredIdempotencyRowsCapped, 0);
+      assert.equal(report.after.expiredSequenceReservationRowsCapped, 0);
+      assert.equal(report.after.expiredMessageExecutionRowsCapped, 0);
+      assert.equal((await f.client.query("SELECT count(*)::int AS n FROM data.idempotency_keys")).rows[0].n, 5000);
+      assert.equal((await f.client.query("SELECT count(*)::int AS n FROM data.message_sequence_reservations")).rows[0].n, 5000);
+      assert.equal((await f.client.query("SELECT count(*)::int AS n FROM data.agent_message_executions")).rows[0].n, 5000);
+    } finally {
+      await f.close();
+    }
+  });
+
   integration("0341 online indexes eliminate Seq Scans across launch intents, waiting instances, page agents, and coordinator stop queries", async () => {
     // 1. registration_launch_actor_source_idx (including aborted rows).
     const f1 = await isolatedPostgres("p21_launch_idx");
