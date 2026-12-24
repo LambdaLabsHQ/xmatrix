@@ -1,5 +1,5 @@
 import { agentProblemOf, COMMAND_RESULT_ANNOTATION_NAMESPACE, mergeCommandResult, plainRecord, sha256Hex,
-  type CommandResult } from "@xmatrix/protocol";
+  type CommandResult, type CommandResultProblemHandoff } from "@xmatrix/protocol";
 import { channelMessageHistory } from "./channel-messages";
 import { publishChannelMessageCommandResult } from "./channel-live-judgment";
 import { postgresMessagePatchSystemAnnotation } from "./postgres-message-authority";
@@ -12,7 +12,24 @@ type Dependencies = {
 };
 
 type Source = { channelId: string; messageId: string };
-type Update = { eventId: string; reference?: string } | { retryId: string };
+type Update = { eventId: string; reference?: string } | { retryId: string } | { handoff: CommandResultProblemHandoff };
+
+function sameProblemHandoff(
+  a: CommandResultProblemHandoff | undefined,
+  b: CommandResultProblemHandoff,
+): boolean {
+  return Boolean(
+    a
+    && a.status === b.status
+    && a.mode === b.mode
+    && a.source === b.source
+    && a.successorName === b.successorName
+    && a.successorHarness === b.successorHarness
+    && a.successorInstanceId === b.successorInstanceId
+    && a.successorMachine === b.successorMachine
+    && a.reasonCode === b.reasonCode,
+  );
+}
 
 /** The reserved annotation is the same fact on a history read and on a live
  * connection. The row lock serializes repeats with one another and with a
@@ -29,6 +46,16 @@ export async function updateAgentProblem(env: Env, source: Source, update: Updat
       transform(previous) {
         const current = mergeCommandResult(undefined, annotationId, previous).problem ?? { count: 1 };
         const recent = Array.isArray(previous?.recent) ? previous.recent : [];
+        if ("handoff" in update) {
+          replay = sameProblemHandoff(current.handoff, update.handoff);
+          if (replay) return null;
+          if (current.handoff?.status === "handed_off" && update.handoff.status === "handing_off") {
+            replay = true;
+            return null;
+          }
+          problem = { ...current, handoff: update.handoff };
+          return { problem, recent };
+        }
         replay = "retryId" in update ? current.retryId === update.retryId : recent.includes(update.eventId);
         if (replay) return null;
         if ("retryId" in update) {
@@ -52,6 +79,53 @@ export async function updateAgentProblem(env: Env, source: Source, update: Updat
   return true;
 }
 
+async function readRecentChannelMessages(
+  env: Env,
+  channelId: string,
+  actorUserId: string,
+  dependencies: Dependencies,
+): Promise<readonly unknown[] | undefined> {
+  const history = await (dependencies.history ?? channelMessageHistory)(env, {
+    channelId,
+    principal: { kind: "user", id: actorUserId },
+    order: "sequence",
+    limit: 24,
+  }).catch(() => undefined);
+  return Array.isArray(history?.messages) ? history.messages : undefined;
+}
+
+/**
+ * When a user manually hands off an Instance that recently stopped on a
+ * provider usage limit, update that open turn-failure card in place so every
+ * reader in the Channel immediately sees the handoff successor.
+ */
+export async function recordProblemHandoffForInstance(
+  env: Env,
+  input: {
+    channelId: string;
+    actorUserId: string;
+    sourceInstanceId: string;
+    handoff: CommandResultProblemHandoff;
+  },
+  dependencies: Dependencies = {},
+): Promise<boolean> {
+  const recent = await readRecentChannelMessages(env, input.channelId, input.actorUserId, dependencies);
+  if (!recent) return false;
+  for (const row of recent.slice().reverse()) {
+    const message = plainRecord(row);
+    if (!message || message.recalledAt || typeof message.messageId !== "string") continue;
+    const from = plainRecord(message.from);
+    const meta = plainRecord(message.metadata);
+    if (from?.instanceId !== input.sourceInstanceId) continue;
+    if (!meta?.xmatrixProvenance) return false;
+    if (meta.xmatrixTurnFailure !== true) continue;
+    const evidence = plainRecord(meta.xmatrixFailureEvidence);
+    if (!evidence?.usageLimit) continue;
+    return updateAgentProblem(env, { channelId: input.channelId, messageId: message.messageId }, { handoff: input.handoff }, dependencies);
+  }
+  return false;
+}
+
 type Notice = { ownerUserId: string; command: Record<string, unknown> };
 const text = (value: unknown) => typeof value === "string" ? value : undefined;
 
@@ -67,11 +141,9 @@ export async function recordRepeatedAgentProblem(env: Env, { ownerUserId, comman
     senderModelId: text(plainRecord(command.senderSnapshot)?.model) });
   const channelId = text(command.channelId), messageId = text(command.messageId);
   if (!identity?.instanceId || !metadata || !channelId || !messageId || typeof command.body !== "string") return false;
-  const history = await (dependencies.history ?? channelMessageHistory)(env, {
-    channelId, principal: { kind: "user", id: ownerUserId }, order: "sequence", limit: 24,
-  }).catch(() => undefined);
-  if (!Array.isArray(history?.messages)) return false;
-  for (const row of history.messages.slice().reverse()) {
+  const recent = await readRecentChannelMessages(env, channelId, ownerUserId, dependencies);
+  if (!recent) return false;
+  for (const row of recent.slice().reverse()) {
     const message = plainRecord(row);
     if (!message || message.recalledAt || typeof message.messageId !== "string") continue;
     if (message.messageId === messageId) return false;

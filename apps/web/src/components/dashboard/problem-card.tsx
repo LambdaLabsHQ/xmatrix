@@ -1,7 +1,7 @@
 "use client";
 
 import { createContext, useContext, useState, type ReactNode } from "react";
-import { Check, Copy, X } from "lucide-react";
+import { Check, ChevronRight, Copy, X } from "lucide-react";
 
 export const ProblemHistoryContext = createContext<{ badge: ReactNode; history: ReactNode } | null>(null);
 export const ProblemDismissContext = createContext<{
@@ -168,6 +168,57 @@ export function ProblemCard({
         ) : null}
       </div>
     </section>
+  );
+}
+
+/** Quiet single-line expandable trajectory fold for a settled problem slip. */
+export function ProblemSettledFold({
+  icon,
+  summary,
+  foldAttr,
+  children,
+}: {
+  icon: ReactNode;
+  summary: ReactNode;
+  foldAttr: "stalled" | "handoff";
+  children: ReactNode;
+}) {
+  const dismiss = useContext(ProblemDismissContext);
+  const dataProps = foldAttr === "stalled"
+    ? { "data-stalled-fold": "settled" }
+    : { "data-handoff-fold": "settled" };
+  return (
+    <details
+      className="group/problem-fold mt-0.5 w-full max-w-2xl text-[13px] text-muted-foreground"
+      {...dataProps}
+    >
+      <summary className="-ml-1.5 inline-flex max-w-full cursor-pointer list-none items-center gap-1.5 rounded-[7px] px-1.5 py-1 text-[12.5px] leading-[1.4] text-muted-foreground transition-colors hover:bg-foreground/[0.04] hover:text-foreground [&::-webkit-details-marker]:hidden">
+        <ChevronRight
+          aria-hidden="true"
+          className="size-3.5 shrink-0 transition-transform group-open/problem-fold:rotate-90"
+        />
+        {icon}
+        <span className="min-w-0 truncate">{summary}</span>
+        {dismiss ? (
+          <button
+            type="button"
+            data-testid="problem-card-dismiss"
+            className="ml-1 inline-flex size-5 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground disabled:pointer-events-none disabled:opacity-45"
+            aria-label={dismiss.label}
+            title={dismiss.label}
+            disabled={dismiss.pending}
+            onClick={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              dismiss.onDismiss();
+            }}
+          >
+            <X className="size-3" aria-hidden="true" />
+          </button>
+        ) : null}
+      </summary>
+      <div className="mt-1">{children}</div>
+    </details>
   );
 }
 

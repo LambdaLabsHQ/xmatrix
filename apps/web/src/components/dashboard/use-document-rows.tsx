@@ -74,7 +74,7 @@ import { PrLifecycleFoldRow } from "./timeline-auto-fold-rows";
 import { buildTimelineMobileCaretSignature, buildTimelineMobileCursorRailItems } from "./timeline-mobile-cursor-rail";
 import { mayStartCommand } from "./timeline-precompute-cache";
 import { isStopCommand, messageAnchorId } from "./timeline-view-model";
-import { stalledTurnNoticeInfoOf } from "./turn-failure";
+import { resolveUsageLimitHandoffLiveState, stalledTurnNoticeInfoOf, type UsageLimitHandoffLiveState } from "./turn-failure";
 import { useChannelInlineComments } from "./use-channel-inline-comments";
 import { type useDocumentViewport } from "./use-document-viewport";
 import { TIMELINE_ARRIVAL_FRESH_MS, type MountedMessageRowProps, type useFlowDocument } from "./use-flow-document";
@@ -135,6 +135,7 @@ interface TimelineVirtualRowProps {
   readonly stalledSettled: boolean | undefined;
   readonly stalledCanStop: boolean | undefined;
   readonly stalledAddress: string | undefined;
+  readonly handoffLiveState: UsageLimitHandoffLiveState | undefined;
   readonly insideFold?: boolean;
   readonly blockFoldExpanded?: boolean;
   readonly renderConnectorGroup?: MountedMessageRowProps["renderConnectorGroup"];
@@ -273,6 +274,7 @@ export function useDocumentRows(
     prewarmBlockCrdt,
     liveEditCrdtConfig,
     continuedTurnFailures,
+    handoffSuccessorReplies,
     rows,
     liveInstanceById,
     stalledInstanceIds,
@@ -922,6 +924,7 @@ export function useDocumentRows(
               onJumpToMessage={callbacks.onJumpToMessage}
               turnContinued={rp.turnContinued}
               stalledNoticeState={stalledNoticeState}
+              handoffLiveState={rp.handoffLiveState}
               prReviewStates={rp.prReviewStatesForRow}
               renderConnectorGroup={rp.renderConnectorGroup}
               blockFoldExpanded={blockFoldExpanded}
@@ -1104,6 +1107,15 @@ export function useDocumentRows(
     const stalledInfo = stalledTurnNoticeInfoOf(message.metadata);
     const liveMatch = stalledInfo?.instanceId ? liveInstanceById.get(stalledInfo.instanceId) : undefined;
     const isLiveStalled = Boolean(stalledInfo?.instanceId && stalledInstanceIds.has(stalledInfo.instanceId));
+    const problemHandoff = (message.problem?.latest ?? message).problemUpdate?.handoff;
+    const successorLive = problemHandoff?.successorInstanceId
+      ? liveInstanceById.get(problemHandoff.successorInstanceId)
+      : undefined;
+    const handoffLiveState = resolveUsageLimitHandoffLiveState(
+      problemHandoff,
+      successorLive,
+      handoffSuccessorReplies.get(message.id),
+    );
     return {
       index, message, messageKey, isWorkRow, attachedWorkRow,
       arrivedFresh: !message.writing && arrivedAt.size > 0 && Date.now() - (arrivedAt.get(message.id) ?? 0) < TIMELINE_ARRIVAL_FRESH_MS,
@@ -1128,6 +1140,7 @@ export function useDocumentRows(
       stalledAddress: stalledInfo
         ? (stalledInfo.address ?? (liveMatch ? `@${liveMatch.agentName}${liveMatch.channelInstanceId ? `:${liveMatch.channelInstanceId}` : ""}` : undefined))
         : undefined,
+      handoffLiveState,
       insideFold,
       blockFoldExpanded: Boolean(message.messageId && expandedAutoFoldIds.has(blockFoldGroupId(message.messageId))),
       renderConnectorGroup,
@@ -1135,7 +1148,7 @@ export function useDocumentRows(
     };
   }, [
     activeLiveEdit?.blockId, activeLiveInsert, arrivedAt, continuedTurnFailures, expandedAutoFoldIds,
-    flowAllSelected, focusedLiveBlockId, inlineComments.threadById, inlineComments.threadsByTarget,
+    flowAllSelected, focusedLiveBlockId, handoffSuccessorReplies, inlineComments.threadById, inlineComments.threadsByTarget,
     inlineMemoryEmbedsByMessage, isRowJumpHighlighted, linkedMemoryAssignment.byMessageId, liveBlockDrafts,
     liveInsertVisualAnchorId, liveInstanceById, nextTimelineFirstItemIndex, pageEditsByMessage, prReviewStates,
     remoteInsertDraftsMap, renderInlineCommentSlot, renderMemoizedLeafRow, resolveRowCommentState,

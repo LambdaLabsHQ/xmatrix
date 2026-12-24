@@ -65,9 +65,12 @@ const {
 } = require("./reconcile-unconfirmed-send.ts");
 const { recoverReply } = require("./reply-recovery-client.ts");
 const {
+  cleanProviderFailureSummary,
   isUpstreamTurnProblem,
+  resolveUsageLimitHandoffLiveState,
   stalledTurnNoticeInfoOf,
   turnFailureEvidenceOf,
+  turnFailureHandoffSuccessorReplies,
   turnFailuresContinuedByLaterSpeech,
   turnProblem,
 } = require("./turn-failure.ts");
@@ -576,4 +579,46 @@ test("command notices, outgoing claim, unconfirmed send reconcile, reply recover
   assert.deepEqual([...turnFailuresContinuedByLaterSpeech([failRow, offerRow,
     { id: "r1", senderKind: "agent", senderInstanceId: "i1" }])],
     ["f1", "o1"]);
+
+  // Usage-limit handoff summary cleanup, successor reply detection, and live phase resolution
+  assert.equal(
+    cleanProviderFailureSummary("Google Antigravity refused the turn for its account: ⚠ Individual quota reached."),
+    "Google Antigravity refused the turn for its account: Individual quota reached.",
+  );
+  assert.equal(cleanProviderFailureSummary("⚠ Individual quota reached."), "Individual quota reached.");
+  const handedRow = {
+    id: "q1",
+    messageId: "m-q1",
+    senderKind: "agent",
+    senderInstanceId: "c:1",
+    provenance: "system_fact",
+    metadata: { xmatrixTurnFailure: true, xmatrixFailureEvidence: { ...agentFailureEvidence("quota"), usageLimit: {} } },
+    problemUpdate: {
+      count: 1,
+      handoff: {
+        status: "handed_off",
+        mode: "auto",
+        source: "@antigravity:1",
+        successorName: "Codex",
+        successorHarness: "codex",
+        successorInstanceId: "c:2",
+        at: "2026-12-24T16:00:00Z",
+      },
+    },
+  };
+  const successorReplies = turnFailureHandoffSuccessorReplies([
+    handedRow,
+    { id: "sys-1", messageId: "m-sys", senderKind: "agent", senderInstanceId: "c:2", provenance: "system_fact" },
+    { id: "reply-1", messageId: "m-reply-1", senderKind: "agent", senderInstanceId: "c:2" },
+  ]);
+  assert.equal(successorReplies.get("q1"), "m-reply-1");
+  // Handed-off failure is NOT hidden by turnFailuresContinuedByLaterSpeech (it stays visible as a settled trajectory fold).
+  assert.equal(turnFailuresContinuedByLaterSpeech([handedRow, { id: "reply-1", senderKind: "agent", senderInstanceId: "c:2" }]).has("q1"), false);
+  const baseHandoff = handedRow.problemUpdate.handoff;
+  assert.equal(resolveUsageLimitHandoffLiveState(baseHandoff, { id: "c:2", status: "starting", agentName: "Codex" }, undefined)?.phase, "starting");
+  assert.equal(resolveUsageLimitHandoffLiveState(baseHandoff, { id: "c:2", status: "busy", agentName: "Codex" }, undefined)?.phase, "working");
+  assert.equal(resolveUsageLimitHandoffLiveState(baseHandoff, { id: "c:2", status: "idle", agentName: "Codex" }, undefined)?.phase, "idle");
+  assert.equal(resolveUsageLimitHandoffLiveState(baseHandoff, { id: "c:2", status: "idle", agentName: "Codex" }, "m-reply-1")?.phase, "replied");
+  assert.equal(resolveUsageLimitHandoffLiveState(baseHandoff, undefined, undefined, Date.parse("2026-12-24T16:00:20Z"))?.phase, "starting");
+  assert.equal(resolveUsageLimitHandoffLiveState(baseHandoff, undefined, undefined, Date.parse("2026-12-24T16:10:00Z"))?.phase, "offline");
 });
