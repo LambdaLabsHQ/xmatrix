@@ -5,17 +5,24 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ComponentPropsWithoutRef,
   type FormEvent,
   type ReactNode,
 } from "react";
-import { ArrowUpDown, Check, Copy, MessageSquare, RotateCcw, Search, Sparkles, ThumbsUp } from "lucide-react";
+import { ArrowUpDown, Check, Copy, MessageSquare, RotateCcw, Search, Sparkles, ThumbsUp, X } from "lucide-react";
 import type { PublicShareKind } from "@xmatrix/protocol";
 import { MermaidMarkdownPre } from "@/components/document/mermaid-diagram";
 import { actionClass } from "@/components/ui/action-tone";
-import { statusInkClass } from "@/components/ui/status-tone";
+import { noticeClass, statusInkClass } from "@/components/ui/status-tone";
+import { buildPublicSignupPath } from "@/lib/pages/public-share-x";
+import { appHref } from "@/lib/site-url";
 import { xmatrixApiRequest } from "@/lib/query/api-client";
+import {
+  PUBLIC_COMMENT_DRAFT_EVENT,
+  type PublicCommentDraftDetail,
+} from "./public-page-engagement";
 import {
   evaluateCalcFormula,
   parseCalcBlock,
@@ -40,6 +47,8 @@ export interface PublicCommentItem {
   readonly id: string;
   readonly authorName: string;
   readonly body: string;
+  readonly quote?: string | null;
+  readonly sectionHash?: string | null;
   readonly createdAt: string;
 }
 
@@ -414,6 +423,10 @@ export function PublicMarkdownPre({
 export function PublicEngagementSection({
   kind,
   publicId,
+  pageId,
+  spaceId,
+  openToJoin,
+  signedIn,
   title,
   body,
   canonicalUrl,
@@ -423,6 +436,10 @@ export function PublicEngagementSection({
 }: {
   readonly kind: PublicShareKind;
   readonly publicId: string | null | undefined;
+  readonly pageId: string;
+  readonly spaceId: string;
+  readonly openToJoin: boolean;
+  readonly signedIn: boolean;
   readonly title: string;
   readonly body: string;
   readonly canonicalUrl: string;
@@ -432,13 +449,34 @@ export function PublicEngagementSection({
 }) {
   const [authorName, setAuthorName] = useState("");
   const [commentBody, setCommentBody] = useState("");
+  const [draftQuote, setDraftQuote] = useState<PublicCommentDraftDetail | null>(null);
+  const [justPosted, setJustPosted] = useState(false);
   const [posting, setPosting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copiedMd, setCopiedMd] = useState(false);
   const [reacting, setReacting] = useState<string | null>(null);
+  const commentBoxRef = useRef<HTMLTextAreaElement | null>(null);
 
   const kindCode = kind === "channel" ? "f" : "p";
   const canEngage = Boolean(publicId);
+  const signupHref = appHref(buildPublicSignupPath(kind, publicId ?? pageId));
+  const joinHref = appHref(`/spaces/join/${encodeURIComponent(spaceId)}`);
+
+  useEffect(() => {
+    if (!canEngage) return;
+    const onDraft = (event: Event) => {
+      const detail = (event as CustomEvent<PublicCommentDraftDetail>).detail;
+      if (!detail?.quote) return;
+      setDraftQuote(detail);
+      setJustPosted(false);
+      window.requestAnimationFrame(() => {
+        commentBoxRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+        commentBoxRef.current?.focus();
+      });
+    };
+    window.addEventListener(PUBLIC_COMMENT_DRAFT_EVENT, onDraft);
+    return () => window.removeEventListener(PUBLIC_COMMENT_DRAFT_EVENT, onDraft);
+  }, [canEngage]);
 
   const handleReact = async (reaction: "helpful" | "insightful") => {
     if (!publicId || reacting) return;
@@ -470,9 +508,13 @@ export function PublicEngagementSection({
           publicId,
           authorName: authorName.trim() || undefined,
           body: trimmed,
+          quote: draftQuote?.quote ?? undefined,
+          sectionHash: draftQuote?.sectionHash ?? undefined,
         },
       });
       setCommentBody("");
+      setDraftQuote(null);
+      setJustPosted(true);
       await onRefresh();
     } catch (caught) {
       setError(
@@ -552,6 +594,22 @@ export function PublicEngagementSection({
             </span>
           </h2>
           <form onSubmit={(e) => void handleCommentSubmit(e)} className="mt-3 space-y-2.5">
+            {draftQuote && (
+              <div
+                data-testid="public-comment-draft-quote"
+                className="flex items-start justify-between gap-2 rounded-xl border-l-2 border-foreground/40 bg-foreground/[0.04] px-3 py-2 text-[13px] text-muted-foreground"
+              >
+                <span className="line-clamp-2 italic">“{draftQuote.quote}”</span>
+                <button
+                  type="button"
+                  onClick={() => setDraftQuote(null)}
+                  aria-label={locale === "zh" ? "移除引用" : "Remove quote"}
+                  className="shrink-0 rounded-full p-0.5 hover:bg-foreground/10 hover:text-foreground"
+                >
+                  <X className="size-3.5" aria-hidden="true" />
+                </button>
+              </div>
+            )}
             <div className="flex flex-wrap gap-2">
               <input
                 type="text"
@@ -563,14 +621,36 @@ export function PublicEngagementSection({
               />
             </div>
             <textarea
+              ref={commentBoxRef}
               rows={2}
               maxLength={600}
               value={commentBody}
               onChange={(event) => setCommentBody(event.target.value)}
-              placeholder={locale === "zh" ? "提个问题、补充反例或留下你的看法…" : "Ask a question, share a counterpoint, or add an example…"}
+              placeholder={locale === "zh" ? "划选正文可直接引用评论，或在此提问与讨论（无需连机或登录）…" : "Highlight any passage to quote-comment, or ask a question here (no login or local setup needed)…"}
               className="w-full resize-y rounded-xl border border-foreground/12 bg-background/70 px-3.5 py-2.5 text-[14px] text-foreground outline-none focus:border-foreground/35"
             />
             {error && <p role="alert" className={statusInkClass("alert", "text-[12.5px]")}>{error}</p>}
+            {justPosted && !signedIn && (
+              <div
+                role="status"
+                data-testid="public-comment-viewer-nudge"
+                className={noticeClass("settled", "flex flex-wrap items-center justify-between gap-2 text-[13px]")}
+              >
+                <span>
+                  {locale === "zh"
+                    ? "评论已发布！以免费 viewer 身份阅读评论无需连机；需要编辑或 @agent 时再加入。"
+                    : "Comment posted! Read and comment free as a viewer — no local setup needed. Sign in when you want to edit or @agent."}
+                </span>
+                <a
+                  href={openToJoin ? joinHref : signupHref}
+                  className={actionClass({ variant: "primary", size: "sm" }, "rounded-full")}
+                >
+                  {openToJoin
+                    ? (locale === "zh" ? "免费加入" : "Join as free viewer")
+                    : (locale === "zh" ? "免费试用 xMatrix" : "Try xMatrix free")}
+                </a>
+              </div>
+            )}
             <div className="flex justify-end">
               <button
                 type="submit"
@@ -590,6 +670,17 @@ export function PublicEngagementSection({
                     <span className="font-semibold text-foreground">{comment.authorName}</span>
                     <time dateTime={comment.createdAt}>{comment.createdAt.slice(0, 10)}</time>
                   </div>
+                  {comment.quote && (
+                    <blockquote className="mt-2 border-l-2 border-foreground/25 pl-2.5 text-[13px] italic text-muted-foreground">
+                      {comment.sectionHash ? (
+                        <a href={comment.sectionHash} className="hover:text-foreground hover:underline">
+                          “{comment.quote}”
+                        </a>
+                      ) : (
+                        <span>“{comment.quote}”</span>
+                      )}
+                    </blockquote>
+                  )}
                   <p className="mt-1.5 text-[14px] leading-relaxed whitespace-pre-wrap text-foreground/90">{comment.body}</p>
                 </li>
               ))}
@@ -643,6 +734,9 @@ export function usePublicEngagement(kind: PublicShareKind, publicId: string | nu
 export function PublicInteractiveArticleBody({
   kind,
   publicId,
+  pageId,
+  spaceId,
+  openToJoin,
   title,
   body,
   canonicalUrl,
@@ -652,6 +746,9 @@ export function PublicInteractiveArticleBody({
 }: {
   readonly kind: PublicShareKind;
   readonly publicId: string | null | undefined;
+  readonly pageId: string;
+  readonly spaceId: string;
+  readonly openToJoin: boolean;
   readonly title: string;
   readonly body: string;
   readonly canonicalUrl: string;
@@ -662,14 +759,19 @@ export function PublicInteractiveArticleBody({
     onVote: (pollId: string, optionIndex: number, optionCount: number) => Promise<void>,
   ) => ReactNode;
 }) {
-  const { snapshot, refresh, vote } = usePublicEngagement(kind, publicId, !signedIn);
+  const showEngagement = Boolean(publicId);
+  const { snapshot, refresh, vote } = usePublicEngagement(kind, publicId, showEngagement);
   return (
     <>
       {renderArticle(snapshot?.polls, vote)}
-      {!signedIn && (
+      {showEngagement && (
         <PublicEngagementSection
           kind={kind}
           publicId={publicId}
+          pageId={pageId}
+          spaceId={spaceId}
+          openToJoin={openToJoin}
+          signedIn={signedIn}
           title={title}
           body={body}
           canonicalUrl={canonicalUrl}

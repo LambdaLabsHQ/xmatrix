@@ -97,6 +97,8 @@ export function registerPublicEngagementRoutes(app: Hono<{ Bindings: Env }>): vo
         ...base,
         authorName: typeof body.authorName === "string" ? body.authorName : "Reader",
         body: typeof body.body === "string" ? body.body : "",
+        quote: typeof body.quote === "string" ? body.quote : null,
+        sectionHash: typeof body.sectionHash === "string" ? body.sectionHash : null,
       });
       return { status: 201, body: { comment } };
     }));

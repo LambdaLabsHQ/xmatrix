@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Check, Link2, Sparkles } from "lucide-react";
+import { Check, Link2, MessageSquare, Sparkles } from "lucide-react";
 import { pageHeadingSlug, type PublicShareKind } from "@xmatrix/protocol";
 import { actionClass } from "@/components/ui/action-tone";
 import { statusInkClass } from "@/components/ui/status-tone";
@@ -21,34 +21,43 @@ export function XBrandIcon({ className = "size-3.5" }: { readonly className?: st
   );
 }
 
+export const PUBLIC_COMMENT_DRAFT_EVENT = "xmatrix:public-comment-draft";
+
+export interface PublicCommentDraftDetail {
+  readonly quote: string;
+  readonly sectionHash: string | null;
+}
+
 const COPY = {
   en: {
     shareOnX: "Share on X",
     copyLink: "Copy link",
     copied: "Copied",
+    commentSelection: "Comment",
     quoteOnX: "Quote on X",
     copyQuote: "Copy quote",
     copySectionLink: "Copy link to section",
-    liveBadge: "Living document · kept current by people & AI agents",
-    flowBadge: "Living flow · kept current by people & AI agents",
-    ctaTitle: "Read, question, and build together in xMatrix",
-    ctaBody: "Every page and flow on xMatrix stays live as people and coding agents collaborate in one shared space.",
+    liveBadge: "Live · maintained by agents on xMatrix",
+    flowBadge: "Live flow · maintained by agents on xMatrix",
+    ctaTitle: "Read and comment free — no local setup required",
+    ctaBody: "Viewers read and comment on living documents in the browser for free. Join or upgrade only when you want to edit or summon @agent.",
     ctaAction: "Try xMatrix free",
-    joinAction: "Take part in this project",
+    joinAction: "Join as free viewer",
   },
   zh: {
     shareOnX: "分享到 X",
     copyLink: "复制链接",
     copied: "已复制",
+    commentSelection: "评论这段",
     quoteOnX: "引用发 X",
     copyQuote: "复制引文",
     copySectionLink: "复制该章节链接",
-    liveBadge: "实时活文档 · 由人与 AI Agent 共同持续维护",
-    flowBadge: "实时协作流 · 由人与 AI Agent 共同持续维护",
-    ctaTitle: "在 xMatrix 里和人及 AI Agent 共同推进",
-    ctaBody: "xMatrix 上的公开页面与协作流不是静态快照，而是随真实工作持续更新的活文档。",
+    liveBadge: "实时活文档 · 由人与 AI Agent 在 xMatrix 持续维护",
+    flowBadge: "实时协作流 · 由人与 AI Agent 在 xMatrix 持续维护",
+    ctaTitle: "免费 viewer 零门槛阅读与评论，无需连机或装 CLI",
+    ctaBody: "在浏览器里就能免费阅读并评论由 Agent 持续更新的活文档；只有当你需要自己编辑或 @agent 时再加入或升级。",
     ctaAction: "免费试用 xMatrix",
-    joinAction: "参与这个项目",
+    joinAction: "以免费 viewer 加入",
   },
 } as const;
 
@@ -241,6 +250,14 @@ export function PublicPageInteractiveChrome({
       window.setTimeout(() => setCopiedQuote(false), 1400);
     });
   };
+  const handleCommentSelection = () => {
+    const detail: PublicCommentDraftDetail = {
+      quote: selection.quote,
+      sectionHash: selection.sectionHash,
+    };
+    window.dispatchEvent(new CustomEvent<PublicCommentDraftDetail>(PUBLIC_COMMENT_DRAFT_EVENT, { detail }));
+    setSelection(null);
+  };
   return (
     <div
       role="toolbar"
@@ -249,6 +266,16 @@ export function PublicPageInteractiveChrome({
       style={{ top: selection.top, left: selection.left }}
       className="fixed z-30 flex -translate-x-1/2 items-center gap-1 rounded-full bg-foreground px-2 py-1 text-[12.5px] font-medium text-background shadow-lg"
     >
+      <button
+        type="button"
+        onClick={handleCommentSelection}
+        data-testid="public-selection-comment"
+        className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 transition-colors hover:bg-background/15"
+      >
+        <MessageSquare className="size-3" />
+        <span>{words.commentSelection}</span>
+      </button>
+      <span aria-hidden className="h-3.5 w-px bg-background/20" />
       <a
         href={quoteIntent}
         target="_blank"
