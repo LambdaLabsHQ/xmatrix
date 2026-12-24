@@ -39,6 +39,7 @@ const {
   sortChannelHistory,
 } = require("./channel-history.ts");
 const { needsHistoryPrefix, startChannelHistoryRead } = require("./channel-history-read.ts");
+const { seedEmptyConversationMemory } = require("./channel-open-bundle-cache.ts");
 const { ChannelHistoryPreload } = require("./channel-history-preload.ts");
 const {
   HISTORY_WARMUP_RETRY_MS,
@@ -441,7 +442,7 @@ test("startChannelHistoryRead handles authoritative rebuild, eviction reload, re
     const refreshListeners = new Set();
     let mode = "ok";
     const tailContiguity = createTailContiguity(() => false);
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
     const cleanup = startChannelHistoryRead({
       adoptIncrementalHistory: (cid, rows) => historyBook.merge(cid, rows, false),
       applyChannelHistory: (input, m, base) => historyBook.applyPage(input, m, base),
@@ -568,6 +569,146 @@ test("ChannelHistoryPreload shares in-flight reads, protects opening claims from
   releaseStale({ messages: [msg("ch-stale", 1)], historyHeadSequence: 1, contentRevision: 1 });
   await staleWarm;
   preload.clear();
+
+  // Cross-region /open RTTs routinely exceed 500 ms; grace must still hold past 600 ms
+  // while the bundle is in flight, and release immediately as soon as the bundle settles.
+  let releaseSlow;
+  preload.start("tok:ch-cross-region", () => new Promise((r) => { releaseSlow = r; }), 30_000);
+  const bundle = preload.openingBundle("tok:ch-cross-region");
+  assert.equal(bundle?.pending(), true);
+  await new Promise((r) => setTimeout(r, 600));
+  assert.equal(bundle?.pending(), true, "openingBundle must not prematurely expire at 500 ms while /open is in flight");
+  releaseSlow({ messages: [msg("ch-cross-region", 1)], historyHeadSequence: 1, contentRevision: 1 });
+  await flushMicrotasks(10);
+  assert.equal(bundle?.pending(), false, "openingBundle must release immediately upon settlement");
+  preload.clear();
+});
+
+test("startChannelHistoryRead preloads /open for a message-only /tails window missing Memory context and skips preload on cache hits", async () => {
+  const restore = installWindowStubs();
+  try {
+    const historyBook = createHistoryBook({ maxMessages: 100, maxChannels: 10, maxAgeMs: 60_000 });
+    rebuild(historyBook, "ch-tails", [msg("ch-tails", 1, { position: pos(1) })], false, {
+      contentRevision: 3,
+      historyHeadSequence: 1,
+    });
+    const preload = new ChannelHistoryPreload();
+    const preloadedIds = [];
+    const fetchedOpts = [];
+    const tailContiguity = createTailContiguity(() => true);
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
+
+    const cleanup1 = startChannelHistoryRead({
+      adoptIncrementalHistory: (cid, rows) => historyBook.merge(cid, rows, false),
+      applyChannelHistory: (input, m, base) => historyBook.applyPage(input, m, base),
+      getAuthoritativeHistoryHead: () => 1,
+      getCatalogChannel: () => ({ historyHeadSequence: 1, contentAuthority: { contentRevision: 3 } }),
+      beginHistoryTailRead: () => () => {},
+      enteredChannelIdRef: { current: "ch-other" },
+      fetchChannelHistoryQuery: async (_tok, cid, opts) => {
+        fetchedOpts.push(opts);
+        const page = {
+          messages: [msg(cid, 1, { position: pos(1) })],
+          hasMore: false,
+          contentRevision: 3,
+          historyHeadSequence: 1,
+        };
+        return { ...page, snapshot: snapshot(cid, page.messages, page.hasMore, page, opts) };
+      },
+      historyBook,
+      historyChannelIdRef: { current: "ch-other" },
+      historyPreloadKey: (_tok, cid) => cid,
+      historyPreloadRef: { current: preload },
+      historyRefreshInFlightRef: { current: false },
+      tailContiguity,
+      historyTailContiguous: () => true,
+      lastHumanFocusRequestRef: { current: null },
+      lastHumanHistoryResponseRef: { current: null },
+      mobileListFixture: null,
+      preloadChannelHistory: (cid) => {
+        preloadedIds.push(cid);
+        preload.start(cid, async () => ({
+          messages: [msg(cid, 1, { position: pos(1) })],
+          hasMore: false,
+          contentRevision: 3,
+          historyHeadSequence: 1,
+        }));
+      },
+      productTailCacheGapRef: { current: new Map() },
+      productTailCacheHydratedStampsRef: { current: new Map() },
+      queryClient,
+      queueChannelTimelineScroll: () => {},
+      relaySocketLive: () => true,
+      selectedChannelCreating: false,
+      selectedChannelId: "ch-tails",
+      selectedChannelIdRef: { current: "ch-tails" },
+      selectedSpaceId: "sp-1",
+      selectedChannelKnown: true,
+      setHistoryError: () => {},
+      setLoadingHistory: () => {},
+      token: "tok",
+      userId: "u1",
+      viewRef: { current: "messages" },
+    });
+
+    await flushMicrotasks(25);
+    assert.deepEqual(preloadedIds, ["ch-tails"], "message-only /tails window missing Memory context must trigger /open preload");
+    assert.equal(fetchedOpts.length, 1, "must adopt the /open preload immediately instead of stalling in wait_socket_painted_grace");
+    assert.equal(fetchedOpts[0].afterSequence, undefined, "must request full opening window, not incremental delta");
+    cleanup1?.();
+    preload.clear();
+
+    // Negative control: once opening context is complete, entering does not trigger a replacement preload.
+    preloadedIds.length = 0;
+    seedEmptyConversationMemory(queryClient, "u1", "sp-1", "ch-tails");
+    const cleanup2 = startChannelHistoryRead({
+      adoptIncrementalHistory: (cid, rows) => historyBook.merge(cid, rows, false),
+      applyChannelHistory: (input, m, base) => historyBook.applyPage(input, m, base),
+      getAuthoritativeHistoryHead: () => 1,
+      getCatalogChannel: () => ({ historyHeadSequence: 1, contentAuthority: { contentRevision: 3 } }),
+      beginHistoryTailRead: () => () => {},
+      enteredChannelIdRef: { current: "ch-other" },
+      fetchChannelHistoryQuery: async (_tok, cid, opts) => ({
+        messages: [msg(cid, 1, { position: pos(1) })],
+        hasMore: false,
+        contentRevision: 3,
+        historyHeadSequence: 1,
+        snapshot: snapshot(cid, [msg(cid, 1, { position: pos(1) })], false, { contentRevision: 3, historyHeadSequence: 1 }, opts),
+      }),
+      historyBook,
+      historyChannelIdRef: { current: "ch-other" },
+      historyPreloadKey: (_tok, cid) => cid,
+      historyPreloadRef: { current: preload },
+      historyRefreshInFlightRef: { current: false },
+      tailContiguity,
+      historyTailContiguous: () => true,
+      lastHumanFocusRequestRef: { current: null },
+      lastHumanHistoryResponseRef: { current: null },
+      mobileListFixture: null,
+      preloadChannelHistory: (cid) => preloadedIds.push(cid),
+      productTailCacheGapRef: { current: new Map() },
+      productTailCacheHydratedStampsRef: { current: new Map() },
+      queryClient,
+      queueChannelTimelineScroll: () => {},
+      relaySocketLive: () => true,
+      selectedChannelCreating: false,
+      selectedChannelId: "ch-tails",
+      selectedChannelIdRef: { current: "ch-tails" },
+      selectedSpaceId: "sp-1",
+      selectedChannelKnown: true,
+      setHistoryError: () => {},
+      setLoadingHistory: () => {},
+      token: "tok",
+      userId: "u1",
+      viewRef: { current: "messages" },
+    });
+    await flushMicrotasks(10);
+    assert.deepEqual(preloadedIds, [], "complete cache hit must not trigger replacement /open preload");
+    cleanup2?.();
+    queryClient.clear();
+  } finally {
+    restore();
+  }
 });
 
 test("channel-history-warmup prioritizes candidates, detects catalog staleness, and merges warmed windows monotonically", () => {

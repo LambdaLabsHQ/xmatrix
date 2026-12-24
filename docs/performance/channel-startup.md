@@ -144,7 +144,7 @@ For a half-warmed selection, check both Memory indexes in the selected Space
 and the Agent edits for the displayed revision. A cursor trail can survive
 eviction of the links or edits. In that case adopt the outstanding full
 window even if the cached rows have a sequence watermark. Skip the isolated
-preview and give the original bundle up to 500 ms from entering the shell
+preview and give the original bundle up to 1,200 ms from entering the shell
 before mounting independent layout readers. Settlement or cancellation ends
 the wait immediately. After the grace interval the fallback can race the
 original bundle. The load plan charges this grace to the fallback branch.

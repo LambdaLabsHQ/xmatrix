@@ -461,9 +461,20 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
         }
       }).finally(() => { foregroundRefreshRunning = false; });
     });
-    if (!cachedHistory) {
-      setLoadingHistory(true);
-      // Read the Hub now rather than waiting out the socket's grace period.
+    const missingOpeningContext = Boolean(
+      enteringChannel
+      && cachedHistory?.messages.length
+      && !cachedStale
+      && userId
+      && !historyBook.hasLocalChanges(channelId)
+      && !hasOpeningContext(
+        queryClient, userId, ctx.selectedSpaceId ?? "", channelId, cachedHistory, ctx.getOpeningContext?.(channelId),
+      ),
+    );
+    if (!cachedHistory || missingOpeningContext) {
+      if (!cachedHistory) setLoadingHistory(true);
+      // Read the Hub now rather than waiting out the socket's grace period or
+      // collapsing a message-only /tails window into standalone Memory waterfalls.
       preloadChannelHistory(channelId);
     }
     void readLatestHistory(false, preserveEdits);
