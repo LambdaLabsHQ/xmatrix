@@ -394,6 +394,7 @@ struct DaemonSpawnRequest {
     /// so catch-up replay never re-delivers the message that started the work.
     source_message_id: Option<String>,
     initial_message_source: Option<protocol::AgentRuntimeMessageSource>,
+    initial_message_author_kind: Option<String>,
     requested_model: Option<String>,
     checkout_repo: Option<String>,
     preferred_model: Option<String>,
@@ -463,6 +464,7 @@ impl DaemonSpawnRequest {
 
         let (
             initial_message_source,
+            initial_message_author_kind,
             requested_model,
             checkout_repo,
             preferred_model,
@@ -472,6 +474,7 @@ impl DaemonSpawnRequest {
         ) = match context {
             Some(c) => (
                 c.initial_message_source,
+                c.initial_message_author_kind,
                 c.requested_model,
                 c.checkout_repo,
                 c.preferred_model,
@@ -479,7 +482,7 @@ impl DaemonSpawnRequest {
                 c.requested_effort,
                 c.goal,
             ),
-            None => (None, None, None, None, None, None, None),
+            None => (None, None, None, None, None, None, None, None),
         };
         Some(Self {
             request_id,
@@ -521,6 +524,7 @@ impl DaemonSpawnRequest {
             handoff_context,
             handoff_package,
             initial_message_source,
+            initial_message_author_kind,
             requested_model,
             checkout_repo,
             preferred_model,
