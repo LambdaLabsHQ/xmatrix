@@ -418,7 +418,7 @@ function syncEditedChannelBlockToYjs(env: Env, channelId: string, edited: Record
 
 export async function deliverDocumentPatchBatchSideEffects(
   env: Env, channelId: string, result: Record<string, unknown>, principal: AuthorityPrincipal,
-  scope: Parameters<typeof resolveEditPresence>[2], options?: { readonly skipLaunchDispatch?: boolean },
+  scope: Parameters<typeof resolveEditPresence>[2], options?: { readonly skipLaunchDispatch?: boolean; readonly skipDocumentExternalSync?: boolean },
 ): Promise<{
   readonly receipt: Record<string, unknown>; readonly editedMessages: { message: Record<string, unknown>; previousBody: string }[];
   readonly tombstoneMessages: Record<string, unknown>[]; readonly wokenInstanceIds: string[]; readonly editPostCommits: CommittedEditPostCommit[];
@@ -511,7 +511,7 @@ export async function deliverDocumentPatchBatchSideEffects(
       event: { kind: postPlan.substantivePatchEdit },
     }).catch((error: unknown) => { captureServerErrorDiagnostic("document_patch.channel_about_schedule", error, { channelId }); }));
   }
-  if (postPlan.notifyExternalSync) postTasks.push(notifyLiveChannelDocumentSessionExternalSync(env, channelId));
+  if (postPlan.notifyExternalSync && options?.skipDocumentExternalSync !== true) postTasks.push(notifyLiveChannelDocumentSessionExternalSync(env, channelId));
   if (postTasks.length > 0) await Promise.all(postTasks);
   return { receipt, editedMessages: edits, tombstoneMessages: tombstones, wokenInstanceIds: [...allWoken], editPostCommits: postPlan.editPostCommits };
 }
