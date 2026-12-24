@@ -38,7 +38,8 @@ function client(deleteCounts = [], reservationDeleteCounts = [], executionDelete
 
 function assertBoundedExpiryDeletes(deletes) {
   for (const { text } of deletes) {
-    assert.match(text, /expires_at<=(?:clock_timestamp|now)\(\)/u);
+    assert.match(text, /expires_at<=now\(\)/u);
+    assert.doesNotMatch(text, /clock_timestamp\(\)/u);
     assert.match(text, /FOR UPDATE SKIP LOCKED/u);
     assert.doesNotMatch(text, /data\.(?:outbox|message_mutations)/u);
   }
@@ -122,7 +123,8 @@ test("execution history expiry retains unexpired rows and shares the maintenance
   const queries = fake.calls.filter(call => call.text.includes("DELETE FROM data.agent_message_executions"));
   assert.deepEqual(queries.map(query => query.values[0]), [1000, 1000]);
   for (const query of queries) {
-    assert.match(query.text, /expires_at<=clock_timestamp\(\)/u);
+    assert.match(query.text, /expires_at<=now\(\)/u);
+    assert.doesNotMatch(query.text, /clock_timestamp\(\)/u);
     assert.match(query.text, /FOR UPDATE SKIP LOCKED/u);
   }
 });
@@ -244,4 +246,18 @@ test("a snapshot failure names the read that failed and rolls back", async () =>
     /lifecycle snapshot outbox by status: canceling statement due to statement timeout/u);
   assert.equal(fake.calls.at(-1).text, "ROLLBACK");
   assert.equal(fake.calls.some(({ text }) => text.includes("DELETE FROM")), false);
+});
+
+test("a delete failure names the relation that failed", async () => {
+  const fake = client();
+  const original = fake.query;
+  fake.query = async (text, values) => {
+    if (text.includes("DELETE FROM data.idempotency_keys")) {
+      fake.calls.push({ text, values });
+      throw new Error("canceling statement due to statement timeout");
+    }
+    return original(text, values);
+  };
+  await assert.rejects(runLifecycleMaintenance(fake, parseLifecycleOptions([])),
+    /lifecycle delete idempotency: canceling statement due to statement timeout/u);
 });
