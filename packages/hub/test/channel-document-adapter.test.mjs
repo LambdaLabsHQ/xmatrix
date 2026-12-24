@@ -849,12 +849,6 @@ test("ChannelDocumentSession hydrates sections, refuses readonly edits, appends 
   // 9) CRDT always merges and never deletes live half-typed text across serialized external syncs,
   // same-revision stale snapshots, and multi-line concurrent edits.
   {
-    const mkSec = (blockId, body, editable = true, entityVersion = 1) => ({ blockId, editable, entityVersion, body });
-    const mkSnap = (contentRevision, sections) => ({
-      contentRevision, hasOlder: false, sections,
-      windowToken: { contentRevision, firstBlockId: sections[0]?.blockId ?? null, lastBlockId: sections.at(-1)?.blockId ?? null, totalChars: sections.map((s) => s.body).join("\n\n").length },
-      blocks: sections.map(({ body: _b, ...blk }) => ({ ...blk, start: 0, end: 5, hasAttachments: false })),
-    });
     let releaseCommit;
     const commitEntered = new Promise((resolve) => {
       releaseCommit = resolve;
@@ -863,7 +857,7 @@ test("ChannelDocumentSession hydrates sections, refuses readonly edits, appends 
     const commitGate = new Promise((resolve) => {
       finishCommit = resolve;
     });
-    const initial = mkSnap(10, [mkSec("b1", "现在")]);
+    const initial = makeSnap(10, [makeSec("b1", "现在")]);
     const sess = new ChannelDocumentSession({
       channelId: "ch-crdt-merge",
       windowScopeHash: await computeChannelDocumentWindowScopeHash(["b1"]),
@@ -872,10 +866,10 @@ test("ChannelDocumentSession hydrates sections, refuses readonly edits, appends 
         releaseCommit();
         await commitGate;
         if (input.tailAppendText) {
-          const next = mkSnap(10, [mkSec("b1", "现在又出现"), mkSec("b-tail", input.tailAppendText)]);
+          const next = makeSnap(10, [makeSec("b1", "现在又出现"), makeSec("b-tail", input.tailAppendText)]);
           return { ...next, appendedBlockId: "b-tail", updatedBlocks: [next.sections[1]], removedBlockIds: [], evictBlockIds: [], editedAt: new Date().toISOString() };
         }
-        const next = mkSnap(11, [mkSec("b1", input.edits[0].nextBody, true, 2)]);
+        const next = makeSnap(11, [makeSec("b1", input.edits[0].nextBody, true, 2)]);
         return { ...next, updatedBlocks: [next.sections[0]], removedBlockIds: [], evictBlockIds: [], editedAt: new Date().toISOString() };
       },
       send() {},
@@ -895,7 +889,7 @@ test("ChannelDocumentSession hydrates sections, refuses readonly edits, appends 
     await editSection(sess, "w1", [["b1", "现在又出现打字"]]);
     const concurrentSync = sess.applyExternalSync({
       authorLabel: "external",
-      head: mkSnap(11, [mkSec("b1", "现在有", true, 2)]),
+      head: makeSnap(11, [makeSec("b1", "现在有", true, 2)]),
     });
     finishCommit();
     await flushPromise;
@@ -904,30 +898,30 @@ test("ChannelDocumentSession hydrates sections, refuses readonly edits, appends 
 
     // Same-revision tail append followed by a stale same-revision external_sync or prefetchedHead connect
     // missing the newly appended block MUST be a no-op and never delete the live appended block.
-    const sameRevHead = mkSnap(11, [mkSec("b1", "现在又出现打字", true, 2), mkSec("b-live", "正在打字到一半", true, 1)]);
+    const sameRevHead = makeSnap(11, [makeSec("b1", "现在又出现打字", true, 2), makeSec("b-live", "正在打字到一半", true, 1)]);
     await sess.applyExternalSync({ authorLabel: "append", head: sameRevHead });
     assert.equal(readShardFragment(findSectionDoc(sess.yDoc, "b-live")).trim(), "正在打字到一半");
     const staleSync = await sess.applyExternalSync({
       authorLabel: "stale-reader",
-      head: mkSnap(11, [mkSec("b1", "现在又出现打字", true, 2)]),
+      head: makeSnap(11, [makeSec("b1", "现在又出现打字", true, 2)]),
     });
     assert.equal(staleSync.applied, false);
     assert.equal(readShardFragment(findSectionDoc(sess.yDoc, "b-live")).trim(), "正在打字到一半");
     await sess.connect(
       { id: "w2", principal: { kind: "user", id: "u2", label: "Tab2" }, canEdit: true, canAppend: true },
-      mkSnap(11, [mkSec("b1", "现在又出现打字", true, 2)]),
+      makeSnap(11, [makeSec("b1", "现在又出现打字", true, 2)]),
     );
     assert.equal(readShardFragment(findSectionDoc(sess.yDoc, "b-live")).trim(), "正在打字到一半");
 
     // Multi-line external sync merges incoming edit with concurrent local typing on another line cleanly.
     await sess.applyExternalSync({
       authorLabel: "base",
-      head: mkSnap(12, [mkSec("b1", "第一行\n\n第二行", true, 3), mkSec("b-live", "正在打字到一半", true, 1)]),
+      head: makeSnap(12, [makeSec("b1", "第一行\n\n第二行", true, 3), makeSec("b-live", "正在打字到一半", true, 1)]),
     });
     await editSection(sess, "w1", [["b1", "第一行\n\n第二行本地继续打字"]]);
     const multiMerge = await sess.applyExternalSync({
       authorLabel: "peer",
-      head: mkSnap(13, [mkSec("b1", "第一行远端改\n\n第二行", true, 4), mkSec("b-live", "正在打字到一半", true, 1)]),
+      head: makeSnap(13, [makeSec("b1", "第一行远端改\n\n第二行", true, 4), makeSec("b-live", "正在打字到一半", true, 1)]),
     });
     assert.equal(multiMerge.applied, true);
     const mergedText = readShardFragment(findSectionDoc(sess.yDoc, "b1"));
