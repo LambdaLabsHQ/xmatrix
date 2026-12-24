@@ -1563,3 +1563,302 @@ test("PostgreSQL migration script closure fails closed to packages/db/scripts on
   const afterUnrelated = partitionCachedTests({ rootDir: root, scope: "pg-fallback", files, env });
   assert.deepEqual(afterUnrelated.uncachedFiles, files);
 });
+
+test("release-commit-test-fixture tracks versionedPaths and caller scripts, failing closed on dynamic scripts or drift", async (t) => {
+  const { root, env } = await setupFixture(t, {
+    "version.json": '{"version":"1.0.0"}\n',
+    "package.json": '{"name":"root","version":"1.0.0"}\n',
+    "scripts/version.mjs": [
+      'const canonicalVersionPath = "version.json";',
+      'const packageJsonPaths = [];',
+      'export const versionedPaths = [canonicalVersionPath, "package.json", ...packageJsonPaths];',
+      "export function stampVersionText(f, t) { return t; }",
+    ].join("\n"),
+    "scripts/helper.mjs": "export const helperVersion = 1;\n",
+    "scripts/spawned.mjs": 'import { helperVersion } from "./helper.mjs";\nexport const v = helperVersion;\n',
+    "scripts/release-commit-test-fixture.mjs": [
+      'import { readFileSync, writeFileSync } from "node:fs";',
+      'import path from "node:path";',
+      'import { stampVersionText, versionedPaths } from "./version.mjs";',
+      "const repoRoot = '.';",
+      "export function fixtureRepository({ scripts = [] } = {}) {",
+      "  for (const file of [...versionedPaths, ...scripts]) {",
+      '    writeFileSync(file, readFileSync(path.join(repoRoot, file), "utf8"));',
+      "  }",
+      '  const target = "x"; readFileSync(target, "utf8");',
+      "  return { root: '.', stamp: () => stampVersionText };",
+      "}",
+    ].join("\n"),
+    "scripts/static-caller.test.mjs": [
+      'import { fixtureRepository } from "./release-commit-test-fixture.mjs";',
+      'const scripts = ["spawned.mjs"].map((name) => `scripts/${name}`);',
+      "const r = fixtureRepository({ scripts });",
+      "void r;",
+    ].join("\n"),
+    "scripts/dynamic-caller.test.mjs": [
+      'import { fixtureRepository } from "./release-commit-test-fixture.mjs";',
+      "const dyn = [process.env.EXTRA];",
+      "const r = fixtureRepository({ scripts: dyn });",
+      "void r;",
+    ].join("\n"),
+    "scripts/unrelated.mjs": "export const u = 1;\n",
+  });
+  const files = ["scripts/static-caller.test.mjs", "scripts/dynamic-caller.test.mjs"];
+  const first = partitionCachedTests({
+    rootDir: root,
+    scope: "release-fixture",
+    files,
+    ignoreOpaqueFiles: ["scripts/version.mjs"],
+    env,
+  });
+  assert.deepEqual(first.uncacheableFiles, ["scripts/dynamic-caller.test.mjs"]);
+  first.recordPassed();
+
+  // Unrelated file edit keeps static-caller cached.
+  await writeFile(path.join(root, "scripts/unrelated.mjs"), "export const u = 2;\n");
+  const afterUnrelated = partitionCachedTests({
+    rootDir: root,
+    scope: "release-fixture",
+    files,
+    ignoreOpaqueFiles: ["scripts/version.mjs"],
+    env,
+  });
+  assert.deepEqual(afterUnrelated.cachedFiles, ["scripts/static-caller.test.mjs"]);
+
+  // Editing a versionedPaths manifest invalidates static-caller.
+  await writeFile(path.join(root, "version.json"), '{"version":"1.0.1"}\n');
+  const afterVersion = partitionCachedTests({
+    rootDir: root,
+    scope: "release-fixture",
+    files,
+    ignoreOpaqueFiles: ["scripts/version.mjs"],
+    env,
+  });
+  assert.deepEqual(afterVersion.cachedFiles, []);
+  afterVersion.recordPassed();
+
+  // Editing a transitive import of a spawned script in `{ scripts }` invalidates static-caller.
+  await writeFile(path.join(root, "scripts/helper.mjs"), "export const helperVersion = 2;\n");
+  const afterHelper = partitionCachedTests({
+    rootDir: root,
+    scope: "release-fixture",
+    files,
+    ignoreOpaqueFiles: ["scripts/version.mjs"],
+    env,
+  });
+  assert.deepEqual(afterHelper.cachedFiles, []);
+  afterHelper.recordPassed();
+
+  // Drifting release-commit-test-fixture.mjs fails closed.
+  await writeFile(
+    path.join(root, "scripts/release-commit-test-fixture.mjs"),
+    'import { readFileSync } from "node:fs"; export function fixtureRepository() { return readFileSync(process.env.X, "utf8"); }\n',
+  );
+  const afterDrift = partitionCachedTests({
+    rootDir: root,
+    scope: "release-fixture",
+    files: ["scripts/static-caller.test.mjs"],
+    ignoreOpaqueFiles: ["scripts/version.mjs"],
+    env,
+  });
+  assert.deepEqual(afterDrift.uncacheableFiles, ["scripts/static-caller.test.mjs"]);
+});
+
+test("readRepoFile assignment is not misclassified as an alias, and wholeRepoScan fails closed on entry tests", async (t) => {
+  const { root, env } = await setupFixture(t, {
+    "docs/sample.md": "# hello\n",
+    "scripts/script-test-fixture.mjs": [
+      'import fs from "node:fs";',
+      'import path from "node:path";',
+      "export const rootDir = '.';",
+      'export const readRepoFile = (relative) => fs.readFileSync(path.join(rootDir, relative), "utf8");',
+      'export const log = (callLog) => fs.existsSync(callLog) ? fs.readFileSync(callLog, "utf8") : "";',
+    ].join("\n"),
+    "scripts/guard-cli.mjs": [
+      "export function checkPure(s) { return s.length; }",
+      "export function scanWholeRepoGuard() { return []; }",
+      "if (process.argv[1] === 'cli') scanWholeRepoGuard();",
+    ].join("\n"),
+    "scripts/read-value.test.mjs": [
+      'import { readRepoFile } from "./script-test-fixture.mjs";',
+      'import { checkPure } from "./guard-cli.mjs";',
+      'const doc = readRepoFile("docs/sample.md");',
+      "export const len = checkPure(doc);",
+    ].join("\n"),
+    "scripts/entry-whole-repo.test.mjs": [
+      'import { scanWholeRepoGuard } from "./guard-cli.mjs";',
+      "export const out = scanWholeRepoGuard();",
+    ].join("\n"),
+  });
+  const files = ["scripts/read-value.test.mjs", "scripts/entry-whole-repo.test.mjs"];
+  const first = partitionCachedTests({
+    rootDir: root,
+    scope: "read-repo-and-whole-scan",
+    files,
+    ignoreOpaqueFiles: ["scripts/guard-cli.mjs"],
+    env,
+  });
+  // Entry test calling scanWholeRepo* ALWAYS stays uncacheable even when guard-cli.mjs is ignored;
+  // unit test using `const doc = readRepoFile(...)` and pure export `checkPure` IS cacheable.
+  assert.deepEqual(first.uncacheableFiles, ["scripts/entry-whole-repo.test.mjs"]);
+  first.recordPassed();
+
+  // Editing docs/sample.md invalidates scripts/read-value.test.mjs.
+  await writeFile(path.join(root, "docs/sample.md"), "# updated\n");
+  const afterDoc = partitionCachedTests({
+    rootDir: root,
+    scope: "read-repo-and-whole-scan",
+    files: ["scripts/read-value.test.mjs"],
+    ignoreOpaqueFiles: ["scripts/guard-cli.mjs"],
+    env,
+  });
+  assert.deepEqual(afterDoc.cachedFiles, []);
+});
+
+test("hub-production-secrets tracks static protocol loads and fails closed on dynamic loads", async (t) => {
+  const { root, env } = await setupFixture(t, {
+    "packages/protocol/package.json": JSON.stringify({ name: "@xmatrix/protocol" }),
+    "packages/protocol/src/gmail-watch-config.ts": "export function parseGmailWatchConfig() { return true; }\n",
+    "packages/protocol/src/unrelated.ts": "export const u = 1;\n",
+    "scripts/hub-production-secrets.mjs": [
+      'import { existsSync } from "node:fs";',
+      'import { createRequire } from "node:module";',
+      'import path from "node:path";',
+      "const nodeRequire = createRequire(import.meta.url);",
+      "function loadProtocol(root, name) {",
+      "  const dist = path.join(root, `packages/protocol/dist/${name}.js`);",
+      "  return nodeRequire(existsSync(dist) ? dist : path.join(root, `packages/protocol/src/${name}.ts`));",
+      "}",
+      'export function build(root) { return loadProtocol(root, "gmail-watch-config"); }',
+    ].join("\n"),
+    "scripts/secrets.test.mjs": 'import { build } from "./hub-production-secrets.mjs"; void build;\n',
+  });
+  const files = ["scripts/secrets.test.mjs"];
+  const first = partitionCachedTests({ rootDir: root, scope: "hub-secrets", files, env });
+  assert.deepEqual(first.uncacheableFiles, []);
+  first.recordPassed();
+
+  // Unrelated protocol file does not invalidate.
+  await writeFile(path.join(root, "packages/protocol/src/unrelated.ts"), "export const u = 2;\n");
+  const afterUnrelated = partitionCachedTests({ rootDir: root, scope: "hub-secrets", files, env });
+  assert.deepEqual(afterUnrelated.cachedFiles, files);
+
+  // Editing the statically loaded protocol module invalidates.
+  await writeFile(path.join(root, "packages/protocol/src/gmail-watch-config.ts"), "export function parseGmailWatchConfig() { return false; }\n");
+  const afterProto = partitionCachedTests({ rootDir: root, scope: "hub-secrets", files, env });
+  assert.deepEqual(afterProto.cachedFiles, []);
+  afterProto.recordPassed();
+
+  // Dynamic loadProtocol(root, dyn) fails closed.
+  await writeFile(
+    path.join(root, "scripts/hub-production-secrets.mjs"),
+    [
+      'import { existsSync } from "node:fs";',
+      'import { createRequire } from "node:module";',
+      'import path from "node:path";',
+      "const nodeRequire = createRequire(import.meta.url);",
+      "function loadProtocol(root, name) {",
+      "  const dist = path.join(root, `packages/protocol/dist/${name}.js`);",
+      "  return nodeRequire(existsSync(dist) ? dist : path.join(root, `packages/protocol/src/${name}.ts`));",
+      "}",
+      "export function build(root, dyn) { return loadProtocol(root, dyn); }",
+    ].join("\n"),
+  );
+  const afterDyn = partitionCachedTests({ rootDir: root, scope: "hub-secrets", files, env });
+  assert.deepEqual(afterDyn.uncacheableFiles, files);
+});
+
+test("test-telemetry/resources and unidirectional-ifc-redteam verify fail-closed on drift or mobile-browser mode", async (t) => {
+  const { root, env } = await setupFixture(t, {
+    "scripts/test-telemetry/resources.mjs": [
+      'import { readdirSync, readFileSync } from "node:fs";',
+      "export function sample(procRoot = '/proc', pid = 1) {",
+      "  for (const entry of readdirSync(procRoot, { withFileTypes: true })) {",
+      '    readFileSync(`${procRoot}/${entry.name}/stat`, "utf8");',
+      "  }",
+      '  readFileSync(`${procRoot}/${pid}/status`, "utf8");',
+      "  readdirSync(`${procRoot}/${pid}/fd`);",
+      '  for (const directory of ["/proc/self/fd", "/dev/fd"]) { readdirSync(directory); }',
+      "}",
+    ].join("\n"),
+    "scripts/telemetry.test.mjs": 'import { sample } from "./test-telemetry/resources.mjs"; void sample;\n',
+    "packages/core-mbt/package.json": JSON.stringify({ name: "@xmatrix/core-mbt", exports: { ".": "./dist/index.js" } }),
+    "packages/core-mbt/dist/index.js": "export const core = 1;\n",
+    "packages/protocol/package.json": JSON.stringify({ name: "@xmatrix/protocol", exports: { ".": "./dist/index.js" } }),
+    "packages/protocol/src/index.ts": "export const proto = 1;\n",
+    "apps/web/package.json": JSON.stringify({ name: "@xmatrix/web" }),
+    "apps/web/src/components/dashboard/bridge.ts": "export const bridge = 1;\n",
+    "apps/web/src/components/dashboard/live-block-editor.tsx": "export const editor = 1;\n",
+    "apps/web/src/components/dashboard/workspace-message-row.tsx": "export const row = 1;\n",
+    "scripts/unidirectional-ifc-redteam.test.mjs": [
+      'import fs from "node:fs";',
+      'import path from "node:path";',
+      'import { createRequire } from "node:module";',
+      'import { fileURLToPath } from "node:url";',
+      'const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");',
+      "const require = createRequire(import.meta.url);",
+      'const ts = require(path.join(rootDir, "node_modules/typescript")); void ts;',
+      "function loadTsModule(relPath) {",
+      "  const abs = path.join(rootDir, relPath);",
+      '  const src = fs.readFileSync(abs, "utf8");',
+      '  const base = "";',
+      '  if (fs.existsSync(`${base}.ts`)) return loadTsModule(path.relative(rootDir, `${base}.ts`));',
+      '  if (fs.existsSync(`${base}.tsx`)) return loadTsModule(path.relative(rootDir, `${base}.tsx`));',
+      '  if (fs.existsSync(`${base}.ts`)) return loadTsModule(path.relative(rootDir, `${base}.ts`));',
+      "  if (fs.existsSync(base)) return webRequire(base);",
+      '  void require(path.join(rootDir, "packages/core-mbt/dist/index.js"));',
+      '  void require(path.join(rootDir, "packages/protocol/dist/index.js"));',
+      "  return src;",
+      "}",
+      'void loadTsModule("apps/web/src/components/dashboard/bridge.ts");',
+      'const liveEditorSrc = fs.readFileSync(path.join(rootDir, "apps/web/src/components/dashboard/live-block-editor.tsx"), "utf8");',
+      'const msgRowSrc = fs.readFileSync(path.join(rootDir, "apps/web/src/components/dashboard/workspace-message-row.tsx"), "utf8");',
+      "const cachedPlaywrightProbe = exe && fs.existsSync(exe) ? pw : null;",
+      "if (!fs.existsSync(pw[engine].executablePath()) && !process.env.XMATRIX_REQUIRE_MOBILE_BROWSERS) {}",
+      "const host = { readFile: (fileName) => files.get(fileName), };",
+      "void [liveEditorSrc, msgRowSrc, cachedPlaywrightProbe, host];",
+    ].join("\n"),
+  });
+  const files = ["scripts/telemetry.test.mjs", "scripts/unidirectional-ifc-redteam.test.mjs"];
+  const first = partitionCachedTests({
+    rootDir: root,
+    scope: "verified-resources-and-redteam",
+    files,
+    env: { ...env, XMATRIX_REQUIRE_MOBILE_BROWSERS: "" },
+  });
+  assert.deepEqual(first.uncacheableFiles, []);
+  first.recordPassed();
+
+  // Editing loadTsModule target invalidates unidirectional-ifc-redteam.test.mjs while telemetry stays cached.
+  await writeFile(path.join(root, "apps/web/src/components/dashboard/bridge.ts"), "export const bridge = 2;\n");
+  const afterBridge = partitionCachedTests({
+    rootDir: root,
+    scope: "verified-resources-and-redteam",
+    files,
+    env: { ...env, XMATRIX_REQUIRE_MOBILE_BROWSERS: "" },
+  });
+  assert.deepEqual(afterBridge.cachedFiles, ["scripts/telemetry.test.mjs"]);
+  assert.deepEqual(afterBridge.uncachedFiles, ["scripts/unidirectional-ifc-redteam.test.mjs"]);
+
+  // XMATRIX_REQUIRE_MOBILE_BROWSERS=1 fails closed.
+  const mobile = partitionCachedTests({
+    rootDir: root,
+    scope: "verified-resources-and-redteam",
+    files: ["scripts/unidirectional-ifc-redteam.test.mjs"],
+    env: { ...env, XMATRIX_REQUIRE_MOBILE_BROWSERS: "1" },
+  });
+  assert.deepEqual(mobile.uncacheableFiles, ["scripts/unidirectional-ifc-redteam.test.mjs"]);
+
+  // Drifting resources.mjs fails closed.
+  await writeFile(
+    path.join(root, "scripts/test-telemetry/resources.mjs"),
+    'import { readFileSync } from "node:fs"; export function sample() { return readFileSync(process.env.X, "utf8"); }\n',
+  );
+  const afterDrift = partitionCachedTests({
+    rootDir: root,
+    scope: "verified-resources-and-redteam",
+    files: ["scripts/telemetry.test.mjs"],
+    env,
+  });
+  assert.deepEqual(afterDrift.uncacheableFiles, ["scripts/telemetry.test.mjs"]);
+});

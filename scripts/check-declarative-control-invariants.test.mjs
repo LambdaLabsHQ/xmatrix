@@ -1,12 +1,9 @@
 import assert from "node:assert/strict";
-import path from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
 
 import {
   compareDeclarativeBudget,
   declarativeControlLeaks,
-  scanWholeRepoDeclarativeInvariants,
 } from "./check-declarative-control-invariants.mjs";
 
 test("detects imperative stop, reborn, interrupt, handoff, and model/effort UI leaks including raw API calls", () => {
@@ -46,10 +43,8 @@ test("allows declarative reconcile API calls with zero leaks", () => {
   });
 });
 
-test("whole-repo single-boundary & cross-language SSOT invariants pass with zero violations", () => {
-  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-  assert.deepEqual(scanWholeRepoDeclarativeInvariants(repoRoot), []);
-});
+// Whole-repo declarative control invariants are enforced directly by `check:declarative-controls`
+// (`node-tests (static)` and `pnpm check`).
 
 test("compareDeclarativeBudget enforces monotonic ratchet (over fails, under requires lowering)", () => {
   const budget = {
