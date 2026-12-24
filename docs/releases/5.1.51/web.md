@@ -1,0 +1,1 @@
+- **Localized workspace cursors, offscreen indicators, mobile rail, and page pens.** Collaborator cursor rows, offscreen activity pills and edge counters, the mobile cursor rail, and Memory Page pen labels now consistently follow your active workspace locale instead of falling back to Chinese strings in English workspaces.
