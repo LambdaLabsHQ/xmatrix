@@ -1,4 +1,5 @@
 export * from "./attention.js";
+export * from "./billing-proration.js";
 export * from "./block-session.js";
 export * from "./block-stream-lattice.js";
 export * from "./channel-about.js";

@@ -62,6 +62,10 @@ pub fn attention_resolve_phase_since(Bool, Int64, Bool, Bool, Int32, Int32, Bool
 
 pub fn attention_should_keep_channel_presence(Int32, Bool, Bool) -> Bool
 
+pub fn billing_effective_seat_allowance(Int32, Int32, Int32, Int32, Int32) -> SeatCreditAllowance
+
+pub fn billing_prorate_seat_change(Int32, Int32, Int32, Int32, Int32, Int32, Int32) -> SeatProrationResult
+
 pub fn block_resolve_one_level_parent(Bool, Bool) -> OneLevelPlacementPlan
 
 pub fn block_resolve_reply_intent(Bool, Bool, Bool, Bool, Bool) -> Int32
@@ -1258,6 +1262,18 @@ pub(all) struct ScrollReadingCompensatePlan {
 pub(all) struct ScrollReadingScrollEventPlan {
   action : Int32
   correction_x10 : Int32
+}
+
+pub struct SeatCreditAllowance {
+  included : Int32
+  grace : Int32
+}
+
+pub struct SeatProrationResult {
+  next_included_withheld : Int32
+  next_grace_withheld : Int32
+  added_included : Int32
+  added_grace : Int32
 }
 
 pub(all) struct SelectionBarVerticalPlacement {
