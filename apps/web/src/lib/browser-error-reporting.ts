@@ -399,7 +399,10 @@ export function createBrowserErrorReporting(deps: BrowserErrorReportingDeps = {}
     return "fallback";
   };
 
-  const reportScreenRenderError = (error: Error & { digest?: string }, options?: { boundary?: ScreenErrorBoundaryKind }): Promise<string | null> => {
+  const reportScreenRenderError = (
+    error: Error & { digest?: string },
+    options?: { boundary?: ScreenErrorBoundaryKind; componentStack?: string },
+  ): Promise<string | null> => {
     if (!eventTarget() || isStaleBuild(error) || isBrowserNotice(error)) return Promise.resolve(null);
     const dedupeKey = error && typeof error === "object" ? error : null;
     if (dedupeKey) { const existing = boundaryEventIds.get(dedupeKey); if (existing) return existing; }
@@ -418,7 +421,7 @@ export function createBrowserErrorReporting(deps: BrowserErrorReportingDeps = {}
           const canVerifyDelivery = Boolean(sentry.getClient?.()?.on);
           const eventId = sentry.captureException(error, {
             mechanism: { type: "react.error_boundary", handled: true },
-            captureContext: { tags: { operation }, extra: screenFailureEventFacts(error, boundary) },
+            captureContext: { tags: { operation }, extra: screenFailureEventFacts(error, boundary, options?.componentStack) },
           });
           if (typeof eventId === "string" && eventId.length > 0) {
             if (!canVerifyDelivery) return eventId;
