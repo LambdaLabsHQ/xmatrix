@@ -25,6 +25,7 @@ import {
 } from "@/components/ui/comment-thread-primitives";
 import { PaperPopover } from "@/components/ui/material-surfaces";
 import { statusInkClass } from "@/components/ui/status-tone";
+import { useReaderLocale } from "@/lib/onboarding-locale";
 import type { PlacedCommentCursor } from "./channel-attention-projection";
 import {
   collectCommentGalleryItems,
@@ -149,6 +150,7 @@ function useCommentPasteAttachments(onUploadImage?: (file: File) => Promise<Chan
     };
   }, []);
 
+  const zh = useReaderLocale() === "zh";
   const handlePaste = (event: ReactClipboardEvent) => {
     if (!onUploadImage || !event.clipboardData) return;
     const files = extractTransferFiles(event.clipboardData);
@@ -156,6 +158,7 @@ function useCommentPasteAttachments(onUploadImage?: (file: File) => Promise<Chan
     event.preventDefault();
     setUploadError(null);
     setUploadingCount((c) => c + files.length);
+    const uploadFallback = zh ? "图片上传失败，请重试。" : "Image upload failed. Please try again.";
     for (const file of files) {
       void onUploadImage(file)
         .then((uploaded) => {
@@ -165,13 +168,13 @@ function useCommentPasteAttachments(onUploadImage?: (file: File) => Promise<Chan
             return;
           }
           if (!uploaded) {
-            setUploadError("图片上传失败，请重试。");
+            setUploadError(uploadFallback);
             return;
           }
           if (url) previews.current.set(uploaded.id, url);
           setAttachments((prev) => [...prev, uploaded]);
         })
-        .catch((err) => { if (mountedRef.current) setUploadError(err instanceof Error && err.message ? err.message : "图片上传失败，请重试。"); })
+        .catch((err) => { if (mountedRef.current) setUploadError(err instanceof Error && err.message ? err.message : uploadFallback); })
         .finally(() => { if (mountedRef.current) setUploadingCount((c) => Math.max(0, c - 1)); });
     }
   };
@@ -216,6 +219,7 @@ function InlineCommentComposerCard({
   readonly onSubmit: (body: string, attachments?: readonly ChannelAttachment[]) => Promise<void>;
   readonly onCancel: () => void;
 }) {
+  const zh = useReaderLocale() === "zh";
   const [text, setText] = useState("");
   const cardRef = useRef<HTMLDivElement | null>(null);
   const inputWrapRef = useRef<HTMLDivElement | null>(null);
@@ -240,7 +244,7 @@ function InlineCommentComposerCard({
     void actions.run("submit", async () => {
       await onSubmit(text.trim(), paste.attachments.length > 0 ? paste.attachments : undefined);
       paste.clearAttachments();
-    }, "发送评论失败，请重试。");
+    }, zh ? "发送评论失败，请重试。" : "Couldn't post comment. Please try again.");
   };
 
   if (submitting) {
@@ -280,7 +284,7 @@ function InlineCommentComposerCard({
             setText(v);
             onPresenceChange?.("writing");
           }}
-          onSubmit={handleSubmit} onCancel={onCancel} placeholder="添加评论…"
+          onSubmit={handleSubmit} onCancel={onCancel} placeholder={zh ? "添加评论…" : "Add a comment…"}
         />
         {localCursor && <LocalHumanInputCursor
           inputRef={inputRef}
@@ -289,7 +293,7 @@ function InlineCommentComposerCard({
           color={localCursor.color}
           face={localCursor.face}
           editable={!submitting}
-          statusText="正在写"
+          statusText={zh ? "正在写" : "Writing"}
         />}
       </div>
       <PendingCommentAttachmentsStrip
@@ -307,7 +311,7 @@ function InlineCommentComposerCard({
           disabled={submitting}
           onClick={onCancel}
           className={actionClass({ variant: "quiet", size: "sm" }, "cursor-pointer rounded-lg! font-normal")}
-        >取消</button>
+        >{zh ? "取消" : "Cancel"}</button>
         <button
           type="button"
           data-action="submit-reduction-request"
@@ -315,7 +319,7 @@ function InlineCommentComposerCard({
           onClick={handleSubmit}
           className={actionClass({ variant: "primary", size: "sm" }, "cursor-pointer")}
         >
-          {submitting ? "发送中…" : "发送"}
+          {submitting ? (zh ? "发送中…" : "Sending…") : (zh ? "发送" : "Send")}
         </button>
       </div>
     </PaperPopover>
@@ -367,6 +371,7 @@ function InlineCommentEntryBody({ commentId, entry, entryCursors, renderBody, on
   const effectiveBody = unifiedStream.text ?? rawBody;
   const cursorBlockId = entry.messageId ?? commentId;
   const invocationScope = useChannelBlockInvocationScope(entry.messageId ?? null, effectiveBody ?? "");
+  const zh = useReaderLocale() === "zh";
   const scope = useMemo(() => invocationScope ?? buildMentionReadMessageScope({
     displayBody: effectiveBody ?? "",
     contextOnly: true,
@@ -390,7 +395,7 @@ function InlineCommentEntryBody({ commentId, entry, entryCursors, renderBody, on
         <PageCollaborativeCursor
           actorKey={`${actorKind}:${actorId}`} blockId={cursorBlockId}
           color={resolveWorkingCursorColor({ kind: actorKind, id: actorId, name: entry.author })}
-          actorKind={actorKind} label={entry.author} statusText="正在写" face={entry.face}
+          actorKind={actorKind} label={entry.author} statusText={zh ? "正在写" : "Writing"} face={entry.face}
           liveInstanceId={actorKind === "agent" && entry.senderInstanceId ? entry.senderInstanceId : undefined}
           live streaming typing={unifiedStream.advancing}
         />
@@ -487,6 +492,7 @@ export function InlineCommentThreadCard({
   const resolving = actions.busyAction === "resolve" || actions.busyAction === "dismiss";
   const canReply = Boolean(onReply && replySubmitEnabled && (replyText.trim() || paste.attachments.length > 0) && !actions.busyAction && paste.uploadingCount === 0);
 
+  const zh = useReaderLocale() === "zh";
   const handleReplySubmit = () => {
     if (!canReply || !onReply) return;
     const bodyToSend = replyText.trim();
@@ -495,7 +501,7 @@ export function InlineCommentThreadCard({
       await onReply(bodyToSend, attachmentsToSend);
       setReplyText("");
       paste.clearAttachments();
-    }, "回复失败，请重试。");
+    }, zh ? "回复失败，请重试。" : "Couldn't post reply. Please try again.");
   };
 
   const actionControls = canEdit ? (
@@ -504,24 +510,48 @@ export function InlineCommentThreadCard({
         <CommentPromoteButton
           busy={actions.busyAction === "promote"}
           disabled={resolving || submitting || !serverActionsEnabled}
-          onPromote={() => { if (serverActionsEnabled) void actions.run("promote", onPromoteToChannel, "拆出频道失败，请重试。"); }}
+          onPromote={() => {
+            if (serverActionsEnabled) {
+              void actions.run(
+                "promote",
+                onPromoteToChannel,
+                zh ? "拆出频道失败，请重试。" : "Couldn't turn into a channel. Please try again.",
+              );
+            }
+          }}
         />
       )}
       <CommentResolveControls
         status={status} busy={resolving || !serverActionsEnabled}
-        onInitiateResolve={onInitiateResolve ? () => { if (serverActionsEnabled) void actions.run("resolve", onInitiateResolve, "操作失败，请重试。"); } : undefined}
-        onDismiss={onDismiss ? () => { if (serverActionsEnabled) void actions.run("dismiss", onDismiss, "操作失败，请重试。"); } : undefined}
+        onInitiateResolve={onInitiateResolve ? () => {
+          if (serverActionsEnabled) {
+            void actions.run("resolve", onInitiateResolve, zh ? "操作失败，请重试。" : "Action failed. Please try again.");
+          }
+        } : undefined}
+        onDismiss={onDismiss ? () => {
+          if (serverActionsEnabled) {
+            void actions.run("dismiss", onDismiss, zh ? "操作失败，请重试。" : "Action failed. Please try again.");
+          }
+        } : undefined}
       />
       {onDelete && (
         <button
-          type="button" data-action="delete-comment" aria-label="删除评论" title="删除评论"
+          type="button" data-action="delete-comment"
+          aria-label={zh ? "删除评论" : "Delete comment"}
+          title={zh ? "删除评论" : "Delete comment"}
           className={`${COMMENT_PILL_BUTTON_CLASS} hover:text-destructive`}
           disabled={!serverActionsEnabled || Boolean(actions.busyAction) || paste.uploadingCount > 0 || entries.some((e) => e.writing || e.sendStatus || !e.messageId)}
           onClick={() => {
             const replies = entries.length - 1;
-            const prompt = replies > 0 ? `删除这条评论和全部 ${replies} 条回复？` : "删除这条评论？";
-            const draft = replyText.trim() || paste.attachments.length ? "未发送的回复也会丢失。" : "";
-            if (window.confirm(prompt + draft)) void actions.run("delete", onDelete, "删除评论失败，请重试。");
+            const prompt = replies > 0
+              ? (zh ? `删除这条评论和全部 ${replies} 条回复？` : `Delete this comment and all ${replies} ${replies === 1 ? "reply" : "replies"}?`)
+              : (zh ? "删除这条评论？" : "Delete this comment?");
+            const draft = replyText.trim() || paste.attachments.length
+              ? (zh ? "未发送的回复也会丢失。" : " Your unsent reply will also be lost.")
+              : "";
+            if (window.confirm(prompt + draft)) {
+              void actions.run("delete", onDelete, zh ? "删除评论失败，请重试。" : "Couldn't delete comment. Please try again.");
+            }
           }}
         >
           {deleting ? <Loader2 aria-hidden="true" className="size-3.5 animate-spin" /> : <Trash2 aria-hidden="true" className="size-3.5" />}
@@ -611,7 +641,7 @@ export function InlineCommentThreadCard({
               <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
                 <div className="flex min-w-0 flex-auto items-center gap-1.5">
                   <CommentAuthorMeta author={entry.author} face={entry.face} timestamp={entry.sentAt} />
-                  {entry.sendStatus === "pending" && <span className="shrink-0 text-[11px] text-muted-foreground">发送中…</span>}
+                  {entry.sendStatus === "pending" && <span className="shrink-0 text-[11px] text-muted-foreground">{zh ? "发送中…" : "Sending…"}</span>}
                 </div>
                 {index === 0 && !hasTopToolbar ? actionControls : null}
               </div>
@@ -626,17 +656,21 @@ export function InlineCommentThreadCard({
               </MessagePicturesContext.Provider>
               {(entry.sendStatus === "failed" || entry.sendStatus === "unconfirmed") && (
                 <div role="alert" className="mt-1.5 flex flex-wrap items-center gap-2 text-[11.5px]">
-                  <span className={statusInkClass("alert")}>{entry.sendError || (entry.sendStatus === "unconfirmed" ? "发送结果未确认" : "发送失败")}</span>
+                  <span className={statusInkClass("alert")}>
+                    {entry.sendError || (entry.sendStatus === "unconfirmed"
+                      ? (zh ? "发送结果未确认" : "Send not confirmed")
+                      : (zh ? "发送失败" : "Failed to send"))}
+                  </span>
                   {entry.onRetryFailed && <button
                     type="button"
                     onClick={entry.onRetryFailed}
                     className="cursor-pointer font-medium text-foreground underline underline-offset-2"
-                  >重试</button>}
+                  >{zh ? "重试" : "Retry"}</button>}
                   {entry.onDiscardFailed && <button
                     type="button"
                     onClick={entry.onDiscardFailed}
                     className="cursor-pointer text-muted-foreground hover:text-foreground"
-                  >删除</button>}
+                  >{zh ? "删除" : "Delete"}</button>}
                 </div>
               )}
               {footerAttachments.length > 0 && (
@@ -665,8 +699,8 @@ export function InlineCommentThreadCard({
       >{actions.error ?? paste.uploadError}</p>}
       {dismissDeliveryWarning && (
         <div role="alert" className={statusInkClass("alert", "mt-2 text-[12px]")}>
-          评论已保存，未能唤醒 Agent。
-          <button type="button" className="ml-2 underline" onClick={dismissDeliveryWarning}>知道了</button>
+          {zh ? "评论已保存，未能唤醒 Agent。" : "Comment saved, but the agent could not be woken."}
+          <button type="button" className="ml-2 underline" onClick={dismissDeliveryWarning}>{zh ? "知道了" : "Got it"}</button>
         </div>
       )}
 
@@ -703,7 +737,7 @@ export function InlineCommentThreadCard({
                 onPresenceChange?.("writing");
               }}
               onSubmit={handleReplySubmit}
-              placeholder="回复…"
+              placeholder={zh ? "回复…" : "Reply…"}
             />
             {localCursor && <LocalHumanInputCursor
               inputRef={replyInputRef}
@@ -712,14 +746,14 @@ export function InlineCommentThreadCard({
               color={localCursor.color}
               face={localCursor.face}
               editable={!submitting && replySubmitEnabled}
-              statusText="正在写"
+              statusText={zh ? "正在写" : "Writing"}
             />}
             <button
               type="button"
               data-action="reply-reduction-request"
               disabled={!canReply}
               onClick={handleReplySubmit}
-              aria-label="发送回复"
+              aria-label={zh ? "发送回复" : "Send reply"}
               className={actionClass({ variant: "primary", size: "icon-sm" }, "cursor-pointer")}
             >
               <ArrowUp aria-hidden="true" className="size-3.5" />

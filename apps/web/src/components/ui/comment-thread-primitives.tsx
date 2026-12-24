@@ -7,6 +7,7 @@ import type { FaceOf } from "@xmatrix/protocol";
 import { Face } from "@/components/dashboard/face";
 import { formatRelativeAge } from "@/components/dashboard/time-display";
 import { useAuth } from "@/lib/auth-context";
+import { useReaderLocale } from "@/lib/onboarding-locale";
 
 export const COMMENT_PILL_BUTTON_CLASS =
   "inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-full px-2 text-[11.5px] font-medium text-muted-foreground transition hover:bg-foreground/8 hover:text-foreground disabled:opacity-45";
@@ -48,6 +49,7 @@ export function CommentThreadFoldToggle({
   readonly collapsibleCount: number;
   readonly onToggle: () => void;
 }) {
+  const zh = useReaderLocale() === "zh";
   if (collapsibleCount <= 0) return null;
   return (
     <button
@@ -63,12 +65,12 @@ export function CommentThreadFoldToggle({
       {expanded ? (
         <>
           <ChevronUp className="size-3" aria-hidden="true" />
-          <span>收起更早 {collapsibleCount} 条评论</span>
+          <span>{zh ? `收起更早 ${collapsibleCount} 条评论` : `Hide ${collapsibleCount} earlier ${collapsibleCount === 1 ? "comment" : "comments"}`}</span>
         </>
       ) : (
         <>
           <ChevronDown className="size-3" aria-hidden="true" />
-          <span>展开更早 {hiddenCount} 条评论</span>
+          <span>{zh ? `展开更早 ${hiddenCount} 条评论` : `Show ${hiddenCount} earlier ${hiddenCount === 1 ? "comment" : "comments"}`}</span>
         </>
       )}
     </button>
@@ -91,6 +93,7 @@ export function CollapsibleCommentBody({
   readonly contentKey?: string | number;
   readonly cursors?: ReactNode;
 }) {
+  const zh = useReaderLocale() === "zh";
   const contentRef = useRef<HTMLDivElement | null>(null);
   const [expanded, setExpanded] = useState(false);
   const [overflows, setOverflows] = useState(false);
@@ -140,7 +143,7 @@ export function CollapsibleCommentBody({
           }}
           className="mt-0.5 inline-flex cursor-pointer items-center gap-0.5 text-[11.5px] font-medium text-muted-foreground transition-colors hover:text-foreground"
         >
-          <span>{expanded ? "收起" : "展开全文"}</span>
+          <span>{expanded ? (zh ? "收起" : "Show less") : (zh ? "展开全文" : "Show more")}</span>
         </button>
       )}
       {clamped && cursors && <span className="ml-2">{cursors}</span>}
@@ -237,16 +240,16 @@ export function useCommentActionRunner() {
   return { busyAction, error, setError, run };
 }
 
-/** Shared Resolve / Resolving ("AI 结晶中…") / Direct Dismiss controls for Channel & Page comments. */
+/** Shared Resolve / Resolving ("Crystallizing…") / Direct Dismiss controls for Channel & Page comments. */
 export function CommentResolveControls({
   status,
   busy,
   onInitiateResolve,
   onDismiss,
-  resolveTitle = "发起解决：让 AI 总结并结晶到页面",
-  dismissTitle = "不等待 AI，直接标记为已解决并收起",
-  resolvingLabel = "AI 结晶中…",
-  dismissLabel = "直接收起",
+  resolveTitle,
+  dismissTitle,
+  resolvingLabel,
+  dismissLabel,
 }: {
   readonly status: "open" | "resolving";
   readonly busy: boolean;
@@ -257,12 +260,17 @@ export function CommentResolveControls({
   readonly resolvingLabel?: string;
   readonly dismissLabel?: string;
 }) {
+  const zh = useReaderLocale() === "zh";
+  const effectiveResolveTitle = resolveTitle ?? (zh ? "发起解决：让 AI 总结并结晶到页面" : "Start resolving: let AI summarize and crystallize into the page");
+  const effectiveDismissTitle = dismissTitle ?? (zh ? "不等待 AI，直接标记为已解决并收起" : "Mark resolved and dismiss without waiting for AI");
+  const effectiveResolvingLabel = resolvingLabel ?? (zh ? "AI 结晶中…" : "Crystallizing…");
+  const effectiveDismissLabel = dismissLabel ?? (zh ? "直接收起" : "Dismiss now");
   if (status === "resolving") {
     return (
       <div className="flex shrink-0 items-center gap-1" data-comment-resolve-state="resolving">
         <span className="inline-flex h-6 items-center gap-1 rounded-full bg-foreground/6 px-2 text-[11.5px] font-medium text-muted-foreground">
           <Loader2 aria-hidden="true" className="size-3 animate-spin" />
-          <span>{resolvingLabel}</span>
+          <span>{effectiveResolvingLabel}</span>
         </span>
         {onDismiss && (
           <button
@@ -270,11 +278,11 @@ export function CommentResolveControls({
             data-action="mark-reduction-resolved"
             disabled={busy}
             onClick={onDismiss}
-            title={dismissTitle}
-            aria-label={dismissTitle}
+            title={effectiveDismissTitle}
+            aria-label={effectiveDismissTitle}
             className={COMMENT_PILL_BUTTON_CLASS}
           >
-            <span>{dismissLabel}</span>
+            <span>{effectiveDismissLabel}</span>
           </button>
         )}
       </div>
@@ -287,17 +295,17 @@ export function CommentResolveControls({
       data-action="initiate-reduction-resolve"
       disabled={busy}
       onClick={onInitiateResolve}
-      title={resolveTitle}
-      aria-label={resolveTitle}
+      title={effectiveResolveTitle}
+      aria-label={effectiveResolveTitle}
       className={COMMENT_PILL_BUTTON_CLASS}
     >
       {busy ? <Loader2 aria-hidden="true" className="size-3 animate-spin" /> : <Check aria-hidden="true" className="size-3" />}
-      <span>{busy ? "发起中…" : "解决"}</span>
+      <span>{busy ? (zh ? "发起中…" : "Starting…") : (zh ? "解决" : "Resolve")}</span>
     </button>
   );
 }
 
-/** Shared explicit "拆出频道" ("Turn into Channel") action across Channel and Page comments. */
+/** Shared explicit "Turn into channel" action across Channel and Page comments. */
 export function CommentPromoteButton({
   promoted,
   busy = false,
@@ -319,6 +327,7 @@ export function CommentPromoteButton({
   readonly className?: string;
   readonly usePlusIcon?: boolean;
 }) {
+  const zh = useReaderLocale() === "zh";
   if (promoted && onOpenPromoted) {
     return (
       <button
@@ -328,7 +337,7 @@ export function CommentPromoteButton({
         className="inline-flex items-center gap-1 rounded-md bg-primary/10 px-1.5 py-0.5 font-medium text-primary transition-colors hover:bg-primary/15"
       >
         <ArrowUpRight className="size-3" aria-hidden="true" />
-        <span>查看拆出的频道</span>
+        <span>{zh ? "查看拆出的频道" : "Open channel"}</span>
       </button>
     );
   }
@@ -338,8 +347,8 @@ export function CommentPromoteButton({
       data-action={dataAction}
       disabled={busy || disabled}
       onClick={onPromote}
-      title="拆出为独立频道继续讨论（保留原出处链接）"
-      aria-label="拆出独立频道"
+      title={zh ? "拆出为独立频道继续讨论（保留原出处链接）" : "Turn into a standalone channel to continue discussing (keeps source link)"}
+      aria-label={zh ? "拆出独立频道" : "Turn into channel"}
       className={className}
     >
       {busy
@@ -347,7 +356,7 @@ export function CommentPromoteButton({
         : usePlusIcon
           ? <MessageSquarePlus aria-hidden="true" className="size-3" />
           : <ArrowUpRight aria-hidden="true" className="size-3" />}
-      <span>{busy ? "拆出中…" : "拆出频道"}</span>
+      <span>{busy ? (zh ? "拆出中…" : "Creating…") : (zh ? "拆出频道" : "Turn into channel")}</span>
     </button>
   );
 }
