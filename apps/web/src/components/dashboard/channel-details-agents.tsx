@@ -455,9 +455,11 @@ const RailHumanRow = memo(function RailHumanRow({
   human: RailHumanCollaborator; anchorMessageId?: string; currentUserId?: string;
   onJumpToMessage?: (messageId: string, sequence?: number, actorKey?: string) => void;
 }) {
+  const locale = useReaderLocale();
   const liveNow = useNow(1000, Boolean(human.workingCursor));
   const effectiveAnchor = human.workingCursor?.blockId ?? anchorMessageId;
-  const titleBase = `${human.displayName}${human.isSelf ? " (you)" : ""}${human.statusLabel ? ` · ${human.statusLabel}` : ""}`;
+  const selfSuffix = human.isSelf ? (locale === "zh" ? "（你）" : " (you)") : "";
+  const titleBase = `${human.displayName}${selfSuffix}${human.statusLabel ? ` · ${human.statusLabel}` : ""}`;
   if (human.workingCursor) {
     return (
       <div className="relative w-full" data-rail-human={human.userId} data-rail-collaborator="human">
@@ -489,7 +491,7 @@ const RailHumanRow = memo(function RailHumanRow({
           <button
             type="button"
             onClick={() => onJumpToMessage(effectiveAnchor, undefined, `user:${human.userId}`)}
-            title={`${titleBase}（点击定位到对应块）`}
+            title={locale === "zh" ? `${titleBase}（点击定位到对应块）` : `${titleBase} (click to jump to block)`}
             className="flex min-w-0 flex-1 items-center gap-1.5 text-left focus-visible:outline-2 focus-visible:outline-primary"
           >
             {content}
@@ -642,7 +644,9 @@ const RailAgentRow = memo(function RailAgentRow(props: RailAgentRowProps) {
       {pendingModelSummary && (mention ? (
         <button
           type="button" data-testid="rail-agent-pending-model" data-pending-model={instance.pendingModel}
-          title={`下一轮起用 ${pendingModelSummary.pending}（点击查看或切换模型）`}
+          title={locale === "zh"
+            ? `下一轮起用 ${pendingModelSummary.pending}（点击查看或切换模型）`
+            : `Next turn: ${pendingModelSummary.pending} (click to view or switch model)`}
           onClick={(e) => {
             e.stopPropagation();
             onExpand();
@@ -655,7 +659,9 @@ const RailAgentRow = memo(function RailAgentRow(props: RailAgentRowProps) {
         <span
           data-testid="rail-agent-pending-model"
           data-pending-model={instance.pendingModel}
-          title={`下一轮起用 ${pendingModelSummary.pending}`}
+          title={locale === "zh"
+            ? `下一轮起用 ${pendingModelSummary.pending}`
+            : `Next turn: ${pendingModelSummary.pending}`}
           className={cn("max-w-[9rem] shrink-0 truncate text-[10.5px] font-medium", statusInkClass("attention"))}
         >
           {pendingModelSummary.label}
@@ -665,7 +671,9 @@ const RailAgentRow = memo(function RailAgentRow(props: RailAgentRowProps) {
         <button
           type="button"
           disabled={controlsBusy}
-          title={inlineStopArmed ? `再次点击确认停止 ${controlLabel}` : `停止 ${controlLabel}`}
+          title={inlineStopArmed
+            ? (locale === "zh" ? `再次点击确认停止 ${controlLabel}` : `Click again to confirm stopping ${controlLabel}`)
+            : (locale === "zh" ? `停止 ${controlLabel}` : `Stop ${controlLabel}`)}
           aria-label={inlineStopArmed ? `Confirm stop ${controlLabel}` : `Stop ${controlLabel}`}
           data-testid="rail-agent-stop-button"
           data-rail-agent-stop={instance.id}
@@ -764,7 +772,11 @@ const RailAgentRow = memo(function RailAgentRow(props: RailAgentRowProps) {
               if (effectiveAnchorMessageId && onJumpToMessage) onJumpToMessage(effectiveAnchorMessageId, undefined, `agent:${instance.id}`);
               else onToggleExpand();
             }}
-            title={canLocate ? `${displayLabel} · ${compactAction}（点击定位到对应块）` : `${displayLabel} · ${presenceTitle}`}
+            title={canLocate
+              ? (locale === "zh"
+                ? `${displayLabel} · ${compactAction}（点击定位到对应块）`
+                : `${displayLabel} · ${compactAction} (click to jump to block)`)
+              : `${displayLabel} · ${presenceTitle}`}
             className="flex min-w-0 flex-1 items-center gap-1.5 text-left focus-visible:outline-2 focus-visible:outline-primary"
           >
             <span className="shrink-0 whitespace-nowrap text-[12px] font-semibold leading-tight text-foreground">{displayLabel}</span>
@@ -909,7 +921,9 @@ function RailAgentInlineDetails({ row, liveMetrics, onCollapse }: {
   } = liveMetrics;
   const isBusy = displayStatus === "busy" || displayStatus === "waiting" || Boolean(workingCursor);
   const supportsInterrupt = !Array.isArray(instance.capabilities) || instance.capabilities.includes(AGENT_RUNTIME_TURN_INTERRUPT);
-  const interruptUnsupportedHint = "需要升级 CLI，或使用停止按钮";
+  const interruptUnsupportedHint = locale === "zh"
+    ? "需要升级 CLI，或使用停止按钮"
+    : "Upgrade CLI or use Stop instead";
   const statusDetail = liveStep || (intent && intent !== presenceLabel ? intent : "");
   const matchedReg = registration && registrations.find((e) =>
     e.key.ownerUserId === registration.ownerUserId && e.key.machineId === registration.machineId && e.key.harness === registration.harness,
@@ -953,7 +967,9 @@ function RailAgentInlineDetails({ row, liveMetrics, onCollapse }: {
     isBusy && canStop && hasInterrupt && {
       key: "interrupt", action: "interrupt", label: "Interrupt",
       ariaLabel: supportsInterrupt ? `Interrupt ${controlLabel}` : `Interrupt ${controlLabel} unavailable: ${interruptUnsupportedHint}`,
-      title: supportsInterrupt ? `中断 ${controlLabel} 当前轮` : interruptUnsupportedHint,
+      title: supportsInterrupt
+        ? (locale === "zh" ? `中断 ${controlLabel} 当前轮` : `Interrupt ${controlLabel}'s current turn`)
+        : interruptUnsupportedHint,
       disabled: !supportsInterrupt || controlsBusy, interruptUnsupported: !supportsInterrupt,
       icon: <Pause className="size-3" aria-hidden="true" />,
       onClick: () => { if (supportsInterrupt) {
