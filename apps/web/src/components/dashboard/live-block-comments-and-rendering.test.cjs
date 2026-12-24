@@ -19,6 +19,15 @@ const { buildPageInlineCommentDecorations } = require("../pages/page-inline-comm
 const { ChannelRowPreview, channelLiveAttentionSummary, resolveChannelRowJumpTarget } = require("./channel-row-preview");
 const { PullRequestSlip } = require("./conversation-activity-row");
 const { RemoteLiveInsertBlock } = require("./live-block-slots");
+const {
+  CommentPromoteButton,
+  CommentResolveControls,
+  CommentThreadFoldToggle,
+} = require("../ui/comment-thread-primitives");
+const { SelectionToolbarPopover } = require("../ui/selection-toolbar-popover");
+const { PendingCommentAttachmentsStrip } = require("./comment-attachments");
+const { MemoryRichDiffBlock } = require("./memory-diff-lines");
+const { PageResolvingBadge } = require("../pages/page-comment-card");
 const { ReaderLocaleContext } = require("../../lib/onboarding-locale");
 const { applyCollaborativeSelectionsToHast } = require("./collaborative-selection.ts");
 const {
@@ -645,6 +654,95 @@ test("inline-preview-markdown, channel-row-preview, and jump target resolution h
   assert.match(renderLiveDraft("en"), /Writing/);
   assert.doesNotMatch(renderLiveDraft("en"), /正在写/);
   assert.match(renderLiveDraft("zh"), /正在写/);
+
+  const renderInLocale = (locale, node) => ReactDOMServer.renderToStaticMarkup(
+    React.createElement(ReaderLocaleContext.Provider, { value: locale }, node),
+  );
+
+  const commentChrome = React.createElement(
+    React.Fragment,
+    null,
+    React.createElement(CommentThreadFoldToggle, {
+      expanded: false,
+      hiddenCount: 2,
+      collapsibleCount: 2,
+      onToggle: () => {},
+    }),
+    React.createElement(CommentResolveControls, {
+      status: "open",
+      busy: false,
+      onInitiateResolve: () => {},
+    }),
+    React.createElement(CommentResolveControls, {
+      status: "resolving",
+      busy: false,
+      onDismiss: () => {},
+    }),
+    React.createElement(CommentPromoteButton, {
+      onPromote: () => {},
+    }),
+    React.createElement(PageResolvingBadge, {
+      onForceResolve: () => {},
+      forceLabel: "Force resolve",
+    }),
+    React.createElement(PendingCommentAttachmentsStrip, {
+      attachments: [{ id: "a1", name: "spec.pdf", mimeType: "application/pdf" }],
+      uploadingCount: 1,
+      onRemove: () => {},
+    }),
+    React.createElement(SelectionToolbarPopover, {
+      mobileQuote: "alpha",
+      primaryAction: { label: "Comment", onClick: () => {} },
+      onDismissMobile: () => {},
+    }),
+  );
+  const commentEn = renderInLocale("en", commentChrome);
+  assert.match(commentEn, /Show 2 earlier comments/);
+  assert.match(commentEn, />Resolve</);
+  assert.match(commentEn, />Crystallizing…</);
+  assert.match(commentEn, />Dismiss now</);
+  assert.match(commentEn, />Turn into channel</);
+  assert.match(commentEn, /Remove spec\.pdf/);
+  assert.match(commentEn, />Uploading…</);
+  assert.match(commentEn, /Dismiss comment bar/);
+  assert.doesNotMatch(commentEn, /[\u4e00-\u9fff]/);
+  const commentZh = renderInLocale("zh", commentChrome);
+  assert.match(commentZh, /展开更早 2 条评论/);
+  assert.match(commentZh, />解决</);
+  assert.match(commentZh, />AI 结晶中…</);
+  assert.match(commentZh, />直接收起</);
+  assert.match(commentZh, />拆出频道</);
+  assert.match(commentZh, />结晶中…</);
+  assert.match(commentZh, /移除 spec\.pdf/);
+  assert.match(commentZh, />上传中…</);
+  assert.match(commentZh, /关闭评论提示/);
+
+  const rewriteEntry = {
+    kind: "changed",
+    plainText: "Updated paragraph text.",
+    doc: { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Updated paragraph text." }] }] },
+    replacedPlainText: "Old paragraph text.",
+    replacedDoc: { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Old paragraph text." }] }] },
+  };
+  const removedLong = "Removed line ".repeat(14).trim();
+  const removedEntry = {
+    kind: "removed",
+    plainText: removedLong,
+    doc: { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: removedLong }] }] },
+  };
+  const diffNode = React.createElement(
+    React.Fragment,
+    null,
+    React.createElement(MemoryRichDiffBlock, { entry: rewriteEntry }),
+    React.createElement(MemoryRichDiffBlock, { entry: removedEntry }),
+  );
+  const diffEn = renderInLocale("en", diffNode);
+  assert.match(diffEn, /Replaced original \(19 chars\)/);
+  assert.match(diffEn, /Removed \d+ chars/);
+  assert.doesNotMatch(diffEn, /[\u4e00-\u9fff]/);
+  const diffZh = renderInLocale("zh", diffNode);
+  assert.match(diffZh, /替换原段（19 字）/);
+  assert.match(diffZh, /已删 \d+ 字/);
 });
 
 test("inline-attachments, comment-attachment-helpers, selection-discussion, and swipe-comment-gesture contracts", () => {
