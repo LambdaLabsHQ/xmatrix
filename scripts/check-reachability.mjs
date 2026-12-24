@@ -46,6 +46,41 @@ function listRepoFiles(rootDir) {
   }
 }
 
+function readRegularFileWithStat(filePath, { followSymlinks = true } = {}) {
+  const flags =
+    fs.constants.O_RDONLY |
+    (fs.constants.O_NONBLOCK ?? 0) |
+    (followSymlinks ? 0 : (fs.constants.O_NOFOLLOW ?? 0));
+  let fd;
+  try {
+    fd = fs.openSync(filePath, flags);
+  } catch (error) {
+    const code = error && typeof error === "object" ? error.code : null;
+    if ((!followSymlinks && (code === "ELOOP" || code === "EMLINK")) || code === "EISDIR") {
+      return null;
+    }
+    throw error;
+  }
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile()) return null;
+    const bytes = fs.readFileSync(fd);
+    return { bytes, stat };
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function readDirEntriesOrEmpty(dirPath) {
+  try {
+    return fs.readdirSync(dirPath, { withFileTypes: true });
+  } catch (error) {
+    const code = error && typeof error === "object" ? error.code : null;
+    if (code === "ENOENT" || code === "ENOTDIR") return [];
+    throw error;
+  }
+}
+
 /** @testonly */
 export function computeKnipCacheFingerprint(rootDir, knipVersion) {
   const files = listRepoFiles(rootDir);
@@ -64,10 +99,10 @@ export function computeKnipCacheFingerprint(rootDir, knipVersion) {
     if (KNIP_CONFIG_PATH_RE.test(rel) || KNIP_WORKFLOW_PATH_RE.test(rel)) {
       const full = path.join(rootDir, rel);
       try {
-        const stat = fs.lstatSync(full);
-        if (!stat.isFile()) continue;
+        const entry = readRegularFileWithStat(full, { followSymlinks: false });
+        if (!entry) continue;
         configHash.update(`\0file:${rel}\0`);
-        configHash.update(fs.readFileSync(full));
+        configHash.update(entry.bytes);
       } catch {
         return null;
       }
@@ -88,10 +123,13 @@ function makeHashMemo() {
     if (memo.has(absPath)) return memo.get(absPath);
     let result = null;
     try {
-      const stat = fs.statSync(absPath);
-      if (stat.isFile()) {
-        const bytes = fs.readFileSync(absPath);
-        result = { sha256: sha256Text(bytes), size: stat.size, mtime: stat.mtime.getTime() };
+      const entry = readRegularFileWithStat(absPath, { followSymlinks: true });
+      if (entry) {
+        result = {
+          sha256: sha256Text(entry.bytes),
+          size: entry.stat.size,
+          mtime: entry.stat.mtime.getTime(),
+        };
       }
     } catch {
       result = null;
@@ -180,8 +218,7 @@ export function persistVerifiedKnipCache({ cacheDir, fingerprint, workDefaultDir
     const getFileInfo = makeHashMemo();
     const fileHashes = {};
     for (const srcDir of [workDefaultDir, workProdDir]) {
-      if (!fs.existsSync(srcDir)) continue;
-      for (const ent of fs.readdirSync(srcDir, { withFileTypes: true })) {
+      for (const ent of readDirEntriesOrEmpty(srcDir)) {
         if (!ent.isFile() || ent.name === "meta.json" || ent.name.startsWith("glob-")) continue;
         const srcPath = path.join(srcDir, ent.name);
         const raw = fs.readFileSync(srcPath);
