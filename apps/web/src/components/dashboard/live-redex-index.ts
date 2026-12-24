@@ -22,6 +22,12 @@ export interface CollectOpenRedexesOptions {
   readonly viewerUserId?: string;
   /** Live pending cross-space read grant IDs confirmed by Hub for this viewer. */
   readonly pendingCrossSpaceGrantIds?: ReadonlySet<string>;
+  /** Reader display locale for fallback labels (`"en"` by default). */
+  readonly locale?: "en" | "zh";
+}
+
+export function formatOpenRedexPillLabel(count: number, locale: "en" | "zh" = "en"): string {
+  return locale === "zh" ? `${count} 项待处理` : `${count} need you`;
 }
 
 /**
@@ -47,6 +53,7 @@ export function collectOpenRedexes(
 ): OpenRedexEntry[] {
   const viewerUserId = options?.viewerUserId?.trim() || undefined;
   const pendingCrossSpaceGrantIds = options?.pendingCrossSpaceGrantIds;
+  const zh = options?.locale === "zh";
   const redexes: OpenRedexEntry[] = [];
   for (let rowIndex = 0; rowIndex < rows.length; rowIndex += 1) {
     const row = rows[rowIndex]!;
@@ -57,7 +64,7 @@ export function collectOpenRedexes(
     // 1. Embedded Reduction Requests (` ```comment ` blocks with status === "open")
     const reduction = parseReductionRequestBlock(row.body);
     if (reduction && reduction.status === "open") {
-      redexes.push({ blockId, rowIndex, kind: "reduction_request", label: "批注" });
+      redexes.push({ blockId, rowIndex, kind: "reduction_request", label: zh ? "批注" : "Comment" });
       continue;
     }
 
@@ -73,7 +80,7 @@ export function collectOpenRedexes(
         norn.holderKind === "person"
         && (!viewerUserId || !norn.holderUserId || norn.holderUserId === viewerUserId);
       if (!settled && actionableByViewer) {
-        redexes.push({ blockId, rowIndex, kind: "norn_request", label: norn.header || "待定决策" });
+        redexes.push({ blockId, rowIndex, kind: "norn_request", label: norn.header || (zh ? "待定决策" : "Pending decision") });
       }
       continue;
     }
@@ -81,7 +88,7 @@ export function collectOpenRedexes(
     // 3. Questionnaire cards (`questionnaireState` is set once settled as answered or withdrawn)
     if (questionnaireMetadata(row.metadata)) {
       if (!row.questionnaireState) {
-        redexes.push({ blockId, rowIndex, kind: "questionnaire", label: "待答问卷" });
+        redexes.push({ blockId, rowIndex, kind: "questionnaire", label: zh ? "待答问卷" : "Open questionnaire" });
       }
       continue;
     }
@@ -89,7 +96,7 @@ export function collectOpenRedexes(
     // 4. Cross-space read approval cards confirmed still pending on Hub for this viewer
     const crossSpace = crossSpaceReadMetadata(hubMetadata);
     if (crossSpace && pendingCrossSpaceGrantIds?.has(crossSpace.grantId)) {
-      redexes.push({ blockId, rowIndex, kind: "cross_space_read", label: "跨空间授权" });
+      redexes.push({ blockId, rowIndex, kind: "cross_space_read", label: zh ? "跨空间授权" : "Cross-space access" });
     }
   }
   return redexes;

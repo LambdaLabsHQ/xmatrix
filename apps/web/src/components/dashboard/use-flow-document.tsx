@@ -4,6 +4,7 @@ import { useSourceComments } from "../document/use-source-comments";
 import { canOpenFlowBlockEditor, type TimelineEditBridge } from "@/components/document/document-flow-continuity";
 import type { ConversationPage } from "@/components/pages/conversation-page-cards";
 import { isExtensionInlinePopover } from "@/lib/extension-embed";
+import { useReaderLocale } from "@/lib/onboarding-locale";
 import { faceDirectory } from "@/lib/faces/face-directory";
 import { errorFromResponse, xmatrixRawResponse } from "@/lib/query/api-client";
 import { useQueryClient } from "@tanstack/react-query";
@@ -830,10 +831,12 @@ export function useFlowDocument(rawProps: FlowDocumentProps) {
       : undefined),
     [activeLiveInsert, rows],
   );
+  const readerLocale = useReaderLocale();
   const openRedexes = useMemo(() => collectOpenRedexes(rows, {
     viewerUserId,
     pendingCrossSpaceGrantIds,
-  }), [rows, viewerUserId, pendingCrossSpaceGrantIds]);
+    locale: readerLocale,
+  }), [rows, viewerUserId, pendingCrossSpaceGrantIds, readerLocale]);
   const activeCursorBlockIds = useMemo(() => {
     const ids = new Set<string>();
     for (const [blockId, placed] of agentCursorsByBlock) {
