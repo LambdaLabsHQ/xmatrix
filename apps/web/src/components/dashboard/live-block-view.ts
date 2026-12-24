@@ -767,7 +767,6 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
       keyup: (kv, ev) => { if (isTargetOwnedByEditorDom(kv.dom, ev.target)) syncSelectionBarRef.current(kv); return false; },
       blur: (_view, event) => {
         if (host.closest?.(`[${TIMELINE_HOST_REPARENTING_ATTR}="true"]`)) return false;
-        session.cancelConfirmation();
         const nextFocus = (event as FocusEvent).relatedTarget;
         if (isInsideEditorSurface(nextFocus instanceof Node ? nextFocus : null)) return false;
         const attachmentPickerOpen = isAttachmentPickerActive();
@@ -775,6 +774,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
           if (!attachmentPickerOpen) { session.restoreFocusOnWindowReturn = true; if (uploadingCountRef.current === 0) commitIfDirty("pause", false); }
           return false;
         }
+        session.cancelConfirmation();
         if (propsRef.current.completion?.enabled) completionRef.current.setCursor(-1);
         if (armedDeleteRef.current) setArmedDeleteState(null);
         setMentionQuery(null); setSelectionBar(null); setTableToolbarPos(null); delete _view.dom.dataset.liveBlockFocused;
@@ -1028,18 +1028,20 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
         return;
       }
       if (event.type === "flush_confirmed") {
-        const plan = viewPlanCrdtFlushConfirmed(event.opId, session.inlineFlushId ?? "", session.hasInFlightFlush, session.hasUserDocChange);
+        const matched = session.hasInFlightFlushOp(event.opId);
+        const plan = viewPlanCrdtFlushConfirmed(event.opId, matched ? event.opId : (session.inlineFlushId ?? ""), matched || session.hasInFlightFlush, session.hasUserDocChange);
         if (plan.matches_inline) {
-          if (plan.land_in_flight) session.settleFlush(true);
+          if (plan.land_in_flight) session.settleFlush(true, event.opId);
           retryCommitRef.current = null; setCommitError((cur) => (cur?.flushId === event.opId ? null : cur));
         }
         if (plan.schedule_auto_commit) scheduleAutoCommit();
         return;
       }
       if (event.type === "error") {
-        const plan = viewPlanCrdtErrorEvent(Boolean(event.opId), event.opId ?? "", session.inlineFlushId ?? "", session.crdtAttached, session.hasUserDocChange);
+        const matched = Boolean(event.opId && session.hasInFlightFlushOp(event.opId));
+        const plan = viewPlanCrdtErrorEvent(Boolean(event.opId), event.opId ?? "", matched ? event.opId! : (session.inlineFlushId ?? ""), session.crdtAttached, session.hasUserDocChange);
         if (plan.ignore) return;
-        session.settleFlush(false);
+        session.settleFlush(false, event.opId);
         if (plan.set_fallback) { session.crdtFallback = true; view.dom.dataset.liveBlockCrdt = "fallback"; if (plan.schedule_auto_commit) scheduleAutoCommit(); }
         else if (plan.set_retryable_error) {
           session.hasUserDocChange = true;

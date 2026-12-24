@@ -608,8 +608,13 @@ test("command state, invocation spans, editor utils, completion position, extern
   const cmdText = editableMarkdownOf(cmdDoc);
   const cmdPos = (o) => proseMirrorPosOfMarkdownOffset(cmdDoc, o, cmdText);
   const cmdSt = liveBlockCommandState("intro", cmdText);
-  assert.equal(caretLineHoldsEditingCommand(caretAtLine(cmdDoc, 0), cmdSt.inline, cmdPos), false);
+  assert.equal(caretLineHoldsEditingCommand(caretAtLine(cmdDoc, 0), cmdSt.inline, cmdPos), true);
   assert.equal(caretLineHoldsEditingCommand(caretAtLine(cmdDoc, 1), cmdSt.inline, cmdPos), true);
+  assert.equal(caretLineHoldsEditingCommand({ lineStart: 1, lineEnd: 5, inCode: true }, cmdSt.inline, cmdPos), false);
+  const topCmdDoc = markdownToPageDoc("@antigravity\n\n这是什么问题?");
+  const topCmdText = editableMarkdownOf(topCmdDoc);
+  const topCmdSt = liveBlockCommandState("", topCmdText);
+  assert.equal(caretLineHoldsEditingCommand(caretAtLine(topCmdDoc, 1), topCmdSt.inline), true);
   assert.deepEqual(resolvePendingCommandAction(cmdSt), { kind: "inline", shortcutGlyph: "↵" });
 
   const fDoc = markdownToPageDoc('```norn run\nask(@claude, "b")->wait\n```');
