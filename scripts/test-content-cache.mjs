@@ -185,6 +185,10 @@ function stripJsBoth(source, { keepModuleSpecifiers = true } = {}) {
   const maskedChunks = [];
   let i = 0;
   const len = source.length;
+  // Track brace depth inside active template literal `${...}` interpolations so
+  // nested template literals stay synchronized and expressions remain visible to
+  // identifier/call scanners while static template text is masked 1:1.
+  const templateBraceStack = [];
   const recentPrefix = () => {
     let acc = "";
     for (let k = maskedChunks.length - 1; k >= 0 && acc.length < 96; k -= 1) {
@@ -192,20 +196,76 @@ function stripJsBoth(source, { keepModuleSpecifiers = true } = {}) {
     }
     return acc.slice(-96);
   };
+  const scanTemplateText = () => {
+    const textStart = i;
+    while (i < len) {
+      const c = source.charCodeAt(i);
+      if (c === 92) {
+        i = Math.min(len, i + 2);
+        continue;
+      }
+      if (c === 96) {
+        const text = source.slice(textStart, i);
+        commentChunks.push(text, "`");
+        maskedChunks.push(maskPreservingNewlines(text), "`");
+        i += 1;
+        return;
+      }
+      if (c === 36 && source.charCodeAt(i + 1) === 123) {
+        const text = source.slice(textStart, i);
+        commentChunks.push(text, "${");
+        maskedChunks.push(maskPreservingNewlines(text), "${");
+        i += 2;
+        templateBraceStack.push(0);
+        return;
+      }
+      i += 1;
+    }
+    const text = source.slice(textStart, len);
+    commentChunks.push(text);
+    maskedChunks.push(maskPreservingNewlines(text));
+  };
   while (i < len) {
     const ch = source.charCodeAt(i);
-    if (ch === 39 || ch === 34 || ch === 96) {
+    if (ch === 39 || ch === 34) {
       const end = skipQuotedLiteral(source, i, ch);
       const raw = source.slice(i, end);
       commentChunks.push(raw);
-      if (ch === 96) {
-        maskedChunks.push(`\`${maskPreservingNewlines(raw.slice(1, -1))}\``);
-      } else {
-        const keep = keepModuleSpecifiers && isModuleSpecifierContext(recentPrefix());
-        maskedChunks.push(keep ? raw : `${raw[0]}${maskPreservingNewlines(raw.slice(1, -1))}${raw[raw.length - 1]}`);
-      }
+      const keep = keepModuleSpecifiers && isModuleSpecifierContext(recentPrefix());
+      maskedChunks.push(keep ? raw : `${raw[0]}${maskPreservingNewlines(raw.slice(1, -1))}${raw[raw.length - 1]}`);
       i = end;
       continue;
+    }
+    if (ch === 96) {
+      commentChunks.push("`");
+      maskedChunks.push("`");
+      i += 1;
+      scanTemplateText();
+      continue;
+    }
+    if (templateBraceStack.length > 0) {
+      if (ch === 123) {
+        templateBraceStack[templateBraceStack.length - 1] += 1;
+        commentChunks.push("{");
+        maskedChunks.push("{");
+        i += 1;
+        continue;
+      }
+      if (ch === 125) {
+        if (templateBraceStack[templateBraceStack.length - 1] === 0) {
+          templateBraceStack.pop();
+          commentChunks.push("}");
+          maskedChunks.push("}");
+          i += 1;
+          scanTemplateText();
+          continue;
+        }
+        templateBraceStack[templateBraceStack.length - 1] -= 1;
+        commentChunks.push("}");
+        maskedChunks.push("}");
+        i += 1;
+        continue;
+      }
     }
     if (ch === 47) {
       const next = source.charCodeAt(i + 1);
@@ -259,6 +319,7 @@ function stripJsBoth(source, { keepModuleSpecifiers = true } = {}) {
     while (i < len) {
       const c = source.charCodeAt(i);
       if (c === 39 || c === 34 || c === 96 || c === 47) break;
+      if (templateBraceStack.length > 0 && (c === 123 || c === 125)) break;
       i += 1;
     }
     const seg = source.slice(start, i);
@@ -584,16 +645,56 @@ function createLockfileHasher(lockfilePath, globalLockHash) {
         return map;
       };
 
+      const importers = parseBlockMap(sections.get("importers"));
+      const packages = parseBlockMap(sections.get("packages"));
+      const snapshots = parseBlockMap(sections.get("snapshots"));
+      const patchedDependencies = new Map();
       const globalParts = [];
       for (const [name, secLines] of [...sections.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
         if (name === "importers" || name === "packages" || name === "snapshots") continue;
+        if (name === "patchedDependencies" && /^patchedDependencies:\s*$/u.test(secLines[0] ?? "")) {
+          const entries = [];
+          let curEntry = null;
+          let wellFormed = true;
+          for (let i = 1; i < secLines.length; i += 1) {
+            const line = secLines[i];
+            if (!line.trim()) continue;
+            const key = splitTwoSpaceYamlKey(line);
+            if (key !== null) {
+              if (curEntry !== null) entries.push(curEntry);
+              curEntry = { key, lines: [line] };
+            } else if (curEntry !== null && line.startsWith("    ")) {
+              curEntry.lines.push(line);
+            } else {
+              wellFormed = false;
+              break;
+            }
+          }
+          if (curEntry !== null) entries.push(curEntry);
+          if (wellFormed) {
+            const unmapped = [];
+            for (const entry of entries) {
+              const block = entry.lines.join("\n");
+              if (packages.has(entry.key) && !patchedDependencies.has(entry.key)) {
+                patchedDependencies.set(entry.key, block);
+              } else {
+                unmapped.push(block);
+              }
+            }
+            if (unmapped.length > 0) {
+              globalParts.push(`patchedDependencies:\n${unmapped.join("\n")}`);
+            }
+            continue;
+          }
+        }
         globalParts.push(secLines.join("\n"));
       }
       parsed = {
         globalHeaderHash: hash("sha256", globalParts.join("\n---\n")),
-        importers: parseBlockMap(sections.get("importers")),
-        packages: parseBlockMap(sections.get("packages")),
-        snapshots: parseBlockMap(sections.get("snapshots")),
+        importers,
+        packages,
+        snapshots,
+        patchedDependencies,
         importerDepsCache: new Map(),
         snapshotDepsCache: new Map(),
       };
@@ -754,7 +855,11 @@ function createLockfileHasher(lockfilePath, globalLockHash) {
 
     const parts = [`hdr:${parsed.globalHeaderHash}`];
     for (const imp of [...visitedImporters].sort()) parts.push(`imp:${imp}\n${parsed.importers.get(imp)}`);
-    for (const pk of [...visitedPkgs].sort()) parts.push(`pkg:${pk}\n${parsed.packages.get(pk)}`);
+    for (const pk of [...visitedPkgs].sort()) {
+      parts.push(`pkg:${pk}\n${parsed.packages.get(pk)}`);
+      const patched = parsed.patchedDependencies.get(pk);
+      if (patched !== undefined) parts.push(`patch:${pk}\n${patched}`);
+    }
     for (const sk of [...visitedSnaps].sort()) parts.push(`snap:${sk}\n${parsed.snapshots.get(sk)}`);
     const digest = hash("sha256", parts.join("\n---\n"));
     scopeHashCache.set(cacheKey, digest);
@@ -1267,7 +1372,7 @@ function createTestHasher(rawRootDir, { env = process.env } = {}) {
   const PURE_GEN_HARD_DISALLOWED_RE = /(?<![A-Za-z0-9_$.])(?:import|require|eval|Function|Proxy|Reflect|process|delete|with)(?![A-Za-z0-9_$])|(?<![A-Za-z0-9_$.])Object\s*\.\s*(?:defineProperty|defineProperties|assign|setPrototypeOf)(?![A-Za-z0-9_$])|(?<![A-Za-z0-9_$.])export\s+(?:default|\*)/u;
   const PURE_GEN_REINTERPRET_FN_RE = /^\$(?:i64|f64|i32|f32)_reinterpret_(?:f64|i64|f32|i32)$/u;
   const PURE_GEN_TEXT_DECODER_IIFE_RE = /^\(\s*\([^()]*\)\s*=>\s*function\s*\([^()]*\)\s*\{[\s\S]*\}\s*\)\s*\(([\s\S]*)\)$/u;
-  const PURE_GEN_TEXT_DECODER_ARG_RE = /^new\s+TextDecoder\s*\(\s*(?:"\s*"|\s*)(?:,\s*\{\s*ignoreBOM\s*:\s*(?:true|false)\s*\}\s*)?\)$/u;
+  const PURE_GEN_TEXT_DECODER_ARG_RE = /^new\s+TextDecoder\s*\(\s*(?:"\s*"|'\s*'|\s*)(?:,\s*\{\s*(?:(?:fatal|ignoreBOM)\s*:\s*(?:true|false)(?:\s*,\s*(?:fatal|ignoreBOM)\s*:\s*(?:true|false))*\s*,?\s*)?\}\s*)?\)$/u;
   const PURE_GEN_UINT8_ARRAY_RE = /^new\s+Uint8Array\s*\(\s*(?:\[\s*(?:-?\d+(?:\s*,\s*-?\d+)*)?\s*\])?\s*\)$/u;
 
   const PURE_GEN_IMPURE_INIT_RE = /(?:(?<![=!<>])=(?![=>])|\+\+|--|\bfunction\b|=>|\bawait\b|\byield\b)/u;
@@ -3677,7 +3782,17 @@ function createTestHasher(rawRootDir, { env = process.env } = {}) {
     return hash("sha256", parts.join("\n"));
   }
 
-  return { computeTestInputHash };
+  return {
+    computeTestInputHash,
+    isPureGeneratedModuleSliceable: (relPath) => Boolean(analyzePureGeneratedModule(path.resolve(rootDir, relPath))),
+  };
+}
+
+export function inspectPureGeneratedModules(rootDir, relPaths) {
+  const hasher = createTestHasher(rootDir);
+  return Object.fromEntries(
+    relPaths.map((relPath) => [toPosix(relPath), hasher.isPureGeneratedModuleSliceable(relPath)]),
+  );
 }
 
 export function writeTestContentCachePlan(plan, planFile) {
