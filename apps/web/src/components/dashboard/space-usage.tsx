@@ -1,14 +1,15 @@
 "use client";
 
+import { freeUsageAttributionSplit } from "@xmatrix/core-mbt";
 import { Face, type FaceOf } from "./face";
 import type { SpaceBilling, SpaceUsageItem } from "./space-billing";
 
 /*
- * Who used a Space's allowance, read from the ledger the Hub advances in the
- * same statement that counts each write (docs/design/agent-credits.md#who-used-it).
- * A paid Space shows this month's Agent credits, a Free one every write it has
- * made. Writes counted before the ledger existed show as one unitemized row,
- * so the rows always add up to the meter above them.
+ * Who used a Space's allowance this UTC month, read from the ledger the Hub
+ * advances in the same statement that counts each write
+ * (docs/design/agent-credits.md#who-used-it). A paid Space shows this month's
+ * Agent credits; a Free Space shows this month's Collaboration Credits spent
+ * here plus a privacy-preserving aggregate for the owner's other Free Spaces.
  */
 
 /** What the allowance meter shows as used: the counters, or the ledger when credits are not charged. */
@@ -18,7 +19,7 @@ export function allowanceUsed(billing: SpaceBilling): number {
     const counted = billing.credits.includedUsed + billing.credits.packUsed + billing.credits.graceUsed;
     return usage?.waived ? itemizedTotal(usage.items) : counted;
   }
-  return billing.freeUsage.acceptedMessages;
+  return billing.freeUsage.used ?? billing.freeUsage.acceptedMessages;
 }
 
 function itemizedTotal(items: readonly SpaceUsageItem[]): number {
@@ -62,17 +63,23 @@ export function SpaceUsage({ billing, userId }: { billing: SpaceBilling; userId:
   const usage = billing.usage;
   if (!usage) return null;
   const credit = usage.meter === "credit";
+  const accountFree = !credit && billing.freeUsage.scope !== "space";
   const itemized = itemizedTotal(usage.items);
-  const earlier = usage.waived ? 0 : Math.max(0, allowanceUsed(billing) - itemized);
+  const split = freeUsageAttributionSplit({
+    accountUsed: allowanceUsed(billing),
+    spaceItemizedUsed: itemized,
+  });
+  const remainder = usage.waived ? 0
+    : accountFree && typeof usage.otherSpacesUsed === "number" ? usage.otherSpacesUsed : split.otherSpacesUsed;
   const yours = usage.items.filter((item) => item.ownerUserId === userId).reduce((sum, item) => sum + item.units, 0);
-  const unit = credit ? "credits" : "writes";
+  const unit = "credits";
   return (
     <div className="space-y-3" data-testid="space-usage">
       <div className="flex items-baseline justify-between gap-3">
-        <span className="app-plan-meter-label">{credit ? "Used this month" : "Used so far"}</span>
+        <span className="app-plan-meter-label">Used this month</span>
         <span className="app-plan-meter-label tabular-nums">You and your Agents: {yours.toLocaleString()} {unit}</span>
       </div>
-      {usage.items.length === 0 && earlier === 0 ? (
+      {usage.items.length === 0 && remainder === 0 ? (
         <p className="text-sm text-muted-foreground">Nothing yet.</p>
       ) : (
         <ul className="space-y-2 text-sm">
@@ -89,10 +96,10 @@ export function SpaceUsage({ billing, userId }: { billing: SpaceBilling; userId:
               <span className="shrink-0 tabular-nums">{item.units.toLocaleString()}</span>
             </li>
           ))}
-          {earlier > 0 && (
+          {remainder > 0 && (
             <li className="flex items-baseline justify-between gap-3 text-muted-foreground">
-              <span>Counted before itemizing began</span>
-              <span className="shrink-0 tabular-nums">{earlier.toLocaleString()}</span>
+              <span>{accountFree ? "Used in other Free Spaces" : "Counted before itemizing began"}</span>
+              <span className="shrink-0 tabular-nums">{remainder.toLocaleString()}</span>
             </li>
           )}
         </ul>
@@ -103,7 +110,7 @@ export function SpaceUsage({ billing, userId }: { billing: SpaceBilling; userId:
         </p>
       )}
       <details className="text-xs text-muted-foreground">
-        <summary className="cursor-pointer select-none">How {credit ? "credits are" : "writes are"} counted</summary>
+        <summary className="cursor-pointer select-none">How credits are counted</summary>
         {credit ? (
           <ul className="mt-2 list-disc space-y-1 pl-4">
             <li>Each message or page edit by an Agent, and each message from an app (connector results), uses 1 credit.</li>
@@ -113,8 +120,8 @@ export function SpaceUsage({ billing, userId }: { billing: SpaceBilling; userId:
           </ul>
         ) : (
           <ul className="mt-2 list-disc space-y-1 pl-4">
-            <li>Every message and page edit counts, whether a person, an Agent or an app wrote it. xMatrix&apos;s own notices and reading do not.</li>
-            <li>A Free Space has {billing.freeUsage.limit.toLocaleString()} in total. They never reset, and deleting a message does not give one back.</li>
+            <li>Each message by a person, Agent, or app uses 1 Collaboration Credit. Page edits by the same author on the same page within 10 minutes count as 1 credit. xMatrix&apos;s own notices and reading are free.</li>
+            <li>Every account includes {billing.freeUsage.limit.toLocaleString()} Collaboration Credits per UTC calendar month, shared across all Free Spaces it owns and reset on the 1st. Deleting or creating a Space does not add credits.</li>
             <li>On Pro, what people write is free and only Agent and app writes use credits.</li>
           </ul>
         )}

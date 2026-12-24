@@ -1065,7 +1065,7 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
       const billing = this.billing.message;
       const billed = billedAuthor(senderKind, senderId, input.senderSnapshot, runOwnerUserId);
       const admission = (await transaction.query<MessagePublishRow>({
-        name: `message_append_publish_${this.billing.id}_v4`,
+        name: `message_append_publish_${this.billing.id}_v5`,
         text: `WITH ${billing.ctes}, accepted AS MATERIALIZED (
             SELECT admission.*,$5::jsonb AS result_json FROM admission
             WHERE NOT $10 OR (${billing.accepts})

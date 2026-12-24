@@ -32,12 +32,18 @@ Reading xMatrix content, presence, heartbeats and retries of an already committe
 write cost nothing. X reads are paid upstream operations. A replayed command is answered from its receipt and is not charged
 again.
 
-Free Spaces keep their own allowance: three people and 500 lifetime writes from
-anyone but xMatrix itself, where a write is an accepted Channel message or a committed page revision
-(edits, suggestions, accepted suggestions and restores; a new page is its first
-revision). Both count on the one `space_billing_usage.free_message_count`
-counter, which deletion never lowers; after the 500th, messages and page
-revisions are refused with `402 payment_required` and reading is unaffected.
+Free accounts share **500 Collaboration Credits per UTC calendar month** across
+all Free Spaces owned by the same account (`owner_user_id`), with up to three
+human seats per Free Space. Each accepted Channel message by a person, Agent, or
+app uses 1 credit. Committed page revisions (edits, suggestions, accepted
+suggestions, restores, and new pages) use 1 credit, with edits by the same
+author on the same page within a 10-minute window in the same UTC month
+coalesced into 1 credit (`data.free_page_edit_sessions`). Both advance the
+owner's single `data.account_free_credit_state` counter atomically and reset on
+the 1st of each UTC month; deleting or creating a Free Space never resets or
+replenishes the monthly counter. After the 500th credit in a month, messages and
+new page-edit sessions are refused with `402 payment_required` (including the
+next UTC reset date) and reading is unaffected.
 Paid X operations require Pro. The deployment's platform admin Space
 (`PLATFORM_ADMIN_SPACE_ID`, the operator's own) is not charged for messages or
 page revisions or X calls; its cost is still visible in per-Space cost metering.
@@ -105,18 +111,19 @@ shows real consumption marked "not charged" rather than zero. Paid X calls are
 read from `data.paid_call_receipts` by the person who made them.
 
 Billing lists, for a paid Space, this month's credits by Agent, app and
-person's X calls, and for a Free Space every write it has made; each person
-sees the total for themself and their own Agents. Writes counted before the
-ledger existed (2026-11) show as one "counted before itemizing began" row, so
-the items always add up to the meter. A deployment that meters nothing writes
+person's X calls, and for a Free Space this month's Collaboration Credits spent
+in that Space plus an aggregate row for the owner's other Free Spaces (without
+revealing private names or members from other Spaces); each person sees the
+total for themself and their own Agents. A deployment that meters nothing writes
 no ledger.
 
-A Free Space posts no notice when it nears or reaches its 500 writes. Instead
-an ask card, the same brass slip as an approval, docks above the composer where
-Pending approvals dock, read from the Space's billing summary
-(`spaceAllowanceNotice`). It counts down once the last fifth of the allowance is
-left, and becomes a blocking notice at zero. A Pro Space gets the same notice
-while its Agent writes are paused. The notice says that Agent replies stop too,
+A Free Space posts no notice when its owner nears or reaches the 500 monthly
+Collaboration Credits. Instead an ask card, the same brass slip as an approval,
+docks above the composer where Pending approvals dock, read from the Space's
+billing summary (`spaceAllowanceNotice`). It counts down once the last fifth of
+the allowance is left, surfaces the UTC reset date and top consumption source,
+and becomes a blocking notice at zero. A Pro Space gets the same notice while
+its Agent writes are paused. The notice says that Agent replies stop too,
 because a refused Agent reply leaves nothing in the timeline. It links an owner
 to Settings → Billing and tells other members to ask the owner. A send refused
 for the plan re-reads the summary, so the notice appears at once.

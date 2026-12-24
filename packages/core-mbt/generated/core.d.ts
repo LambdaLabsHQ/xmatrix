@@ -881,6 +881,14 @@ export function eval_trace_monoid_fold(a_duration_ms: MoonBit.Int64,
                                        b_added: MoonBit.Int,
                                        b_removed: MoonBit.Int): any;
 
+export function free_usage_attribution_split(account_used: MoonBit.Int,
+                                             space_itemized_used: MoonBit.Int): any;
+
+export function free_allowance_snapshot(stored_period_ym: MoonBit.Int,
+                                        current_period_ym: MoonBit.Int,
+                                        stored_used: MoonBit.Int,
+                                        monthly_limit: MoonBit.Int): any;
+
 export function gh_workflow_is_terminal(status: MoonBit.Int,
                                         same_key: MoonBit.Bool): MoonBit.Bool;
 

@@ -209,8 +209,19 @@ function StripeSpaceBillingSection({ userId, space }: {
         </>
       ) : (
         <>
-          <PlanCard plan="free" name="Free" title={space.name}>
-            <PlanMeter label="Messages & page edits" used={billing.freeUsage.acceptedMessages} limit={billing.freeUsage.limit} />
+          <PlanCard
+            plan="free"
+            name="Free"
+            aside={billing.freeUsage.resetsOn ? `Resets ${formatPlanDate(billing.freeUsage.resetsOn)}` : undefined}
+            title={space.name}
+          >
+            <div className="space-y-1">
+              <PlanMeter label="Collaboration Credits" used={billing.freeUsage.used ?? billing.freeUsage.acceptedMessages} limit={billing.freeUsage.limit} />
+              <p className="text-xs text-muted-foreground">
+                {billing.canManage ? "Shared across your Free Spaces" : "Shared across the owner's Free Spaces"}
+                {billing.freeUsage.resetsOn ? ` · resets ${formatPlanDate(billing.freeUsage.resetsOn)}` : ""}
+              </p>
+            </div>
             <SpaceUsage billing={billing} userId={userId} />
             <SeatPips used={billing.seats.used} limit={billing.seats.limit} />
           </PlanCard>

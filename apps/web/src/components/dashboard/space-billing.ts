@@ -17,7 +17,15 @@ export type SpaceBilling = SpacePlanBilling & {
   plan: "free" | "pro";
   canManage: boolean;
   seats: { used: number; limit: number };
-  freeUsage: { acceptedMessages: number; limit: number; remaining: number };
+  freeUsage: {
+    acceptedMessages: number;
+    used?: number;
+    limit: number;
+    remaining: number;
+    periodStart?: string;
+    resetsOn?: string;
+    scope?: "account" | "space";
+  };
   subscription: {
     billingProvider?: "stripe" | "apple" | "google" | "grant";
     status: string;
@@ -30,7 +38,7 @@ export type SpaceBilling = SpacePlanBilling & {
   seatAdjustmentRequired?: boolean;
   /** A Pro Space's Agent credits this month (docs/design/agent-credits.md). */
   credits?: SpaceCredits;
-  /** Who used the allowance: this month's credits on Pro, every write on Free. */
+  /** Who used the allowance: this month's credits on Pro or monthly Free. */
   usage?: SpaceUsage;
 };
 
@@ -53,6 +61,8 @@ export type SpaceUsage = {
   /** The deployment's own Space: credits counted, never charged. */
   waived: boolean;
   since: string | null;
+  /** Owner's monthly Free Collaboration Credits used in other Free Spaces (no cross-Space metadata). */
+  otherSpacesUsed?: number;
   items: SpaceUsageItem[];
 };
 

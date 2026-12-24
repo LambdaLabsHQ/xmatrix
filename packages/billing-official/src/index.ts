@@ -1,8 +1,10 @@
 /**
- * The official xMatrix deployment's Space plans: a Free Space has three human
- * seats and 500 writes (messages and page revisions); a paid Space has the seats its Stripe subscription
- * bought, each with a monthly allowance of Agent credits (docs/design/agent-credits.md),
- * and is read-only while a past-due payment is in its grace period.
+ * The official xMatrix deployment's Space plans: Free accounts share 500 monthly
+ * Collaboration Credits (UTC) across all Free Spaces they own (same-author page
+ * edits within 10 minutes count as 1 credit, up to 3 human seats per Free Space);
+ * a paid Space has the seats its subscription bought, each with a monthly
+ * allowance of Agent credits (docs/design/agent-credits.md), and is read-only
+ * while a past-due payment is in its grace period.
  * The official build supplies this policy under the `@xmatrix/billing` name.
  */
 import type {
@@ -12,7 +14,12 @@ import { CREDITS_PER_SEAT, GRACE_CREDITS_PER_SEAT } from "./credit-allowances.js
 export { CREDITS_PER_SEAT, GRACE_CREDITS_PER_SEAT } from "./credit-allowances.js";
 
 export const FREE_SPACE_HUMAN_SEAT_LIMIT = 3;
-export const FREE_SPACE_MESSAGE_LIMIT = 500;
+/** Per-account monthly Free Collaboration Credits shared across all Free Spaces owned by the account. */
+export const FREE_ACCOUNT_MONTHLY_CREDITS = 500;
+/** Legacy alias kept for existing callers/tests importing `FREE_SPACE_MESSAGE_LIMIT`. */
+export const FREE_SPACE_MESSAGE_LIMIT = FREE_ACCOUNT_MONTHLY_CREDITS;
+/** Same-author same-page edits within this window (same UTC month) coalesce into 1 Free credit. */
+export const FREE_PAGE_EDIT_COALESCE_SECONDS = 600;
 /** Credits one credit pack adds. */
 export const CREDIT_PACK_CREDITS = 5_000;
 export const FREE_SPACES_PER_ACCOUNT = 2;
@@ -228,19 +235,75 @@ function creditNotice(row: Record<string, unknown>): BillingNotice | null {
   return { key: `credits:${period}:${level}`, body };
 }
 
-/** Why a Free Space's write was refused, when its counter did not advance. */
-function freeRefused(row: Record<string, unknown>): BillingRejection | null {
-  if (row.free_message_count != null) return null;
+/** The Space's owner, whose account owns the shared monthly Free Collaboration Credits. */
+function spaceOwnerCte(space: string): string {
+  return `space_owner AS MATERIALIZED (
+        SELECT owner_user_id FROM data.spaces WHERE space_id=${space} LIMIT 1
+      )`;
+}
+
+/** The owner's monthly Free meter when this write belongs to a Free Space. */
+function freeMeterCte(now: string, billable: string): string {
+  return `free_meter AS MATERIALIZED (
+        SELECT owner_user_id, date_trunc('month',${now} AT TIME ZONE 'UTC')::date AS period_start
+        FROM space_owner
+        WHERE ${billable}
+          AND NOT EXISTS (SELECT 1 FROM subscription WHERE status IN ('active','trialing'))
+          AND NOT EXISTS (SELECT 1 FROM subscription WHERE status='past_due'
+            AND grace_until IS NOT NULL AND grace_until>${now})
+      )`;
+}
+
+/** Owner's current-month Free usage before this write; NULL only when the Space row is missing. */
+function freePriorUsageCte(now: string): string {
+  return `prior_usage AS MATERIALIZED (
+        SELECT CASE WHEN EXISTS (SELECT 1 FROM space_owner)
+          THEN COALESCE((SELECT CASE WHEN a.period_start<date_trunc('month',${now} AT TIME ZONE 'UTC')::date
+            THEN 0 ELSE a.credits_used END
+            FROM data.account_free_credit_state a
+            WHERE a.owner_user_id=(SELECT owner_user_id FROM space_owner) LIMIT 1), 0)
+          END AS free_message_count
+      )`;
+}
+
+/**
+ * Charge one Free Collaboration Credit against the Space owner's monthly account
+ * allowance. One upsert on `data.account_free_credit_state (owner_user_id)`
+ * serializes concurrent writes across all of the owner's Free Spaces and resets
+ * automatically on the 1st of each UTC month.
+ */
+function freeChargeCte(now: string, guard = "TRUE"): string {
+  const rolled = "a.period_start<EXCLUDED.period_start";
+  const current = `(CASE WHEN ${rolled} THEN 0 ELSE a.credits_used END)`;
+  return `usage AS (
+        INSERT INTO data.account_free_credit_state AS a
+          (owner_user_id,period_start,credits_used,version,created_at,updated_at)
+        SELECT owner_user_id,period_start,1,1,${now},${now} FROM free_meter WHERE ${guard}
+        ON CONFLICT (owner_user_id) DO UPDATE SET
+          period_start=GREATEST(a.period_start,EXCLUDED.period_start),
+          credits_used=${current}+1,
+          version=a.version+1,
+          updated_at=GREATEST(${now},a.created_at)
+        WHERE ${current}<${FREE_ACCOUNT_MONTHLY_CREDITS}
+        RETURNING credits_used AS free_message_count,period_start
+      )`;
+}
+
+/** Why a Free Space's write was refused, when its account counter did not advance. */
+function freeRefused(row: Record<string, unknown>, now: string): BillingRejection | null {
+  if (row.free_coalesced === true || row.free_message_count != null) return null;
   if (row.prior_free_message_count == null) {
     return {
       code: "billing_usage_unavailable", status: 503,
       message: "Space billing usage is unavailable", retryable: true,
     };
   }
+  const resetsOn = nextPeriod(now);
   return {
     code: "payment_required", status: 402,
-    message: `This Free Space has used its ${FREE_SPACE_MESSAGE_LIMIT}-write allowance of messages and page edits; upgrade to continue`,
-    details: { freeWriteLimit: FREE_SPACE_MESSAGE_LIMIT },
+    message: `This account has used its ${FREE_ACCOUNT_MONTHLY_CREDITS} monthly Free Collaboration Credits; ` +
+      `credits reset on ${resetsOn}, or upgrade to Pro to continue now`,
+    details: { freeWriteLimit: FREE_ACCOUNT_MONTHLY_CREDITS, resetsOn, scope: "account" },
   };
 }
 
@@ -339,23 +402,15 @@ export const spaceBilling: SpaceBillingPolicy = {
   async storageChanged() {},
 
   message: {
-    // The exact Free counter and a paid Space's credit advance in the
-    // publishing statement itself, so their row locks are not held across
+    // The account's monthly Free credit counter and a paid Space's credit advance
+    // in the publishing statement itself, so row locks are never held across
     // another round trip.
     ctes: `${subscriptionCte("$2", "$6::timestamptz")}, ${paidSeatsCte("$2")},
       ${creditMeterCte("$6::timestamptz", "$10 AND $13 IN ('agent','app') AND NOT $14")},
-      ${creditChargeCte("$2", "$6::timestamptz", true)}, prior_usage AS MATERIALIZED (
-        SELECT free_message_count FROM data.space_billing_usage WHERE space_id=$2 LIMIT 1
-      ), usage AS (
-        UPDATE data.space_billing_usage SET
-          free_message_count=free_message_count+1,
-          version=version+1,updated_at=GREATEST($6::timestamptz,created_at)
-        WHERE $10 AND space_id=$2 AND free_message_count<${FREE_SPACE_MESSAGE_LIMIT}
-          AND NOT EXISTS (SELECT 1 FROM subscription WHERE status IN ('active','trialing'))
-          AND NOT EXISTS (SELECT 1 FROM subscription WHERE status='past_due'
-            AND grace_until IS NOT NULL AND grace_until>$6::timestamptz)
-        RETURNING free_message_count
-      ), ${usageLedgerCte({ space: "$2", now: "$6::timestamptz", authorKind: "$13::text", owner: "$15::text",
+      ${creditChargeCte("$2", "$6::timestamptz", true)},
+      ${spaceOwnerCte("$2")}, ${freeMeterCte("$6::timestamptz", "$10")},
+      ${freePriorUsageCte("$6::timestamptz")}, ${freeChargeCte("$6::timestamptz")},
+      ${usageLedgerCte({ space: "$2", now: "$6::timestamptz", authorKind: "$13::text", owner: "$15::text",
         name: "$16::text", writeKind: "message", waived: "$10 AND $13 IN ('agent','app') AND $14" })}, admission AS MATERIALIZED (
         SELECT
           (SELECT status FROM subscription) AS status,
@@ -377,25 +432,43 @@ export const spaceBilling: SpaceBillingPolicy = {
     notice: creditNotice,
   },
 
-  async durableWrite(transaction, { spaceId, now, author, creditsWaived, ownerUserId, authorName }) {
-    // A Free Space's revision takes the same counter as its messages; a paid
-    // Space charges an Agent's and enforces the exact same seat limit as messages.
-    // A page revision has no Channel to tell, so it never raises the notice level.
+  async durableWrite(transaction, { spaceId, now, author, creditsWaived, ownerUserId, authorName, pageId }) {
+    // A Free Space's page revision shares the owner's monthly Collaboration Credits
+    // and coalesces same-author edits on the same page within 10 minutes (same UTC
+    // month) into 1 credit. A paid Space charges an Agent's credit and enforces
+    // the exact same seat limit as messages.
     const row = (await transaction.query({
-      name: "official_space_durable_write_v3",
+      name: "official_space_durable_write_v4",
       text: `WITH ${subscriptionCte("$1", "$2::timestamptz")}, ${paidSeatsCte("$1")},
         ${creditMeterCte("$2::timestamptz", "NOT $3 AND $4='agent'")}, ${creditChargeCte("$1", "$2::timestamptz", false)},
-        prior_usage AS MATERIALIZED (
-          SELECT free_message_count FROM data.space_billing_usage WHERE space_id=$1 LIMIT 1
-        ), usage AS (
-          UPDATE data.space_billing_usage SET
-            free_message_count=free_message_count+1,
-            version=version+1,updated_at=GREATEST($2::timestamptz,created_at)
-          WHERE space_id=$1 AND free_message_count<${FREE_SPACE_MESSAGE_LIMIT}
-            AND NOT EXISTS (SELECT 1 FROM subscription WHERE status IN ('active','trialing')
-              OR (status='past_due' AND grace_until IS NOT NULL AND grace_until>$2::timestamptz))
-          RETURNING free_message_count
-        ), ${usageLedgerCte({ space: "$1", now: "$2::timestamptz",
+        ${spaceOwnerCte("$1")}, ${freeMeterCte("$2::timestamptz", "TRUE")},
+        ${freePriorUsageCte("$2::timestamptz")},
+        free_edit_coalesced AS (
+          UPDATE data.free_page_edit_sessions SET
+            updated_at=GREATEST($2::timestamptz,session_started_at)
+          WHERE $7::text<>'' AND EXISTS (SELECT 1 FROM free_meter)
+            AND space_id=$1 AND page_id=$7::text
+            AND author_kind=(CASE WHEN $4='agent' THEN 'agent' ELSE 'user' END)
+            AND owner_user_id=$5::text AND author_name=$6::text
+            AND period_start=(SELECT period_start FROM free_meter)
+            AND session_started_at<=$2::timestamptz
+            AND session_started_at>$2::timestamptz-INTERVAL '${FREE_PAGE_EDIT_COALESCE_SECONDS} seconds'
+          RETURNING page_id
+        ),
+        ${freeChargeCte("$2::timestamptz", "NOT EXISTS (SELECT 1 FROM free_edit_coalesced)")},
+        free_edit_session_open AS (
+          INSERT INTO data.free_page_edit_sessions AS s
+            (space_id,page_id,author_kind,owner_user_id,author_name,period_start,session_started_at,updated_at)
+          SELECT $1,$7::text,(CASE WHEN $4='agent' THEN 'agent' ELSE 'user' END),$5::text,$6::text,
+            usage.period_start,$2::timestamptz,$2::timestamptz
+          FROM usage WHERE $7::text<>''
+          ON CONFLICT (space_id,page_id,author_kind,owner_user_id,author_name) DO UPDATE SET
+            period_start=EXCLUDED.period_start,
+            session_started_at=EXCLUDED.session_started_at,
+            updated_at=GREATEST(EXCLUDED.updated_at,s.updated_at)
+          RETURNING page_id
+        ),
+        ${usageLedgerCte({ space: "$1", now: "$2::timestamptz",
           authorKind: "(CASE WHEN $4='agent' THEN 'agent' ELSE 'user' END)", owner: "$5::text", name: "$6::text",
           writeKind: "page_revision", waived: "$3 AND $4='agent'" })}
         SELECT (SELECT status FROM subscription) AS status,
@@ -404,9 +477,10 @@ export const spaceBilling: SpaceBillingPolicy = {
           (SELECT seat_count FROM paid_seats) AS seat_count,
           (SELECT free_message_count FROM prior_usage) AS prior_free_message_count,
           (SELECT free_message_count FROM usage) AS free_message_count,
+          EXISTS (SELECT 1 FROM free_edit_coalesced) AS free_coalesced,
           ${CREDIT_COLUMNS}`,
       values: [spaceId, now, creditsWaived === true, author, ownerUserId.slice(0, 300),
-        author === "agent" ? authorName.slice(0, 200) : ""], maxRows: 1,
+        author === "agent" ? authorName.slice(0, 200) : "", pageId ? pageId.slice(0, 300) : ""], maxRows: 1,
     }))[0];
     if (!row) return null;
     return writeAdmissionRejection(row, now);
@@ -424,5 +498,5 @@ function writeAdmissionRejection(row: Record<string, unknown>, now: string): Bil
     }
     return creditRefused(row) ? creditsExhausted(now) : null;
   }
-  return freeRefused(row);
+  return freeRefused(row, now);
 }

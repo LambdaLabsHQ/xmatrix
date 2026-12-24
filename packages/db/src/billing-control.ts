@@ -2,6 +2,7 @@ import { commitSpaceOutboxReplay } from "./control-command.js";
 import { DetailedControlError, defineControlError } from "./control-error.js";
 import type { QueryResultRow } from "pg";
 import { spaceBilling, type CreditAllowance } from "@xmatrix/billing";
+import { freeAllowanceSnapshot, freeUsageAttributionSplit } from "@xmatrix/protocol";
 import { commandDigest as hash } from "./command-digest.js";
 
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
@@ -137,6 +138,15 @@ function subscriptionEntitled(row: QueryResultRow | undefined, now: number): boo
       new Date(row.grace_until as Date | string).getTime() > now);
 }
 
+const FREE_ACCOUNT_MONTHLY_CREDITS = 500;
+
+function utcMonthWindow(nowMs: number): { periodStart: string; resetsOn: string } {
+  const today = new Date(nowMs);
+  const periodStart = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), 1)).toISOString().slice(0, 10);
+  const resetsOn = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() + 1, 1)).toISOString().slice(0, 10);
+  return { periodStart, resetsOn };
+}
+
 async function summary(
   tx: DatabaseTransaction, spaceId: string, actorUserId: string,
 ): Promise<Record<string, unknown>> {
@@ -145,8 +155,11 @@ async function summary(
       "SELECT role FROM data.space_members WHERE space_id = $1 AND user_id = $2 LIMIT 1", [spaceId, actorUserId]),
     queryOne(tx, "billing_summary_subscription_v1",
       "SELECT * FROM data.space_billing_subscriptions WHERE space_id = $1 LIMIT 1", [spaceId]),
-    queryOne(tx, "billing_summary_usage_v1",
-      "SELECT free_message_count FROM data.space_billing_usage WHERE space_id = $1 LIMIT 1", [spaceId]),
+    queryOne(tx, "billing_summary_usage_v2",
+      `SELECT a.period_start::text AS period_start, a.credits_used
+        FROM data.spaces s
+        LEFT JOIN data.account_free_credit_state a ON a.owner_user_id = s.owner_user_id
+        WHERE s.space_id = $1 LIMIT 1`, [spaceId]),
     billableSeatCount(tx, "billing_summary_seats_v1", spaceId),
     spaceBilling.credits ? queryOne(tx, "billing_summary_credits_v1",
       `SELECT period_start::text AS period_start,included_used,pack_used,grace_used,pack_balance
@@ -156,7 +169,13 @@ async function summary(
   const now = Date.now();
   const entitled = subscriptionEntitled(subscription, now);
   const limit = entitled ? Number(subscription!.seat_quantity) : 3;
-  const acceptedMessages = Number(usage?.free_message_count ?? 0);
+  const { periodStart, resetsOn } = utcMonthWindow(now);
+  const freeSnapshot = freeAllowanceSnapshot({
+    storedPeriodStart: usage?.period_start ? String(usage.period_start) : null,
+    currentPeriodStart: periodStart,
+    storedUsed: Number(usage?.credits_used ?? 0),
+    monthlyLimit: FREE_ACCOUNT_MONTHLY_CREDITS,
+  });
   const graceReadOnly = subscription?.status === "past_due" && subscription.grace_until &&
     new Date(subscription.grace_until as Date | string).getTime() > now;
   return compact({
@@ -172,7 +191,15 @@ async function summary(
     }) : null,
     seats: { used, limit },
     seatAdjustmentRequired: used > limit ? true : undefined,
-    freeUsage: { acceptedMessages, limit: 500, remaining: Math.max(0, 500 - acceptedMessages) },
+    freeUsage: {
+      acceptedMessages: freeSnapshot.used,
+      used: freeSnapshot.used,
+      limit: FREE_ACCOUNT_MONTHLY_CREDITS,
+      remaining: freeSnapshot.remaining,
+      periodStart,
+      resetsOn,
+      scope: "account",
+    },
     credits: entitled && spaceBilling.credits
       ? creditSummary(spaceBilling.credits, Number(subscription!.seat_quantity), credits, now)
       : undefined,
@@ -196,22 +223,23 @@ export interface UsageItem {
 }
 
 /**
- * Who used the Space's allowance (docs/design/agent-credits.md#who-used-it):
- * this month's credits for a paid Space, every write for a Free one. Paid X
- * calls are read from their permanent receipts. `since` is the first write the
- * ledger itemized, so a caller can tell writes counted before it apart.
+ * Who used the Space's allowance this UTC month (docs/design/agent-credits.md#who-used-it):
+ * this month's Agent credits for a paid Space, or this month's Collaboration Credits
+ * attributed to this Space on Free (with `otherSpacesUsed` holding the owner's
+ * credits spent in other Free Spaces without exposing private Space metadata).
  */
 async function itemizedUsage(tx: DatabaseTransaction, spaceId: string, meter: "credit" | "free",
-  creditsWaived: boolean): Promise<{ meter: "credit" | "free"; waived: boolean; since: string | null; items: UsageItem[] }> {
-  const today = new Date();
-  const periodStart = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), 1)).toISOString().slice(0, 10);
-  const rows = await queryRows(tx, "billing_itemized_usage_v2", `WITH ledger AS (
+  creditsWaived: boolean, accountFreeUsed = 0): Promise<{
+    meter: "credit" | "free"; waived: boolean; since: string | null; otherSpacesUsed?: number; items: UsageItem[];
+  }> {
+  const { periodStart } = utcMonthWindow(Date.now());
+  const rows = await queryRows(tx, "billing_itemized_usage_v3", `WITH ledger AS (
         SELECT author_kind AS kind,owner_user_id,author_name AS name,
           SUM(units) FILTER (WHERE write_kind='message') AS messages,
           SUM(units) FILTER (WHERE write_kind='page_revision') AS page_revisions,
           SUM(units) AS units,MIN(created_at) AS since
         FROM data.space_credit_usage
-        WHERE space_id=$1 AND meter=$2 AND ($2='free' OR period_start=$3::date)
+        WHERE space_id=$1 AND meter=$2 AND period_start=$3::date
         GROUP BY 1,2,3
       ), x AS (
         SELECT 'x' AS kind,actor_user_id AS owner_user_id,'' AS name,0 AS messages,0 AS page_revisions,
@@ -230,28 +258,30 @@ async function itemizedUsage(tx: DatabaseTransaction, spaceId: string, meter: "c
       ORDER BY items.units DESC,items.kind,items.name LIMIT 200`, [spaceId, meter, periodStart], 200);
   const since = rows.map((row) => row.since).filter((value) => value != null)
     .map((value) => storedIso(value)).sort()[0] ?? null;
-  return {
-    meter, waived: meter === "credit" && creditsWaived, since,
-    items: rows.map((row) => compact({
-      kind: String(row.kind) as UsageItem["kind"],
-      ownerUserId: String(row.owner_user_id ?? ""),
-      ownerName: String(row.owner_name ?? ""),
-      name: String(row.name ?? ""),
-      harness: optStr(row.harness),
-      messages: Number(row.messages ?? 0),
-      pageRevisions: Number(row.page_revisions ?? 0),
-      units: Number(row.units ?? 0),
-    })),
-  };
+  const items = rows.map((row) => compact({
+    kind: String(row.kind) as UsageItem["kind"],
+    ownerUserId: String(row.owner_user_id ?? ""),
+    ownerName: String(row.owner_name ?? ""),
+    name: String(row.name ?? ""),
+    harness: optStr(row.harness),
+    messages: Number(row.messages ?? 0),
+    pageRevisions: Number(row.page_revisions ?? 0),
+    units: Number(row.units ?? 0),
+  }));
+  const spaceItemized = items.reduce((sum, item) => sum + item.units, 0);
+  const otherSpacesUsed = meter === "free"
+    ? freeUsageAttributionSplit({ accountUsed: accountFreeUsed, spaceItemizedUsed: spaceItemized }).otherSpacesUsed
+    : undefined;
+  return compact({
+    meter, waived: meter === "credit" && creditsWaived, since, otherSpacesUsed, items,
+  }) as { meter: "credit" | "free"; waived: boolean; since: string | null; otherSpacesUsed?: number; items: UsageItem[] };
 }
 
 /** This month's Agent credits (docs/design/agent-credits.md). A row from an
  * earlier month has nothing used yet this month; its pack balance carries over. */
 function creditSummary(allowance: CreditAllowance, seatQuantity: number, row: QueryResultRow | undefined,
   now: number): Record<string, unknown> {
-  const today = new Date(now);
-  const periodStart = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), 1)).toISOString().slice(0, 10);
-  const resetsOn = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() + 1, 1)).toISOString().slice(0, 10);
+  const { periodStart, resetsOn } = utcMonthWindow(now);
   const current = row?.period_start === periodStart;
   const used = (column: string) => current ? Number(row?.[column] ?? 0) : 0;
   const included = seatQuantity * allowance.perSeat;
@@ -330,8 +360,10 @@ export class PostgresBillingRepository {
       const tx = singleReadStatements(session, { requestId, operation: "billing.read", placement });
       const billing = await summary(tx, spaceId, actorUserId);
       if (!input.itemize) return { billing };
+      const freeUsed = Number((billing.freeUsage as { used?: number } | undefined)?.used ?? 0);
       return { billing: { ...billing,
-        usage: await itemizedUsage(tx, spaceId, billing.plan === "pro" ? "credit" : "free", input.itemize.creditsWaived) } };
+        usage: await itemizedUsage(tx, spaceId, billing.plan === "pro" ? "credit" : "free",
+          input.itemize.creditsWaived, freeUsed) } };
     } finally {
       await session.close();
     }
