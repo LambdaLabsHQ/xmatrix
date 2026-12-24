@@ -12,10 +12,14 @@ import {
   type AgentTurnInterruptOutcome,
 } from "@xmatrix/protocol/connections/agent-instance";
 import {
+  AGENT_SIGNED_OUT_LIFECYCLE_REASON,
+  AGENT_TURN_FAILURE_LIFECYCLE_REASON,
   CLIENT_UPGRADE_REQUIRED_CLOSE_CODE,
   computeEditCursorSpan,
   crossChannelReplyRelay,
   inferClientReleaseChannel,
+  isAgentTurnFailureLifecycle,
+  isHarnessCredentialRefusalError,
   isLiveAgentStatus,
   normalizeClientPlatform,
   routingModelEffortOptions,
@@ -184,6 +188,7 @@ export class AgentInstanceRuntimeTransport {
   private readonly reprojectGate = new ConcurrencyGate(REPROJECT_MACHINE_CONCURRENCY);
   private readonly pendingReproject = new WeakSet<WebSocket>();
   private readonly editWakeTrackers = new WeakMap<WebSocket, ReturnType<typeof mbt.editWakeTrackerCreate>>();
+  private readonly signedOutInstances = new Set<string>();
 
   constructor(
     backend: AgentInstanceSocketBackend,
@@ -200,6 +205,7 @@ export class AgentInstanceRuntimeTransport {
       (requestId, message, failure) => ({ type: "error", requestId, message, ...(failure ? { failure } : {}) }),
       async (session, details) => {
         if (agentInstanceHasLiveReplacement(this.liveSessions(), session.run.instanceId)) return;
+        this.signedOutInstances.delete(session.run.instanceId);
         console.info("Agent transport disconnected", {
           instanceId: session.run.instanceId, runId: session.run.runId,
           code: details.code, wasClean: details.wasClean, connectionVersion: session.run.connectionVersion,
@@ -393,13 +399,14 @@ export class AgentInstanceRuntimeTransport {
 
     for (const plan of plans) {
       const [socket, session] = entries[plan.sessionIndex]!;
+      const suppressSignedOutWork = this.signedOutInstances.has(plan.instanceId) && !plan.explicitlyAddressed;
       matched += 1;
       if (plan.isUpdate) {
         try {
           this.sockets.send(socket, { type: "channel_message_updated", channelId, message });
           delivered += 1;
           recordConnected(plan);
-          if (plan.shouldWakeOnUpdate && this.acceptEditWakeDelivery(socket, message)) {
+          if (!suppressSignedOutWork && plan.shouldWakeOnUpdate && this.acceptEditWakeDelivery(socket, message)) {
             this.sockets.send(socket, {
               type: "channel_message_received", message, prompt: renderPrompt(session), ackRequired: true,
               ...(plan.interruptRequested ? { interruptRequested: true as const } : {}),
@@ -417,22 +424,27 @@ export class AgentInstanceRuntimeTransport {
         } catch { /* Offline clients repair from authoritative history. */ }
         continue;
       }
+      const deliveryIntent = suppressSignedOutWork ? "context" : plan.deliveryIntent;
+      const interruptRequested = suppressSignedOutWork ? false : plan.interruptRequested;
+      const steerAllowed = suppressSignedOutWork ? false : plan.steerAllowed;
+      const cancelsActiveTurn = suppressSignedOutWork ? false : plan.cancelsActiveTurn;
+      const targetedWork = suppressSignedOutWork ? false : plan.targetedWork;
       try {
         this.sockets.send(socket, {
           type: "channel_message_received", message, prompt: renderPrompt(session), ackRequired: true,
-          ...(plan.deliveryIntent === "context" ? { deliveryIntent: "context" as const } : {}),
-          ...(plan.interruptRequested ? { interruptRequested: true as const } : {}),
-          ...(plan.steerAllowed ? { steerAllowed: true as const } : {}),
+          ...(deliveryIntent === "context" ? { deliveryIntent: "context" as const } : {}),
+          ...(interruptRequested ? { interruptRequested: true as const } : {}),
+          ...(steerAllowed ? { steerAllowed: true as const } : {}),
         });
         delivered += 1;
         recordConnected(plan);
-        if (plan.deliveryIntent === "work") {
+        if (deliveryIntent === "work") {
           workDeliveredInstanceIds.push(plan.instanceId);
           if (plan.emitAttentionOnWork) options?.onAttentionDelivery?.({ instanceId: plan.instanceId, ...(plan.actorName ? { actorName: plan.actorName } : {}), blockId: message.messageId, source: "work_delivery" });
         }
-        if (plan.targetedWork) wokenInstanceIds.push(plan.instanceId);
-        if (plan.interruptRequested) interrupted += 1;
-        if (plan.cancelsActiveTurn) interruptedInstances.push({ instanceId: plan.instanceId, agentName: plan.agentName, ...(plan.channelInstanceId ? { channelInstanceId: plan.channelInstanceId } : {}) });
+        if (targetedWork) wokenInstanceIds.push(plan.instanceId);
+        if (interruptRequested) interrupted += 1;
+        if (cancelsActiveTurn) interruptedInstances.push({ instanceId: plan.instanceId, agentName: plan.agentName, ...(plan.channelInstanceId ? { channelInstanceId: plan.channelInstanceId } : {}) });
       } catch { /* Best-effort live fanout. */ }
     }
     const inv = input.reportLiveDeliveryInventory === true;
@@ -622,6 +634,7 @@ export class AgentInstanceRuntimeTransport {
 
   terminateTraceSession(instanceId: string, reason = "Stopped from xMatrix web"): boolean {
     mbt.traceRegistryRememberTerminal(this.traceRegistry, instanceId);
+    this.signedOutInstances.delete(instanceId);
     let found = false;
     for (const [socket, session] of this.sockets.entries()) {
       if (session.run.instanceId !== instanceId) continue;
@@ -663,6 +676,7 @@ export class AgentInstanceRuntimeTransport {
         assertRunBinding(message, authentication);
         if (this.hasNewerConnection(authentication.run)) throw new RuntimeClientOperationError("agent_connection_superseded");
         mbt.traceRegistryForgetTerminal(this.traceRegistry, authentication.run.instanceId);
+        this.signedOutInstances.delete(authentication.run.instanceId);
         failureStage = "relay.replace_connection";
         for (const [oldSocket, oldSession] of this.sockets.entries()) {
           if (oldSocket === ws || oldSession.run.instanceId !== authentication.run.instanceId) continue;
@@ -745,15 +759,28 @@ export class AgentInstanceRuntimeTransport {
         this.dirtyAttachments.add(ws);
         await this.onPresenceChange?.({ reason: "update", session, status: message.status, previousStatus, ...(session.presentation?.activity ? { activity: session.presentation.activity } : {}) });
       }
+      if (message.type === "agent_lifecycle" && this.isSignedOutTurnFailure(message)) {
+        this.signedOutInstances.add(session.run.instanceId);
+      } else if (message.type === "channel_message" || message.type === "block_stream_close") {
+        this.signedOutInstances.delete(session.run.instanceId);
+      }
       if (message.type === "join_channel" || message.type === "leave_channel") this.dirtyAttachments.add(ws);
       if (message.type === "client_network_sample") await this.onClientNetworkSample?.({ session, message });
       if (message.type === "unregister") {
+        this.signedOutInstances.delete(session.run.instanceId);
         mbt.traceRegistryRememberTerminal(this.traceRegistry, session.run.instanceId);
         this.finishTraceRequestsForSocket(ws, { availability: "expired", complete: false, events: [], reason: "host_expired" });
         this.sockets.remove(ws);
         await this.onPresenceChange?.({ reason: "disconnect", session });
       }
     });
+  }
+
+  private isSignedOutTurnFailure(message: Message<"agent_lifecycle">): boolean {
+    return isAgentTurnFailureLifecycle(message) && (
+      message.reason === AGENT_SIGNED_OUT_LIFECYCLE_REASON ||
+      (message.reason === AGENT_TURN_FAILURE_LIFECYCLE_REASON && isHarnessCredentialRefusalError(message.detail))
+    );
   }
 
   private acceptEditWakeDelivery(ws: WebSocket, message: ChannelMessage, wakeEntityVersion?: number): boolean {

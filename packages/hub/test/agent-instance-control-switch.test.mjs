@@ -368,3 +368,91 @@ test("channel activity, evaluation traces, anchor fallback, legacy trace discard
   }
   assert.deepEqual([(await leg).complete, (await rec).complete], [true, true]);
 });
+
+test("signed-out live instance stops waking on unaddressed human/peer traffic until explicitly addressed and replying", async () => {
+  const transport = new AgentInstanceRuntimeTransport({
+    async execute(_session, msg) {
+      if (msg.type === "channel_message") {
+        return { type: "channel_message_dispatched", requestId: msg.requestId, messageId: "m-reply", channelId: msg.channelId, recipients: [] };
+      }
+      return undefined;
+    },
+  });
+  const signedOutSocket = connectSocket(transport, agentInstanceAttachment({
+    principal: { agentName: "codebuddy", runId: "run-cb", executionKey: "exec-cb" },
+    run: { instanceId: "inst-cb", runId: "run-cb", channelInstanceId: "1", instanceStatus: "online" },
+    session: { presentation: { runtimeState: { status: "idle" } } },
+  }));
+  const peerSocket = connectSocket(transport, agentInstanceAttachment({
+    principal: { agentName: "codex", runId: "run-cx", executionKey: "exec-cx", agentId: "agent-cx" },
+    run: { instanceId: "inst-cx", runId: "run-cx", channelInstanceId: "1", instanceStatus: "online" },
+    session: { presentation: { runtimeState: { status: "idle" } } },
+  }));
+  const credRefusedSocket = connectSocket(transport, agentInstanceAttachment({
+    principal: { agentName: "deepseek", runId: "run-ds", executionKey: "exec-ds", agentId: "agent-ds" },
+    run: { instanceId: "inst-ds", runId: "run-ds", channelInstanceId: "1", instanceStatus: "online" },
+    session: { presentation: { runtimeState: { status: "idle" } } },
+  }));
+
+  // Report signed-out lifecycle on codebuddy and credential-refusal turn_failed on deepseek.
+  await transport.handleFrame(signedOutSocket, JSON.stringify({
+    type: "agent_lifecycle", channelId: "channel-1", layer: "application", status: "failed",
+    reason: "harness_signed_out", detail: "Not logged in",
+  }));
+  await transport.handleFrame(credRefusedSocket, JSON.stringify({
+    type: "agent_lifecycle", channelId: "channel-1", layer: "application", status: "failed",
+    reason: "turn_failed", detail: "Authentication Fails, Your api key: ****U6ZA is invalid",
+  }));
+
+  // Unaddressed human message downgrades both signed-out instances to context while codex still gets work.
+  const humanResult = transport.deliverChannelMessage({
+    channelId: "channel-1", messageId: "m-human", sequence: 10, body: "please continue",
+    from: HUMAN_SENDER, sentAt: new Date().toISOString(), reportLiveDeliveryInventory: true,
+  });
+  assert.deepEqual(humanResult.workDeliveredInstanceIds, ["inst-cx"]);
+  assert.equal(humanResult.interrupted, 1);
+  assert.deepEqual([signedOutSocket.sent.at(-1).deliveryIntent, signedOutSocket.sent.at(-1).interruptRequested], ["context", undefined]);
+  assert.deepEqual([credRefusedSocket.sent.at(-1).deliveryIntent, credRefusedSocket.sent.at(-1).interruptRequested], ["context", undefined]);
+  assert.deepEqual([peerSocket.sent.at(-1).deliveryIntent, peerSocket.sent.at(-1).interruptRequested], [undefined, true]);
+
+  // Peer agent reply must not wake signed-out instances either.
+  signedOutSocket.sent.length = 0;
+  const peerResult = transport.deliverChannelMessage({
+    channelId: "channel-1", messageId: "m-peer", sequence: 11, body: "I finished step 1",
+    from: { kind: "agent", identityId: "agent:agent-cx", agentId: "agent-cx", instanceId: "inst-cx", userId: "user-1", label: "codex:1" },
+    sentAt: new Date().toISOString(), reportLiveDeliveryInventory: true,
+  });
+  assert.equal(peerResult.workDeliveredInstanceIds, undefined);
+  assert.equal(peerResult.interrupted, 0);
+  assert.deepEqual([signedOutSocket.sent.at(-1).deliveryIntent, signedOutSocket.sent.at(-1).interruptRequested], ["context", undefined]);
+
+  // Live edit wake sends channel_message_updated without waking signed-out codebuddy.
+  signedOutSocket.sent.length = 0;
+  const at = new Date().toISOString();
+  const editResult = transport.deliverChannelMessage({
+    deliveryKind: "update", channelId: "channel-1", messageId: "m-human", sequence: 10, entityVersion: 2,
+    body: "please continue v2", editedAt: at, editedBy: HUMAN_SENDER, from: HUMAN_SENDER, sentAt: at,
+    wakeAllLiveAgents: true, reportLiveDeliveryInventory: true,
+  });
+  assert.deepEqual(editResult.workDeliveredInstanceIds, ["inst-cx"]);
+  assert.deepEqual(signedOutSocket.sent.map((frame) => frame.type), ["channel_message_updated"]);
+
+  // Explicit @codebuddy:1 still delivers work so the user can retry after signing in.
+  signedOutSocket.sent.length = 0;
+  const explicitResult = transport.deliverChannelMessage({
+    channelId: "channel-1", messageId: "m-explicit", sequence: 12, body: "@codebuddy:1 retry now",
+    from: HUMAN_SENDER, sentAt: new Date().toISOString(), reportLiveDeliveryInventory: true,
+  });
+  assert.deepEqual(explicitResult.workDeliveredInstanceIds, ["inst-cb"]);
+  assert.deepEqual([signedOutSocket.sent.at(-1).deliveryIntent, signedOutSocket.sent.at(-1).interruptRequested], [undefined, true]);
+
+  // Once codebuddy posts a real reply, unaddressed messages resume normal work delivery.
+  await transport.handleFrame(signedOutSocket, JSON.stringify({
+    type: "channel_message", requestId: "r-ok", channelId: "channel-1", body: "signed back in!",
+  }));
+  const recoveredResult = transport.deliverChannelMessage({
+    channelId: "channel-1", messageId: "m-after", sequence: 13, body: "next task",
+    from: HUMAN_SENDER, sentAt: new Date().toISOString(), reportLiveDeliveryInventory: true,
+  });
+  assert.deepEqual(recoveredResult.workDeliveredInstanceIds, ["inst-cb", "inst-cx"]);
+});
