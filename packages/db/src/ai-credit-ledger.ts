@@ -6,6 +6,7 @@ import {
   planAiDualPoolReserve,
   type AiCreditOutcome,
   type AiCreditPool,
+  type DocAiLedger,
 } from "@xmatrix/protocol";
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
 import {
@@ -66,10 +67,7 @@ export interface AiCreditFinalizeResult {
 }
 
 /** Shared Track B <-> Track C contract for dual-pool AI credit reservations and settlement. */
-export interface DocAiLedger {
-  reserve(input: AiCreditReserveInput): Promise<AiCreditReserveResult>;
-  finalize(input: AiCreditFinalizeInput): Promise<AiCreditFinalizeResult>;
-}
+export type { DocAiLedger };
 
 export interface SpaceAiCreditsSummary {
   readonly periodStart: string;
