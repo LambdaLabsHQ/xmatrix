@@ -58,7 +58,7 @@
     "check:ifc-dsl": "node scripts/compile-ifc-dsl.mjs --check",
     "check:unidirectional-ifc": "node scripts/check-unidirectional-ifc.mjs",
     "check:problem-surface": "node scripts/check-problem-surface.mjs",
-    "check:ast-grep": "ast-grep test --skip-snapshot-tests && ast-grep scan --error packages apps",
+    "check:ast-grep": "node scripts/check-ast-grep.mjs",
     "check:ast-grep:test": "ast-grep test --skip-snapshot-tests",
     "check:module-boundaries": "node scripts/check-module-boundaries.mjs",
     "check:sql-migrations": "node scripts/check-sql-migrations.mjs",

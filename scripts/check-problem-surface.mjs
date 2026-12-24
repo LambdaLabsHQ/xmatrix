@@ -26,6 +26,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
+import {
+  isStaticCacheReadOnly,
+  openStaticFileCache,
+  resolveStaticCacheDir,
+  sha256Text,
+} from "./static-file-cache.mjs";
 
 export const DETAILS_ALLOWLIST = new Set([
   "apps/web/src/components/dashboard/channel-details-agents.tsx",
@@ -193,16 +199,38 @@ function collectSourceFiles(rootDir) {
     .filter((full) => !/(?:^|[\\/])(?:node_modules|dist|\.next)(?:[\\/]|$)/u.test(full) && !SKIPPED.test(full));
 }
 
-export function checkProblemSurfaceTree(repoRoot) {
+export function checkProblemSurfaceTree(repoRoot, {
+  cacheDir = resolveStaticCacheDir(),
+  readOnly = isStaticCacheReadOnly(),
+} = {}) {
   const files = [
     ...collectSourceFiles(path.join(repoRoot, "apps/web/src")),
     ...collectSourceFiles(path.join(repoRoot, "packages/protocol/src")),
   ].sort();
+  const cache = openStaticFileCache({
+    scriptPath: fileURLToPath(import.meta.url),
+    name: "problem-surface",
+    cacheDir,
+    readOnly,
+    extraParts: [ts.version],
+  });
   const violations = [];
   for (const file of files) {
     const rel = path.relative(repoRoot, file).split(path.sep).join("/");
-    violations.push(...checkProblemSurfaceSource(rel, fs.readFileSync(file, "utf8")));
+    const text = fs.readFileSync(file, "utf8");
+    const digest = cache.enabled ? sha256Text(text) : null;
+    if (digest && cache.cached.get(rel)?.sha256 === digest) {
+      cache.nextEntries.set(rel, { sha256: digest });
+      continue;
+    }
+    const fileViolations = checkProblemSurfaceSource(rel, text);
+    if (fileViolations.length === 0) {
+      if (digest) cache.nextEntries.set(rel, { sha256: digest });
+    } else {
+      violations.push(...fileViolations);
+    }
   }
+  if (violations.length === 0) cache.save();
   return { fileCount: files.length, violations };
 }
 
