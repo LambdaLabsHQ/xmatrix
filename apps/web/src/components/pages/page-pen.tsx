@@ -4,6 +4,7 @@ import type { CSSProperties } from "react";
 import type { WorkingPresenceRecord } from "@xmatrix/protocol";
 import { Face } from "@/components/dashboard/face";
 import { formatWorkingCursorAction } from "@/components/dashboard/working-cursor-state";
+import { useReaderLocale } from "@/lib/onboarding-locale";
 import { cn } from "@/lib/utils";
 import type { PresentPerson } from "./page-chrome";
 
@@ -51,10 +52,11 @@ const NAMED_PAGE_PEN_CLASS =
   "flex items-center gap-[6px] w-max max-w-full h-[32px] -mt-[5px] pl-[3px] pr-[12px] rounded-full bg-[var(--page-pen-color)] text-white text-[14px] font-semibold leading-none whitespace-nowrap shadow-[0_6px_16px_-8px_color-mix(in_oklab,var(--page-pen-color)_80%,black)]";
 
 function PenContent({ person, named, from = true }: { person: PresentPerson; named: boolean; from?: boolean }) {
+  const locale = useReaderLocale();
   const unifiedAction = person.doing && person.doing !== "writing"
     ? person.doing
     : person.editing && !person.idle
-      ? formatWorkingCursorAction(presentPersonToWorkingPresence(person))
+      ? formatWorkingCursorAction(presentPersonToWorkingPresence(person), undefined, locale)
       : undefined;
   return (
     <>
