@@ -430,6 +430,7 @@ export function buildOffscreenActivityItems(params: {
   readonly actorColors?: ReadonlyMap<string, string>;
   readonly anchorXByActor?: ReadonlyMap<string, number>;
   readonly resolveActor: (actor: { kind: "agent" | "user"; id: string; name?: string }) => { name: string; face: FaceOf };
+  readonly locale?: "en" | "zh";
 }): readonly OffscreenActivityItem[] {
   const {
     records,
@@ -439,6 +440,7 @@ export function buildOffscreenActivityItems(params: {
     actorColors,
     anchorXByActor,
     resolveActor,
+    locale,
   } = params;
   const byActor = new Map<string, { item: OffscreenActivityItem; verb?: string }>();
 
@@ -450,7 +452,7 @@ export function buildOffscreenActivityItems(params: {
     const displayName = resolveWorkingActorDisplayName(record, () => resolved.name);
     const waitingOnViewer = isWorkingCursorWaitingOnViewer(record, viewerUserId);
     const liveInstanceId = record.actor.kind === "agent" ? record.actor.id : undefined;
-    const action = formatWorkingCursorAction(record, viewerUserId);
+    const action = formatWorkingCursorAction(record, viewerUserId, locale);
     const preferActionFallback = record.verb === "waiting";
     const color = resolveWorkingCursorColor(
       { kind: record.actor.kind, id: record.actor.id, name: displayName },

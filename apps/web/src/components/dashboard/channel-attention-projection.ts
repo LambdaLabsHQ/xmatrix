@@ -545,11 +545,12 @@ export function resolveBlockCursorAssignment(params: {
   readonly viewerUserId?: string | null;
   readonly workingCursorColors: ReadonlyMap<string, string>;
   readonly cursorDirectory: CursorDirectoryLike;
+  readonly locale?: "en" | "zh";
 }): BlockCursorAssignment {
-  const { row, agentCursors, humanRecords, viewerUserId, workingCursorColors, cursorDirectory } = params;
+  const { row, agentCursors, humanRecords, viewerUserId, workingCursorColors, cursorDirectory, locale } = params;
   const agents = agentCursors ?? [];
   const humans = (humanRecords ?? []).filter((r) => r.actor.kind === "user" && (!viewerUserId || r.actor.id !== viewerUserId));
-  const humanDescriptors = humans.map((record) => buildRemoteHumanDescriptor({ record, viewerUserId, workingCursorColors, cursorDirectory }));
+  const humanDescriptors = humans.map((record) => buildRemoteHumanDescriptor({ record, viewerUserId, workingCursorColors, cursorDirectory, locale }));
   const plan = capResolveBlockCursorAssignment(
     agents.map((s, index) => ({ index, resting: s.resting, actorId: s.descriptor.actorId, isReading: s.record.verb === "reading" })),
     humans.map((r) => r.verb === "reading"), Boolean(row.writing), row.senderInstanceId ?? "",
