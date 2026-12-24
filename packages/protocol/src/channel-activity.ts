@@ -215,26 +215,24 @@ export function commandResultOf(annotations: unknown): CommandResult | undefined
     : undefined;
 }
 
-function boundedHandoffString(value: unknown, max: number): string | undefined {
-  if (typeof value !== "string") return undefined;
-  const trimmed = value.trim();
-  return trimmed.length > 0 && trimmed.length <= max ? trimmed : undefined;
-}
-
 function normalizeProblemHandoff(raw: unknown): CommandResultProblemHandoff | undefined {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
   const rec = raw as Record<string, unknown>;
   const status = rec.status;
   if (status !== "handing_off" && status !== "handed_off" && status !== "failed") return undefined;
-  const at = boundedHandoffString(rec.at, 80);
+  const field = (key: string, limit: number): string | undefined => {
+    const text = typeof rec[key] === "string" ? rec[key].trim() : "";
+    return text && text.length <= limit ? text : undefined;
+  };
+  const at = field("at", 80);
   if (!at) return undefined;
   const mode = rec.mode === "auto" || rec.mode === "manual" ? rec.mode : undefined;
-  const source = boundedHandoffString(rec.source, 160);
-  const successorName = boundedHandoffString(rec.successorName, 160);
-  const successorHarness = boundedHandoffString(rec.successorHarness, 80);
-  const successorInstanceId = boundedHandoffString(rec.successorInstanceId, 200);
-  const successorMachine = boundedHandoffString(rec.successorMachine, 160);
-  const reasonCode = boundedHandoffString(rec.reasonCode, 120);
+  const source = field("source", 160);
+  const successorName = field("successorName", 160);
+  const successorHarness = field("successorHarness", 80);
+  const successorInstanceId = field("successorInstanceId", 200);
+  const successorMachine = field("successorMachine", 160);
+  const reasonCode = field("reasonCode", 120);
   return {
     status,
     ...(mode ? { mode } : {}),

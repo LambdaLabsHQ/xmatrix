@@ -1,7 +1,7 @@
 "use client";
 
 import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ArrowRight, ArrowRightLeft, ChevronRight, Loader2, X } from "lucide-react";
+import { ArrowRight, ArrowRightLeft, Loader2 } from "lucide-react";
 import {
   agentPresetById,
   agentPresetForLauncher,
@@ -20,7 +20,7 @@ import {
 } from "./handoff-candidates";
 import { HandoffTargetPicker } from "./handoff-target-picker";
 import { LiveWorkControlsContext } from "./live-work-mark";
-import { ProblemCard, ProblemDismissContext } from "./problem-card";
+import { ProblemCard, ProblemSettledFold } from "./problem-card";
 import type { UsageLimitHandoffLiveState } from "./turn-failure";
 import { listenForOverlayDismissal } from "./use-overlay-dismiss";
 
@@ -226,7 +226,6 @@ export function UsageLimitHandoffNotice({
   onJumpToMessage?: (messageId: string) => void;
 }) {
   const controls = useContext(LiveWorkControlsContext);
-  const dismiss = useContext(ProblemDismissContext);
   const zh = locale === "zh";
   const isAuto = handoff.mode !== "manual";
   const sourceLabel = agent || handoff.source || (zh ? "原 Agent" : "Agent");
@@ -405,37 +404,13 @@ export function UsageLimitHandoffNotice({
       ? `${sourceLabel} 额度已用尽 · ${handedVerbZh} ${successorLabel}`
       : `${sourceLabel} reached its quota · ${isAuto ? "Auto-handed off to" : "Handed off to"} ${successorLabel}`;
     return (
-      <details
-        className="group/handoff-fold mt-0.5 w-full max-w-2xl text-[13px] text-muted-foreground"
-        data-handoff-fold="settled"
+      <ProblemSettledFold
+        foldAttr="handoff"
+        icon={<ArrowRightLeft aria-hidden="true" className="size-3.5 shrink-0 opacity-70" />}
+        summary={compactSummary}
       >
-        <summary className="-ml-1.5 inline-flex max-w-full cursor-pointer list-none items-center gap-1.5 rounded-[7px] px-1.5 py-1 text-[12.5px] leading-[1.4] text-muted-foreground transition-colors hover:bg-foreground/[0.04] hover:text-foreground [&::-webkit-details-marker]:hidden">
-          <ChevronRight
-            aria-hidden="true"
-            className="size-3.5 shrink-0 transition-transform group-open/handoff-fold:rotate-90"
-          />
-          <ArrowRightLeft aria-hidden="true" className="size-3.5 shrink-0 opacity-70" />
-          <span className="min-w-0 truncate">{compactSummary}</span>
-          {dismiss ? (
-            <button
-              type="button"
-              data-testid="problem-card-dismiss"
-              className="ml-1 inline-flex size-5 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground disabled:pointer-events-none disabled:opacity-45"
-              aria-label={dismiss.label}
-              title={dismiss.label}
-              disabled={dismiss.pending}
-              onClick={(event) => {
-                event.preventDefault();
-                event.stopPropagation();
-                dismiss.onDismiss();
-              }}
-            >
-              <X className="size-3" aria-hidden="true" />
-            </button>
-          ) : null}
-        </summary>
-        <div className="mt-1">{slip}</div>
-      </details>
+        {slip}
+      </ProblemSettledFold>
     );
   }
 

@@ -147,13 +147,16 @@ export function resolveUsageLimitHandoffLiveState(
   const successorHarness = liveInstance?.harness?.trim() || handoff.successorHarness;
   const successorMachine = liveInstance?.machineName?.trim() || handoff.successorMachine;
   const successorInstanceId = liveInstance?.id?.trim() || handoff.successorInstanceId;
+  const identity = {
+    ...(successorInstanceId ? { successorInstanceId } : {}),
+    ...(successorDisplayName ? { successorDisplayName } : {}),
+    ...(successorHarness ? { successorHarness } : {}),
+    ...(successorMachine ? { successorMachine } : {}),
+  };
   if (replyMessageId) {
     return {
       phase: "replied",
-      ...(successorInstanceId ? { successorInstanceId } : {}),
-      ...(successorDisplayName ? { successorDisplayName } : {}),
-      ...(successorHarness ? { successorHarness } : {}),
-      ...(successorMachine ? { successorMachine } : {}),
+      ...identity,
       replyMessageId,
       canOpenTrace: Boolean(liveInstance && successorInstanceId),
     };
@@ -180,10 +183,7 @@ export function resolveUsageLimitHandoffLiveState(
     }
     return {
       phase,
-      ...(successorInstanceId ? { successorInstanceId } : {}),
-      ...(successorDisplayName ? { successorDisplayName } : {}),
-      ...(successorHarness ? { successorHarness } : {}),
-      ...(successorMachine ? { successorMachine } : {}),
+      ...identity,
       canOpenTrace: Boolean(successorInstanceId),
     };
   }
@@ -191,10 +191,7 @@ export function resolveUsageLimitHandoffLiveState(
   const recentlyDispatched = Number.isFinite(handedAt) && Math.abs(now - handedAt) < 90_000;
   return {
     phase: recentlyDispatched ? "starting" : "offline",
-    ...(successorInstanceId ? { successorInstanceId } : {}),
-    ...(successorDisplayName ? { successorDisplayName } : {}),
-    ...(successorHarness ? { successorHarness } : {}),
-    ...(successorMachine ? { successorMachine } : {}),
+    ...identity,
     canOpenTrace: false,
   };
 }

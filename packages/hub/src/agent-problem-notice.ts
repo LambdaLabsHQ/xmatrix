@@ -79,6 +79,21 @@ export async function updateAgentProblem(env: Env, source: Source, update: Updat
   return true;
 }
 
+async function readRecentChannelMessages(
+  env: Env,
+  channelId: string,
+  actorUserId: string,
+  dependencies: Dependencies,
+): Promise<readonly unknown[] | undefined> {
+  const history = await (dependencies.history ?? channelMessageHistory)(env, {
+    channelId,
+    principal: { kind: "user", id: actorUserId },
+    order: "sequence",
+    limit: 24,
+  }).catch(() => undefined);
+  return Array.isArray(history?.messages) ? history.messages : undefined;
+}
+
 /**
  * When a user manually hands off an Instance that recently stopped on a
  * provider usage limit, update that open turn-failure card in place so every
@@ -94,14 +109,9 @@ export async function recordProblemHandoffForInstance(
   },
   dependencies: Dependencies = {},
 ): Promise<boolean> {
-  const history = await (dependencies.history ?? channelMessageHistory)(env, {
-    channelId: input.channelId,
-    principal: { kind: "user", id: input.actorUserId },
-    order: "sequence",
-    limit: 24,
-  }).catch(() => undefined);
-  if (!Array.isArray(history?.messages)) return false;
-  for (const row of history.messages.slice().reverse()) {
+  const recent = await readRecentChannelMessages(env, input.channelId, input.actorUserId, dependencies);
+  if (!recent) return false;
+  for (const row of recent.slice().reverse()) {
     const message = plainRecord(row);
     if (!message || message.recalledAt || typeof message.messageId !== "string") continue;
     const from = plainRecord(message.from);
@@ -131,11 +141,9 @@ export async function recordRepeatedAgentProblem(env: Env, { ownerUserId, comman
     senderModelId: text(plainRecord(command.senderSnapshot)?.model) });
   const channelId = text(command.channelId), messageId = text(command.messageId);
   if (!identity?.instanceId || !metadata || !channelId || !messageId || typeof command.body !== "string") return false;
-  const history = await (dependencies.history ?? channelMessageHistory)(env, {
-    channelId, principal: { kind: "user", id: ownerUserId }, order: "sequence", limit: 24,
-  }).catch(() => undefined);
-  if (!Array.isArray(history?.messages)) return false;
-  for (const row of history.messages.slice().reverse()) {
+  const recent = await readRecentChannelMessages(env, channelId, ownerUserId, dependencies);
+  if (!recent) return false;
+  for (const row of recent.slice().reverse()) {
     const message = plainRecord(row);
     if (!message || message.recalledAt || typeof message.messageId !== "string") continue;
     if (message.messageId === messageId) return false;
