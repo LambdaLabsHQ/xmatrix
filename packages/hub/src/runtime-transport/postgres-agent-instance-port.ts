@@ -7,6 +7,7 @@ import {
 } from "../channel-block-session-sync";
 import { containsRawSayMarker } from "../raw-say-marker";
 import { createChannelCollaboratorReconcilePort, reconcileChannelCollaboratorAction } from "../channel-collaborators-reconcile";
+import { USAGE_LIMIT_RECOVERY_REFUSAL_CODES } from "../handoff-successor";
 import { recordRepeatedAgentProblem } from "../agent-problem-notice";
 import { patchCommandResultControls, recordCommandResult, settleQuestionnaireInPlace } from "../command-result";
 import { consumeActiveInstancePendingSwitch, holdRegistrationUsageLimit } from "../registration-launch-dispatch";
@@ -239,10 +240,22 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
       recordRepeat: (n) => recordRepeatedAgentProblem(input.env, n),
       offerUsageLimitRetry: (r) => offerUsageLimitRecovery(input.env, r),
       handoffUsageLimitedInstance: async (h) => {
-        await reconcileChannelCollaboratorAction({
+        const result = await reconcileChannelCollaboratorAction({
           action: { kind: "handoff", target: h.target, ordinal: h.ordinal, instanceId: h.instanceId, to: { agent: "auto", ordinal: h.ordinal } },
-          port: createChannelCollaboratorReconcilePort({ env: input.env, channelId: h.channelId, actorUserId: h.actorUserId, requestId: h.requestId }),
+          port: createChannelCollaboratorReconcilePort({
+            env: input.env, channelId: h.channelId, actorUserId: h.actorUserId, requestId: h.requestId,
+            usageLimitFailureMessageId: h.sourceMessageId,
+          }),
         });
+        if (result.status !== 200 || !result.body.ok) {
+          const errors = result.body.applied.filter((item) => item.status === "error");
+          const onlyExpectedNoSuccessor = result.status === 200 && errors.length > 0 && errors.every((item) => item.code !== undefined && USAGE_LIMIT_RECOVERY_REFUSAL_CODES.has(item.code));
+          const log = onlyExpectedNoSuccessor ? console.warn : console.error;
+          log("Agent usage-limit handoff did not launch a successor", {
+            channelId: h.channelId, instanceId: h.instanceId, target: h.target,
+            sourceMessageId: h.sourceMessageId, status: result.status, error: result.body.error, applied: result.body.applied,
+          });
+        }
       },
       holdsNornRequest: async (s) => (await openNornRequests(input.env, { channelId: s.run.channelId, runId: s.principal.runId, instanceId: s.run.instanceId })).some((r) => r.held),
       signedOutTurn: (s) => signedOutTurn(input.env, { runId: s.principal.runId, channelId: s.run.channelId, ownerUserId: s.principal.ownerUserId }),

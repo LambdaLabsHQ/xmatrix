@@ -140,6 +140,34 @@ test("launchHandoffSuccessor coordinates P2P stop, retries, context/package forw
   fSys.input.sourceMessageId = "system:usage-limit-handoff:abc";
   await assert.rejects(launchHandoffSuccessor({}, fSys.input, { ...fSys.dependencies, recover: async () => {} }));
   assert.ok(fSys.calls.some((c) => c[0] === "stop"));
+
+  // Declarative usage-limit handoff preserves birthplace sourceMessageId for presentation,
+  // while still stopping the exhausted source and attaching quota recovery to the turn-failure notice.
+  const recovered = [];
+  const fDecl = handoffFixture({
+    site: {},
+    precheck: async () => { throw refused("registration_quota_exhausted"); },
+    dispatch: async () => { throw refused("registration_machine_not_auto_assigned"); },
+  });
+  fDecl.input.sourceMessageId = "xmatrix-summon:birthplace-1";
+  fDecl.input.usageLimitHandoff = true;
+  fDecl.input.recoverySourceMessageId = "turn-failure:notice-1";
+  await assert.rejects(
+    launchHandoffSuccessor({}, fDecl.input, { ...fDecl.dependencies, recover: async (_env, r) => void recovered.push(r) }),
+    { code: "registration_machine_not_auto_assigned" },
+  );
+  assert.ok(fDecl.calls.some((c) => c[0] === "stop"));
+  assert.equal(fDecl.calls.find((c) => c[0] === "dispatch")[1].presentationMessageId, "xmatrix-summon:birthplace-1");
+  assert.equal(recovered.length, 1);
+  assert.equal(recovered[0].sourceMessageId, "turn-failure:notice-1");
+  assert.equal(recovered[0].sourceInstanceId, "instance-1");
+
+  const fDeclOk = handoffFixture({ site: {} });
+  fDeclOk.input.sourceMessageId = "xmatrix-summon:birthplace-2";
+  fDeclOk.input.usageLimitHandoff = true;
+  fDeclOk.input.recoverySourceMessageId = "turn-failure:notice-2";
+  assert.deepEqual(await launchHandoffSuccessor({}, fDeclOk.input, fDeclOk.dependencies), { agentName: "claude" });
+  assert.equal(fDeclOk.calls.find((c) => c[0] === "dispatch")[1].presentationMessageId, "xmatrix-summon:birthplace-2");
 });
 
 test("HandoffPipeBroker pairs single-use tokens, buffers binary frames, and cleans up on close", async () => {

@@ -199,6 +199,7 @@ test("inline collaborator fence, birthplace edit/delete deltas, imperative actio
   assert.match(reconcileSrc, /if \(instanceId !== callerInstanceId \|\| requestIds\.length === 0\) return;/u);
   assert.match(reconcileSrc, /frameOnly:\s*true/u);
   assert.match(reconcileSrc, /const sourceRepository = metaStr\("remoteRepo"\) \?\? metaStr\("checkoutRepo"\);/u);
+  assert.match(reconcileSrc, /usageLimitHandoff:\s*true,\s*recoverySourceMessageId:\s*usageLimitFailureMessageId/u);
 });
 
 test("reconcile & agent-launch HTTP routes enforce Agent Run delegation, Human-only imperative actions, and trusted selfInstanceId", async () => {
