@@ -58,7 +58,7 @@ const label = (value: string) => LABEL.test(value) ? value : "other";
 const count = (value: unknown) => typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.round(value) : 0;
 
 function write(env: UsageCostEnv | undefined, scope: UsageScope, point: {
-  source: "jev" | UpstreamSource; feature: string; action: string; operation: string; outcome: Outcome;
+  source: "jev" | "doc_ai" | UpstreamSource; feature: string; action: string; operation: string; outcome: Outcome;
   code: string; inputTokens?: number; outputTokens?: number; latencyMs: number;
 }): void {
   const dataset = env?.XMATRIX_USAGE_COST_AE;
@@ -132,4 +132,28 @@ export function upstreamMeter(env: UsageCostEnv | undefined,
 export function metered<T>(meter: UpstreamMeter | undefined, source: UpstreamSource, operation: string,
   call: () => Promise<T>): Promise<T> {
   return meter ? meter(source, operation, call) : call();
+}
+
+/** Records one anonymous Built-in Document AI turn datapoint (never logs prompts or credentials). */
+export function recordDocAiUsage(env: UsageCostEnv | undefined, point: {
+  spaceId: string;
+  tier: "auto" | "select";
+  taskKind: string;
+  outcome: Outcome;
+  code: string;
+  creditsCharged: number;
+  toolSteps: number;
+  latencyMs: number;
+}): void {
+  write(env, { spaceId: point.spaceId }, {
+    source: "doc_ai",
+    feature: point.taskKind,
+    action: point.tier,
+    operation: "doc_ai_turn",
+    outcome: point.outcome,
+    code: point.code,
+    inputTokens: point.creditsCharged,
+    outputTokens: point.toolSteps,
+    latencyMs: point.latencyMs,
+  });
 }

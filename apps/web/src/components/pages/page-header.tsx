@@ -26,6 +26,7 @@ import { listenForOverlayDismissal } from "@/components/dashboard/use-overlay-di
 import { WorkspaceHistoryNav } from "@/components/dashboard/workspace-nav-controls";
 import { DocumentHeaderFrame, DocumentInlineTitle } from "@/components/document/document-header";
 import { CodexVoiceControl } from "@/components/voice/codex-voice-control";
+import { DocAiControl } from "@/components/doc-ai/doc-ai-control";
 import { Button } from "@/components/ui/button";
 import { PaperPopover } from "@/components/ui/material-surfaces";
 import { cn } from "@/lib/utils";
@@ -336,6 +337,15 @@ export function PageHeader(props: PageHeaderProps) {
       }
       actions={
         <>
+        {!phone && page && (
+          <DocAiControl
+            spaceId={spaceId}
+            containerKind="page"
+            containerId={page.pageId}
+            containerTitle={title}
+          />
+        )}
+
         {!phone && page && (
           <CodexVoiceControl
             spaceId={spaceId}
