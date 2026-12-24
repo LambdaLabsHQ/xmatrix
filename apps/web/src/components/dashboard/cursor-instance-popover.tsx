@@ -6,6 +6,7 @@ import { Activity, ArrowRightLeft, AtSign, MessageSquare, PauseCircle, Square, U
 import type { ChannelActivity, FaceOf } from "@xmatrix/protocol";
 import { channelPresenceInstances } from "@xmatrix/protocol";
 import { PaperPopover } from "@/components/ui/material-surfaces";
+import { useReaderLocale } from "@/lib/onboarding-locale";
 import { useNow } from "./agent-work-intent";
 import { WorkFoldSteps } from "./conversation-activity-row";
 import { Face } from "./face";
@@ -87,6 +88,7 @@ export const CursorInstancePopover = memo(function CursorInstancePopover({
   onHandoff?: (successorAgent: string) => Promise<HandoffActionResult> | HandoffActionResult | void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  const locale = useReaderLocale();
   const controls = useContext(LiveWorkControlsContext);
   const liveChannel = useRealtimeChannel(null, channelId ?? "");
   const liveInstance = channelPresenceInstances(liveChannel?.presence).find(
@@ -203,7 +205,7 @@ export const CursorInstancePopover = memo(function CursorInstancePopover({
   const isBusy = !isHuman && (status === "busy" || status === "waiting" || Boolean(progress) || Boolean(details.persistedWork?.inProgress && !movedOn));
   const currentStep = isHuman ? undefined : formatInstanceLiveProgress(progress);
   const fallbackStatusLine = isHuman
-    ? (details.statusText || (status === "idle" ? "在看" : "在线"))
+    ? (details.statusText || (locale === "zh" ? (status === "idle" ? "在看" : "在线") : (status === "idle" ? "Viewing" : "Online")))
     : (details.statusText || (status === "busy" ? "Working" : status === "waiting" ? "Waiting" : "Idle"));
   const statusLine = currentStep && runningTally
     ? `${currentStep} · ${runningTally}`
