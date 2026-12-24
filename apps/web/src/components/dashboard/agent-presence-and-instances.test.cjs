@@ -1140,3 +1140,56 @@ test("collaborators model, presence repair, agent status, tag edits, work view, 
   const s3 = { tool: "Bash", detail: "test", at: "2026-12-01T18:00:06Z" };
   assert.deepEqual(mergePersistedAndLiveSteps([s1, s2], [s2d, s3]), [s1, { ...s2, diff: "-a\n+b" }, s3]);
 });
+
+test("planInstanceReconcileGroups and createMissingInstanceReconciler self-heal channels with zero cached instances", () => {
+  const { planInstanceReconcileGroups, createMissingInstanceReconciler } = require("./use-channel-reconcile.ts");
+  const spaces = new Map([["ch-1", "sp-1"], ["ch-2", "sp-1"], ["ch-3", "sp-2"]]);
+  const lookup = (id) => spaces.get(id);
+
+  // Explicit target channel with zero local records still schedules a space resolve.
+  assert.deepEqual(planInstanceReconcileGroups([], lookup, "ch-1"), [
+    { spaceId: "sp-1", channelIds: ["ch-1"], knownInstanceIds: [] },
+  ]);
+  // All-channel reconcile with zero records stays empty; targeted channel with records includes both.
+  assert.deepEqual(planInstanceReconcileGroups([], lookup), []);
+  assert.deepEqual(
+    planInstanceReconcileGroups(
+      [{ id: "ch-1:1", channelId: "ch-1" }, { id: "ch-3:1", channelId: "ch-3" }],
+      lookup,
+      "ch-1",
+    ),
+    [{ spaceId: "sp-1", channelIds: ["ch-1"], knownInstanceIds: ["ch-1:1"] }],
+  );
+
+  // Missing-instance reconciler triggers on unknown agent message, unknown activity, and empty focused invocations.
+  const store = createRealtimeChannels([
+    decodeChannelSnapshot({ id: "ch-1", spaceId: "sp-1", name: "Flow", mode: "open", instanceRecords: [] }),
+  ]);
+  const scheduled = [];
+  const reconciled = [];
+  const reconciler = createMissingInstanceReconciler({
+    realtimeChannels: store,
+    reconcileInstances: (ch) => reconciled.push(ch),
+    setTimer: (fn) => { scheduled.push(fn); return scheduled.length; },
+    clearTimer: () => {},
+  });
+  reconciler.observeAgentMessage("ch-1", "ch-1:1");
+  reconciler.observeActivities([{ instanceId: "ch-1:1", channelId: "ch-1" }]);
+  reconciler.observeInvocationsChanged("ch-1", "ch-1");
+  assert.equal(scheduled.length, 1, "coalesces multiple missing-instance triggers per channel");
+  scheduled.shift()();
+  assert.deepEqual(reconciled, ["ch-1"]);
+
+  // Once the authoritative InstanceRecord arrives, no further reconcile is scheduled.
+  store.instances.receive([{
+    id: "ch-1:1", channelId: "ch-1", channelInstanceId: "1", agentName: "antigravity", label: "antigravity:1",
+    status: "busy", connectedAt: "2026-12-24T12:00:00Z", lastSeenAt: "2026-12-24T12:00:00Z",
+    registration: { ownerUserId: "u1", machineId: "m1", harness: "antigravity" },
+    revision: { version: 1, sequence: 0 },
+  }], "ch-1");
+  reconciler.observeAgentMessage("ch-1", "ch-1:1");
+  reconciler.observeActivities([{ instanceId: "ch-1:1", channelId: "ch-1" }]);
+  reconciler.observeInvocationsChanged("ch-1", "ch-1");
+  assert.equal(scheduled.length, 0);
+  reconciler.dispose();
+});
