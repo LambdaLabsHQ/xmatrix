@@ -136,8 +136,8 @@ use runtime_agent_connection_lifecycle::{
 mod runtime_run_loop_input;
 use runtime_run_loop_input::{
     ActiveTurnInterrupter, ChannelControlledRuntime, RunLoopEvents, RunLoopInput,
-    SWITCH_CONTINUATION_FRAME, active_turn_interrupt_request, await_turn_with_live_sync,
-    handle_active_turn_event, handle_busy_control_switch_event, reassert_busy_on_reconnect,
+    SWITCH_CONTINUATION_FRAME, active_turn_interrupt_request, handle_active_turn_event,
+    handle_busy_control_switch_event, reassert_busy_on_reconnect,
 };
 #[cfg(test)]
 use runtime_run_loop_input::{await_turn_with_event_queue, await_turn_with_events};

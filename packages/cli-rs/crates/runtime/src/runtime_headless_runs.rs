@@ -482,7 +482,9 @@ pub(crate) async fn run_claude_print_external(run: ExternalRun<'_>) -> error::Re
         events.turn_ended(&channel_id, session.last_turn_interrupted);
     }
 
-    if let (Some(channel_id), Some(prompt)) = (auto_join_channel_id.clone(), first_prompt) {
+    if !events.has_shutdown_requested()
+        && let (Some(channel_id), Some(prompt)) = (auto_join_channel_id.clone(), first_prompt)
+    {
         let initial_source = has_initial_message
             .then(|| crate::env_initial_message_source(Some(&channel_id)))
             .flatten();
