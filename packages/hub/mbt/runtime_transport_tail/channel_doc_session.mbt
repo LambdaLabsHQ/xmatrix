@@ -15,38 +15,6 @@ fn same_string_list(a : FixedArray[String], b : FixedArray[String]) -> Bool {
 }
 
 ///|
-fn is_monotone_reconcile(
-  prev_ids : FixedArray[String],
-  inc_ids : FixedArray[String],
-) -> Bool {
-  let seen_inc : Map[String, Bool] = Map([])
-  for i = 0; i < inc_ids.length(); i = i + 1 {
-    let bid = inc_ids[i]
-    if bid.length() == 0 || seen_inc.contains(bid) {
-      return false
-    }
-    seen_inc.set(bid, true)
-  }
-  let prev_idx : Map[String, Int] = Map([])
-  for i = 0; i < prev_ids.length(); i = i + 1 {
-    prev_idx.set(prev_ids[i], i)
-  }
-  let mut last_idx = -1
-  for i = 0; i < inc_ids.length(); i = i + 1 {
-    match prev_idx.get(inc_ids[i]) {
-      Some(idx) => {
-        if idx <= last_idx {
-          return false
-        }
-        last_idx = idx
-      }
-      None => ()
-    }
-  }
-  true
-}
-
-///|
 pub fn plan_session_connect_action(
   has_head : Bool,
   head_ids : FixedArray[String],
@@ -58,16 +26,10 @@ pub fn plan_session_connect_action(
   if !has_head {
     return "hydrate"
   }
-  if !has_prefetched {
+  if !has_prefetched || prefetched_rev < head_rev {
     return "admit_existing"
   }
-  if !same_string_list(head_ids, prefetched_ids) {
-    if prefetched_rev >= head_rev {
-      if is_monotone_reconcile(head_ids, prefetched_ids) {
-        return "external_sync"
-      }
-      return "close_4009"
-    }
+  if prefetched_rev == head_rev && same_string_list(head_ids, prefetched_ids) {
     return "admit_existing"
   }
   "external_sync"
@@ -218,13 +180,10 @@ pub fn can_reanchor_stale_append(
 pub fn plan_external_sync_sections_json(
   head_rev : Int,
   incoming_rev : Int,
-  current_hash : String,
-  incoming_hash : String,
   prev_json : String,
   incoming_json : String,
 ) -> String {
-  if incoming_rev < head_rev ||
-    (incoming_rev == head_rev && incoming_hash == current_hash) {
+  if incoming_rev < head_rev {
     return "{\"action\":\"noop\"}"
   }
   let prev_arr = parse_json_arr(prev_json).unwrap_or([])
@@ -234,8 +193,10 @@ pub fn plan_external_sync_sections_json(
     match item {
       Object(m) => {
         let bid = obj_str_or(m, "blockId", "")
-        prev_by_id.set(bid, m)
-        prev_id_list.push(bid)
+        if bid.length() > 0 && !prev_by_id.contains(bid) {
+          prev_by_id.set(bid, m)
+          prev_id_list.push(bid)
+        }
       }
       _ => ()
     }
@@ -247,37 +208,40 @@ pub fn plan_external_sync_sections_json(
     match item {
       Object(m) => {
         let bid = obj_str_or(m, "blockId", "")
-        inc_by_id.set(bid, true)
-        inc_id_list.push(bid)
+        if bid.length() > 0 && !inc_by_id.contains(bid) {
+          inc_by_id.set(bid, true)
+          inc_id_list.push(bid)
+        }
       }
       _ => ()
     }
   }
   let prev_ids = FixedArray::from_array(prev_id_list)
   let inc_ids = FixedArray::from_array(inc_id_list)
-  if incoming_hash != current_hash &&
-    (
-      (prev_ids.length() == 0 && inc_ids.length() == 0) ||
-      !is_monotone_reconcile(prev_ids, inc_ids)
-    ) {
-    return "{\"action\":\"reset_lineage\"}"
-  }
+  let same_order = same_string_list(prev_ids, inc_ids)
   let removed_ids : Array[Json] = []
   for bid in prev_id_list {
     if !inc_by_id.contains(bid) {
       removed_ids.push(j_str(bid))
     }
   }
+  let added_seen : Map[String, Bool] = Map([])
   let added_ids : Array[Json] = []
   let steps : Array[Json] = []
   for item in inc_arr {
     match item {
       Object(inc) => {
         let bid = obj_str_or(inc, "blockId", "")
+        if bid.length() == 0 {
+          continue
+        }
         let prior = prev_by_id.get(bid)
         match prior {
           None => {
-            added_ids.push(j_str(bid))
+            if !added_seen.contains(bid) {
+              added_seen.set(bid, true)
+              added_ids.push(j_str(bid))
+            }
             continue
           }
           Some(p) => {
@@ -308,6 +272,9 @@ pub fn plan_external_sync_sections_json(
       }
       _ => ()
     }
+  }
+  if incoming_rev == head_rev && same_order && steps.length() == 0 {
+    return "{\"action\":\"noop\"}"
   }
   let out : Map[String, Json] = Map([])
   out.set("action", j_str("apply"))

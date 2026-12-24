@@ -35,7 +35,7 @@ pub fn runtime_transport_tail__plan_flush_verdict(plan_str : String, stale : Boo
 #export_name("canReanchorStaleAppendMbt")
 pub fn runtime_transport_tail__can_reanchor_stale_append(mode : String, has_op_id : Bool, stale_window : Bool, expected_rev : Int32, fresh_rev : Int32, head_ids : FixedArray[String], fresh_ids : FixedArray[String]) -> Bool { @runtime_transport_tail.can_reanchor_stale_append(mode, has_op_id, stale_window, expected_rev, fresh_rev, head_ids, fresh_ids) }
 #export_name("planExternalSyncSectionsJson")
-pub fn runtime_transport_tail__plan_external_sync_sections_json(head_rev : Int32, incoming_rev : Int32, current_hash : String, incoming_hash : String, prev_json : String, incoming_json : String) -> String { @runtime_transport_tail.plan_external_sync_sections_json(head_rev, incoming_rev, current_hash, incoming_hash, prev_json, incoming_json) }
+pub fn runtime_transport_tail__plan_external_sync_sections_json(head_rev : Int32, incoming_rev : Int32, prev_json : String, incoming_json : String) -> String { @runtime_transport_tail.plan_external_sync_sections_json(head_rev, incoming_rev, prev_json, incoming_json) }
 #export_name("buildFailureNoticeJson")
 pub fn runtime_transport_tail__build_failure_notice_json(has_op_id : Bool, op_id : String, outcome : String, code : String, message : String) -> String { @runtime_transport_tail.build_failure_notice_json(has_op_id, op_id, outcome, code, message) }
 #export_name("buildSessionNoticeJson")
