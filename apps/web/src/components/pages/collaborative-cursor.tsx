@@ -102,8 +102,12 @@ export const LiveAgentCursorStatus = memo(function LiveAgentCursorStatus({
     fallback && (
       fallback === "正在写" ||
       fallback === "正在改" ||
+      fallback === "Writing" ||
+      fallback === "Editing" ||
       fallback.startsWith("正在写 · ") ||
-      fallback.startsWith("正在改 · ")
+      fallback.startsWith("正在改 · ") ||
+      fallback.startsWith("Writing · ") ||
+      fallback.startsWith("Editing · ")
     ),
   );
   const stage = preferFallback && fallback
