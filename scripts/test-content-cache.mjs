@@ -25,7 +25,7 @@ const URL_ASSET_RE = /new\s+URL\(\s*["']([^"']+)["']\s*,\s*import\.meta\.url\s*\
 const URL_ROOT_ASSET_RE = /new\s+URL\(\s*["']([^"']+)["']\s*,\s*(?:root|repoRoot|rootDir|REPO_ROOT)\s*\)/gu;
 const URL_TEMPLATE_PREFIX_RE = /new\s+URL\(\s*`([^`$]+)\$\{[^`]*`\s*,\s*import\.meta\.url\s*\)/gu;
 const READ_REPO_FILE_RE = /\breadRepoFile\s*\(\s*["']([^"']+)["']\s*\)/gu;
-const READ_REPO_ALIAS_RE = /\b(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*readRepoFile\b/gu;
+const READ_REPO_ALIAS_RE = /\b(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*readRepoFile\b(?!\s*\()/gu;
 const PATH_JOIN_ROOT_RE = /(?:\bpath\.)?(?:join|resolve)\s*\(\s*(rootDir|repoRoot|repositoryRoot|REPO_ROOT|root)\s*,([^)\n]+)/gu;
 const ROOT_FROM_META_RE = /\b(?:const|let|var)\s+root\s*=\s*[^;\n]*import\.meta\.url/u;
 const LOAD_TS_MODULE_RE = /\bloadTsModule\s*\(\s*["']([^"']+)["']\s*\)/gu;
@@ -39,7 +39,7 @@ const DYNAMIC_IMPORT_RE = /\bimport\s*\(\s*(?!["'\s])/gu;
 const DYNAMIC_REQUIRE_RE = /\brequire\s*\(\s*(?!["'\s])/u;
 const OPAQUE_IO_ALWAYS_RE = /\b(?:readFileSync|readdirSync|existsSync|statSync|lstatSync|globSync|evalTypeScriptModule|loadTypeScriptModule)\b/u;
 const OPAQUE_READFILE_CALL_RE = /\breadFile\s*\(/u;
-const HAS_FS_IMPORT_RE = /(?:from|require\s*\()\s*["'](?:node:)?fs(?:\/promises)?["']|\bfs(?:\s*\.\s*promises)?\s*\.\s*readFile\b/u;
+const HAS_FS_IMPORT_RE = /(?:from|require\s*\()\s*["'](?:node:)?fs(?:\/promises)?["']|\b(?:fs(?:\s*\.\s*promises)?|fsp)\s*\.\s*readFile\b/u;
 const WORKSPACE_SHELL_FIXTURE_REL = "apps/web/src/components/dashboard/workspace-shell-source-fixture.cjs";
 const SOURCE_SCAN_FIXTURE_REL = "apps/web/src/components/dashboard/source-scan-fixture.cjs";
 const PROTOCOL_TS_LOADER_REL = "packages/protocol/test/load-typescript-module.mjs";
@@ -51,6 +51,11 @@ const DB_MIGRATE_SCRIPT_REL = "packages/db/scripts/migrate.mjs";
 const DB_POSTGRES_MIGRATION_FIXTURE_REL = "packages/db/test/postgres-migration.fixture.mjs";
 const DB_DINGTALK_CROSSDB_FIXTURE_REL = "packages/db/test/dingtalk-crossdb.fixture.mjs";
 const SCRIPT_TEST_FIXTURE_REL = "scripts/script-test-fixture.mjs";
+const RELEASE_COMMIT_FIXTURE_REL = "scripts/release-commit-test-fixture.mjs";
+const TEST_TELEMETRY_RESOURCES_REL = "scripts/test-telemetry/resources.mjs";
+const HUB_PRODUCTION_SECRETS_REL = "scripts/hub-production-secrets.mjs";
+const HTTPS_ENFORCEMENT_TEST_REL = "scripts/https-enforcement.test.mjs";
+const UNIDIRECTIONAL_IFC_REDTEAM_TEST_REL = "scripts/unidirectional-ifc-redteam.test.mjs";
 const WORKERD_OR_FULL_HUB_RE = /\b(?:startHubWorker|startPgHubWorker|startMockUserHubWorker|startJwtPgHubWorker|startGitHubUserWorker|startInProcessHub|createInProcessHub|unstable_dev)\b|index-scoped-authority-test|wrangler\.test\.toml|in-process-hub/u;
 const POSTGRES_OR_MIGRATION_RE = /\b(?:XMATRIX_TEST_POSTGRES_URL|XMATRIX_REQUIRE_POSTGRES_TEST|isolatedPostgres|spaceSecretFixture|inTestTransaction)\b|from\s+["']pg["']|packages\/db\/migrations/u;
 const WHOLE_REPO_SCAN_RE = /\b(?:scanWholeRepo\w*|scanRepo\w*|collectFormalCoverageReport)\s*\(/u;
@@ -757,7 +762,7 @@ function createLockfileHasher(lockfilePath, globalLockHash) {
   };
 }
 
-function createTestHasher(rawRootDir) {
+function createTestHasher(rawRootDir, { env = process.env } = {}) {
   const rootDir = path.resolve(rawRootDir);
   const fileHashCache = new Map();
   const manifestHashCache = new Map();
@@ -2224,6 +2229,9 @@ function createTestHasher(rawRootDir) {
         ["__dirname", path.dirname(absFile)],
         ["__filename", absFile],
       ]);
+      if ([...relativeImports].some((t) => relPosix(t) === SCRIPT_TEST_FIXTURE_REL) && /\brootDir\b/u.test(stripped)) {
+        pathEnv.set("rootDir", rootDir);
+      }
       const urlDirVars = new Set();
       const stringArrayEnv = new Map();
       const assignments = extractConstAssignments(commentStripped);
@@ -2312,7 +2320,18 @@ function createTestHasher(rawRootDir) {
 
       for (const item of assignments) {
         const arr = parsePureStringArrayLiteral(item.expr);
-        if (arr !== null) stringArrayEnv.set(item.name, arr);
+        if (arr !== null) {
+          stringArrayEnv.set(item.name, arr);
+          continue;
+        }
+        // Support `const X = ["a", "b"].map((p) => \`prefix${p}suffix\`)`.
+        const mapExpr = /^([\s\S]+?)\.\s*map\s*\(\s*\(?\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*\)?\s*=>\s*`([^`$]*)\$\{([A-Za-z_$][A-Za-z0-9_$]*)\}([^`$]*)`\s*\)$/u.exec(unwrapParens(item.expr));
+        if (mapExpr && mapExpr[2] === mapExpr[4]) {
+          const baseArr = parsePureStringArrayLiteral(mapExpr[1]);
+          if (baseArr !== null) {
+            stringArrayEnv.set(item.name, baseArr.map((v) => `${mapExpr[3]}${v}${mapExpr[5]}`));
+          }
+        }
       }
       for (let pass = 0; pass < 4; pass += 1) {
         let changed = false;
@@ -2490,12 +2509,35 @@ function createTestHasher(rawRootDir) {
         })) return false;
       }
 
+      const importsReleaseCommitFixture = [...relativeImports].some((t) => relPosix(t) === RELEASE_COMMIT_FIXTURE_REL);
+      if (importsReleaseCommitFixture && relFile !== RELEASE_COMMIT_FIXTURE_REL) {
+        const { stringArrayEnv } = buildStaticPathEnv();
+        if (!forEachTrackedCall(/\bfixtureRepository\s*\(/gu, (args) => {
+          if (args.length === 0) return true;
+          if (args.length !== 1) return false;
+          const arg0 = unwrapParens(args[0]);
+          const objMatch = /^\{\s*scripts(?:\s*:\s*([\s\S]+?))?\s*,?\s*\}$/u.exec(arg0);
+          if (!objMatch) return false;
+          const scriptsExpr = objMatch[1] ? unwrapParens(objMatch[1]) : "scripts";
+          const list = parsePureStringArrayLiteral(scriptsExpr)
+            ?? (/^[A-Za-z_$][A-Za-z0-9_$]*$/u.test(scriptsExpr) ? stringArrayEnv.get(scriptsExpr) : null);
+          if (!list) return false;
+          for (const rel of list) {
+            const target = resolveExistingFileInRepo(path.resolve(rootDir, rel));
+            if (!target) return false;
+            if (/\.(?:[cm]?[jt]sx?)$/u.test(target)) relativeImports.add(target);
+            else repoAssetFiles.add(target);
+          }
+          return true;
+        })) return false;
+      }
+
       const importsScriptFixture = [...relativeImports].some((t) => relPosix(t) === SCRIPT_TEST_FIXTURE_REL);
       if (importsScriptFixture && relFile !== SCRIPT_TEST_FIXTURE_REL && /\breadRepoFile\b/u.test(stripped)) {
         const { stringArrayEnv } = buildStaticPathEnv();
         const helperSpans = [];
         const trackedFns = new Set(["readRepoFile"]);
-        const aliasRe = /\b(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*readRepoFile\b/gu;
+        const aliasRe = /\b(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*readRepoFile\b(?!\s*\()/gu;
         let am;
         while ((am = aliasRe.exec(stripped)) !== null) {
           trackedFns.add(am[1]);
@@ -2680,9 +2722,253 @@ function createTestHasher(rawRootDir) {
         );
       }
 
+      if (relFile === RELEASE_COMMIT_FIXTURE_REL) {
+        if (
+          countNonImportFsCalls() !== 2
+          || !commentStripped.includes("for (const file of [...versionedPaths, ...scripts])")
+          || !commentStripped.includes('readFileSync(path.join(repoRoot, file), "utf8")')
+          || !commentStripped.includes('readFileSync(target, "utf8")')
+          || DYNAMIC_REQUIRE_RE.test(stripped)
+        ) {
+          return false;
+        }
+        // Resolve every entry of `versionedPaths` statically from `scripts/version.mjs`; fail closed on drift.
+        const versionAbs = path.join(rootDir, "scripts/version.mjs");
+        if (getPathKind(versionAbs) !== "file") return false;
+        const versionStripped = stripJsComments(readFileSync(versionAbs, "utf8"));
+        const vAssigns = extractConstAssignments(versionStripped);
+        const strMap = new Map();
+        const arrMap = new Map();
+        for (const a of vAssigns) {
+          const s = parsePureStringLiteral(a.expr);
+          if (s !== null) strMap.set(a.name, s);
+          const arr = parsePureStringArrayLiteral(a.expr);
+          if (arr !== null) arrMap.set(a.name, arr);
+        }
+        const vpDecl = vAssigns.find((a) => a.name === "versionedPaths");
+        if (!vpDecl) return false;
+        const vpTrim = vpDecl.expr.trim();
+        if (!vpTrim.startsWith("[") || !vpTrim.endsWith("]")) return false;
+        if (findMatchingDelim(vpTrim, 0, "[", "]") !== vpTrim.length - 1) return false;
+        const resolvedVersioned = [];
+        for (const item of splitTopLevelArgs(vpTrim.slice(1, -1))) {
+          if (item.startsWith("...")) {
+            const arrName = item.slice(3).trim();
+            const arr = arrMap.get(arrName);
+            if (!arr) return false;
+            resolvedVersioned.push(...arr);
+          } else {
+            const lit = parsePureStringLiteral(item) ?? strMap.get(item.trim()) ?? null;
+            if (lit === null) return false;
+            resolvedVersioned.push(lit);
+          }
+        }
+        if (resolvedVersioned.length === 0) return false;
+        for (const rel of resolvedVersioned) {
+          const target = resolveExistingFileInRepo(path.resolve(rootDir, rel));
+          if (!target) return false;
+          repoAssetFiles.add(target);
+        }
+        return true;
+      }
+
+      if (relFile === TEST_TELEMETRY_RESOURCES_REL) {
+        return (
+          countNonImportFsCalls() === 5
+          && commentStripped.includes("readdirSync(procRoot, { withFileTypes: true })")
+          && commentStripped.includes('readFileSync(`${procRoot}/${entry.name}/stat`, "utf8")')
+          && commentStripped.includes('readFileSync(`${procRoot}/${pid}/status`, "utf8")')
+          && commentStripped.includes("readdirSync(`${procRoot}/${pid}/fd`)")
+          && commentStripped.includes('for (const directory of ["/proc/self/fd", "/dev/fd"])')
+          && commentStripped.includes("readdirSync(directory)")
+          && !DYNAMIC_REQUIRE_RE.test(stripped)
+        );
+      }
+
+      if (relFile === HUB_PRODUCTION_SECRETS_REL) {
+        if (
+          countNonImportFsCalls() !== 1
+          || !commentStripped.includes("function loadProtocol(root, name)")
+          || !commentStripped.includes("const dist = path.join(root, `packages/protocol/dist/${name}.js`);")
+          || !commentStripped.includes("return nodeRequire(existsSync(dist) ? dist : path.join(root, `packages/protocol/src/${name}.ts`));")
+          || DYNAMIC_REQUIRE_RE.test(stripped)
+        ) {
+          return false;
+        }
+        const callRe = /\bloadProtocol\s*\(/gu;
+        let lm;
+        let seenCalls = 0;
+        while ((lm = callRe.exec(commentStripped)) !== null) {
+          const before = commentStripped.slice(Math.max(0, lm.index - 16), lm.index);
+          if (/\bfunction\s*$/u.test(before)) continue;
+          const args = extractCallArgsAfter(commentStripped, lm.index + "loadProtocol".length);
+          if (!args || args.length !== 2) return false;
+          const nameLit = parsePureStringLiteral(args[1]);
+          if (nameLit === null) return false;
+          const target = resolveExistingFileInRepo(path.join(rootDir, "packages/protocol/src", `${nameLit}.ts`));
+          if (!target) return false;
+          relativeImports.add(target);
+          seenCalls += 1;
+        }
+        return seenCalls > 0;
+      }
+
+      if (relFile === HTTPS_ENFORCEMENT_TEST_REL) {
+        // `scripts/https-enforcement.test.mjs` mounts a static subset of Hub redirect,
+        // Web worker runtime, and Web route helpers into an os.tmpdir() fixture.
+        // Verify exact fs call inventory and add every copied JS/TS module to
+        // `relativeImports` so transitive imports (`@xmatrix/protocol`, `#mbt/*`,
+        // `apps/web/src/generated`) are hashed fail-closed.
+        if (
+          countNonImportFsCalls() !== 5
+          || !commentStripped.includes('readFile(new URL("../packages/hub/src/https-redirect.ts", import.meta.url), "utf8")')
+          || !commentStripped.includes('readFile(new URL("../apps/web/package.json", import.meta.url), "utf8")')
+          || !commentStripped.includes('readFile(new URL("../version.json", import.meta.url))')
+          || !commentStripped.includes('existsSync(new URL("../packages/protocol/dist/hub-transport.js", import.meta.url))')
+          || !commentStripped.includes('readFile(new URL(`../apps/web/${file}`, import.meta.url))')
+          || !commentStripped.includes('for (const file of ["app-shell-route.ts", "xmatrix-proxy-routes.ts", "xmatrix-proxy-handlers.ts"])')
+          || !commentStripped.includes('cp(fileURLToPath(new URL(`../apps/web/src/lib/${file}`, import.meta.url))')
+          || !commentStripped.includes('cp(fileURLToPath(new URL("../apps/web/worker", import.meta.url))')
+          || DYNAMIC_REQUIRE_RE.test(stripped)
+        ) {
+          return false;
+        }
+        const cpCalls = commentStripped.match(/\bcp\s*\(/gu) ?? [];
+        if (cpCalls.length !== 2) return false;
+        const { stringArrayEnv } = buildStaticPathEnv();
+        const workerModules = stringArrayEnv.get("workerModules");
+        if (!workerModules || workerModules.length === 0) return false;
+        // `URL_TEMPLATE_PREFIX_RE` matches `new URL(\`../apps/web/${file}\`, ...)` and sweeps
+        // the entire `apps/web/` directory (pulling in unrelated configs like `vite.config.mjs`).
+        // Replace that broad sweep with the exact statically verified files and `apps/web/worker/`.
+        const webDirAbs = path.join(rootDir, "apps/web");
+        repoAssetDirs.delete(webDirAbs);
+        for (const existing of relativeImports) {
+          if (path.dirname(existing) === webDirAbs) relativeImports.delete(existing);
+        }
+        const staticModules = [
+          "packages/hub/src/https-redirect.ts",
+          "packages/protocol/src/hub-transport.ts",
+          "apps/web/src/lib/app-shell-route.ts",
+          "apps/web/src/lib/xmatrix-proxy-routes.ts",
+          "apps/web/src/lib/xmatrix-proxy-handlers.ts",
+          ...workerModules.map((name) => `apps/web/${name}`),
+        ];
+        for (const rel of staticModules) {
+          const target = resolveExistingFileInRepo(path.join(rootDir, rel));
+          if (!target) return false;
+          relativeImports.add(target);
+        }
+        for (const rel of ["apps/web/package.json", "version.json"]) {
+          const target = resolveExistingFileInRepo(path.join(rootDir, rel));
+          if (!target) return false;
+          repoAssetFiles.add(target);
+        }
+        const workerDir = resolveExistingDirInRepo(path.join(rootDir, "apps/web/worker"));
+        if (!workerDir) return false;
+        repoAssetDirsNoTest.add(workerDir);
+        const walkWorkerModules = (dir) => {
+          for (const entry of readdirSync(dir, { withFileTypes: true })) {
+            if (IGNORED_DIRS.has(entry.name)) continue;
+            if (/\.test\.|\.spec\.|\.e2e\./u.test(entry.name)) continue;
+            const full = path.join(dir, entry.name);
+            if (entry.isDirectory()) walkWorkerModules(full);
+            else if (entry.isFile() && /\.(?:[cm]?[jt]s)$/u.test(entry.name)) {
+              relativeImports.add(full);
+            }
+          }
+        };
+        walkWorkerModules(workerDir);
+        return true;
+      }
+
+      if (relFile === UNIDIRECTIONAL_IFC_REDTEAM_TEST_REL) {
+        // Fail closed when live mobile browsers are required (runner browser binary state).
+        if (env.XMATRIX_REQUIRE_MOBILE_BROWSERS) return false;
+        if (
+          countNonImportFsCalls() !== 10
+          || !commentStripped.includes("function loadTsModule(relPath)")
+          || !commentStripped.includes('const src = fs.readFileSync(abs, "utf8");')
+          || !commentStripped.includes('if (fs.existsSync(`${base}.ts`)) return loadTsModule(path.relative(rootDir, `${base}.ts`));')
+          || !commentStripped.includes('if (fs.existsSync(`${base}.tsx`)) return loadTsModule(path.relative(rootDir, `${base}.tsx`));')
+          || !commentStripped.includes('if (fs.existsSync(base)) return webRequire(base);')
+          || !commentStripped.includes("cachedPlaywrightProbe = exe && fs.existsSync(exe) ? pw : null;")
+          || !commentStripped.includes("if (!fs.existsSync(pw[engine].executablePath()) && !process.env.XMATRIX_REQUIRE_MOBILE_BROWSERS)")
+          || !commentStripped.includes("readFile: (fileName) => files.get(fileName),")
+        ) {
+          return false;
+        }
+        // Verify exact `require(...)` inventory (only lockfile-pinned tools, core-mbt, and protocol).
+        const reqCalls = [];
+        const reqRe = /\brequire\s*\(/gu;
+        let rm2;
+        while ((rm2 = reqRe.exec(stripped)) !== null) {
+          const prev = stripped.slice(Math.max(0, rm2.index - 12), rm2.index);
+          if (/(?:create|local|web|const\s+)$/u.test(prev) || stripped[rm2.index - 1] === ".") continue;
+          const args = extractCallArgsAfter(commentStripped, rm2.index + "require".length);
+          if (!args || args.length !== 1) return false;
+          reqCalls.push(unwrapParens(args[0]));
+        }
+        const expectedReqs = new Set([
+          'path.join(rootDir, "node_modules/typescript")',
+          'path.join(rootDir, "packages/core-mbt/dist/index.js")',
+          'path.join(rootDir, "packages/protocol/dist/index.js")',
+          'path.join(rootDir, "apps/web/node_modules/@playwright/test")',
+          'path.join(rootDir, "node_modules/.pnpm/node_modules/esbuild")',
+        ]);
+        if (reqCalls.length === 0 || !reqCalls.every((arg) => expectedReqs.has(arg))) {
+          return false;
+        }
+        workspaceManifests.add("@xmatrix/web");
+        for (const wsPkg of ["@xmatrix/core-mbt", "@xmatrix/protocol"]) {
+          const entry = workspaceExportMap.get(wsPkg);
+          if (entry?.target) relativeImports.add(entry.target);
+          else workspaceImports.add(wsPkg);
+        }
+        // Track every static `loadTsModule("...")` target as a relative JS/TS import
+        // (transitively walking `@/`, relative, `#mbt/*`, and workspace imports).
+        const loadCallRe = /\bloadTsModule\s*\(/gu;
+        let lm;
+        let loadedCount = 0;
+        while ((lm = loadCallRe.exec(commentStripped)) !== null) {
+          const before = commentStripped.slice(Math.max(0, lm.index - 16), lm.index);
+          if (/\bfunction\s*$/u.test(before)) continue;
+          const args = extractCallArgsAfter(commentStripped, lm.index + "loadTsModule".length);
+          if (!args || args.length !== 1) return false;
+          const arg0 = unwrapParens(args[0]);
+          if (arg0 === 'path.relative(rootDir, `${base}.ts`)' || arg0 === 'path.relative(rootDir, `${base}.tsx`)') {
+            continue;
+          }
+          const lit = parsePureStringLiteral(arg0);
+          if (lit === null) return false;
+          const target = resolveExistingFileInRepo(path.join(rootDir, lit));
+          if (!target) return false;
+          relativeImports.add(target);
+          loadedCount += 1;
+        }
+        if (loadedCount === 0) return false;
+        // Verify the remaining static `fs.readFileSync(...)` calls outside `loadTsModule`.
+        const { evalExpr } = buildStaticPathEnv();
+        const rfRe = /\breadFileSync\s*\(/gu;
+        let rfm;
+        let extraReads = 0;
+        while ((rfm = rfRe.exec(commentStripped)) !== null) {
+          const args = extractCallArgsAfter(commentStripped, rfm.index + "readFileSync".length);
+          if (!args || args.length === 0) return false;
+          const arg0 = unwrapParens(args[0]);
+          if (arg0 === "abs") continue;
+          const targetVal = evalExpr(arg0);
+          const existing = targetVal ? resolveExistingFileInRepo(targetVal) : null;
+          if (!existing) return false;
+          repoAssetFiles.add(existing);
+          extraReads += 1;
+        }
+        return extraReads === 2;
+      }
+
       if (/\bevalTypeScriptModule\b/u.test(stripped)) return false;
 
-      const { pathEnv, stringArrayEnv, evalExpr } = buildStaticPathEnv();
+      const { pathEnv, urlDirVars, stringArrayEnv, evalExpr } = buildStaticPathEnv();
       const tracksEvaluatedTs = /\b(?:transpileTypeScript|new\s+Function|vm\s*\.)\b/u.test(stripped);
       const recordStaticFile = (target, asModule = false) => {
         if (asModule || (tracksEvaluatedTs && /\.(?:[cm]?[jt]sx?)$/u.test(target))) {
@@ -2747,20 +3033,35 @@ function createTestHasher(rawRootDir) {
           path.resolve(path.dirname(absFile), `${prefix}${lit}${suffix}`));
       }
 
+      const urlBaseHelperRe = /\bconst\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*\(\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*\)\s*=>\s*(?:[A-Za-z_$][A-Za-z0-9_$.]*\s*\(\s*)?(?:fs\s*\.\s*)?readFileSync\s*\(\s*new\s+URL\s*\(\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*,\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*\)(?:\s*,\s*["'][^"']+["'])?\s*\)\s*\)?/gu;
+      let ubm;
+      while ((ubm = urlBaseHelperRe.exec(commentStripped)) !== null) {
+        const [, fnName, param1, param2, baseVar] = ubm;
+        if (param1 !== param2) continue;
+        const basePath = pathEnv.get(baseVar);
+        if (!basePath) continue;
+        const baseDir = (urlDirVars.has(baseVar) || resolveExistingDirInRepo(basePath))
+          ? basePath
+          : path.dirname(basePath);
+        registerStaticReaderHelper(fnName, ubm.index, ubm.index + ubm[0].length, false, ([lit]) =>
+          path.resolve(baseDir, lit));
+      }
+
       const inHelperSpan = (idx) => helperSpans.some(([s, e]) => idx >= s && idx < e);
 
       // Pure os.tmpdir() fixture tests (and tests combining static repo reads with
-      // mkdtemp/withTempDir temp paths): every fs.* call must EITHER resolve to a
-      // static repo file/dir (hashed in repoAssetFiles/repoAssetDirs) OR inspect a
-      // local temp path not rooted in pathEnv / process / __dirname / __filename.
+      // mkdtemp/withTempDir/fixtureRepository temp paths): every fs.* call must EITHER
+      // resolve to a static repo file/dir (hashed in repoAssetFiles/repoAssetDirs) OR
+      // inspect a local temp path not rooted in pathEnv / process / __dirname / __filename.
       const hasTmpdirCreation =
         /\bmkdtemp(?:Sync)?\s*\(\s*(?:path\s*\.\s*)?join\s*\(\s*(?:os\s*\.\s*)?tmpdir\s*\(\s*\)/u.test(commentStripped)
-        || /\bwithTempDir\s*\(/u.test(stripped);
+        || /\bwithTempDir\s*\(/u.test(stripped)
+        || (/\bfixtureRepository\s*\(/u.test(stripped) && [...relativeImports].some((t) => relPosix(t) === RELEASE_COMMIT_FIXTURE_REL));
 
       // Helper to expand a `for (const v of STATIC_ARRAY)` or `[...].map((v) => ...)` binding
       // for a single loop variable inside `new URL(\`prefix${v}suffix\`, import.meta.url)` or `path.join(BASE, ..., v)`.
       const resolveStaticLoopValues = (varName, callIdx) => {
-        const before = commentStripped.slice(Math.max(0, callIdx - 600), callIdx);
+        const before = commentStripped.slice(Math.max(0, callIdx - 1200), callIdx);
         const forVar = new RegExp(`for\\s*\\(\\s*const\\s+${varName}\\s+of\\s+([A-Za-z_$][A-Za-z0-9_$]*)\\s*\\)`, "gu");
         let lastFor = null;
         let m;
@@ -2770,19 +3071,33 @@ function createTestHasher(rawRootDir) {
         let lastLit = null;
         while ((m = forLit.exec(before)) !== null) lastLit = m;
         if (lastLit) return parsePureStringArrayLiteral(lastLit[1]);
-        const mapLit = new RegExp(`(\\[[^\\]]*\\])\\s*\\.\\s*map\\s*\\(\\s*\\(?\\s*${varName}\\s*\\)?\\s*=>\\s*$`, "u").exec(before);
+        const mapLit = new RegExp(`(\\[[^\\]]*\\])\\s*\\.\\s*map\\s*\\(\\s*\\(?\\s*${varName}\\s*\\)?\\s*=>\\s*(?:(?:fs|fsp)\\s*\\.\\s*)?$`, "u").exec(before);
         if (mapLit) return parsePureStringArrayLiteral(mapLit[1]);
         return null;
       };
 
       const expandStaticLoopPaths = (rawArg, callIdx) => {
         const arg = unwrapParens(rawArg);
-        // Pattern 1: new URL(`prefix${v}suffix`, import.meta.url)
+        // Pattern 1: new URL(`prefix${v}suffix`, import.meta.url) or new URL(v, import.meta.url | BASE)
         const urlTpl = /^new\s+URL\s*\(\s*`([^`$]*)\$\{([A-Za-z_$][A-Za-z0-9_$]*)\}([^`$]*)`\s*,\s*import\.meta\.url\s*\)$/u.exec(arg);
         if (urlTpl) {
           const vals = resolveStaticLoopValues(urlTpl[2], callIdx);
           if (!vals || vals.length === 0) return null;
           return vals.map((v) => path.resolve(path.dirname(absFile), `${urlTpl[1]}${v}${urlTpl[3]}`));
+        }
+        const urlDirect = /^new\s+URL\s*\(\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*,\s*(import\.meta\.url|[A-Za-z_$][A-Za-z0-9_$]*)\s*\)$/u.exec(arg);
+        if (urlDirect) {
+          const vals = resolveStaticLoopValues(urlDirect[1], callIdx);
+          if (!vals || vals.length === 0) return null;
+          const baseDir = urlDirect[2] === "import.meta.url"
+            ? path.dirname(absFile)
+            : (() => {
+                const bv = pathEnv.get(urlDirect[2]);
+                if (!bv) return null;
+                return (urlDirVars.has(urlDirect[2]) || resolveExistingDirInRepo(bv)) ? bv : path.dirname(bv);
+              })();
+          if (!baseDir) return null;
+          return vals.map((v) => path.resolve(baseDir, v));
         }
         // Pattern 2: path.join(BASE, "lit"..., loopVar)
         const joinCall = /^(?:path\s*\.\s*)?(join|resolve)\s*\(([\s\S]*)\)$/u.exec(arg);
@@ -2947,8 +3262,14 @@ function createTestHasher(rawRootDir) {
                 continue;
               }
             }
-            // Case 3: pure temp-dir path (strictly not rooted in pathEnv / process / __dirname).
-            if (isSafeTempPathArg(firstArg)) {
+            // Case 3: pure temp-dir path (strictly not rooted in pathEnv / process / __dirname),
+            // or pinned runtime binary (`process.execPath`, already bound via `node:${process.versions.node}`),
+            // or constant system tool existence probe (`existsSync("/bin/bash")`).
+            if (
+              isSafeTempPathArg(firstArg)
+              || (kind === "readFileSync" && firstArg === "process.execPath")
+              || (kind === "existsSync" && firstArg === '"/bin/bash"')
+            ) {
               continue;
             }
             allTmpOrStatic = false;
@@ -3174,10 +3495,10 @@ function createTestHasher(rawRootDir) {
       if (current === absEntry && analysis.pureTmpdirTest) {
         entryIsPureTmpdir = true;
       }
-      if (analysis.wholeRepoScan) {
+      const isIgnoredOpaque = Boolean(ignoreOpaqueSet?.has(relPosix(current)));
+      if (analysis.wholeRepoScan && (current === absEntry || !isIgnoredOpaque)) {
         return null;
       }
-      const isIgnoredOpaque = Boolean(ignoreOpaqueSet?.has(relPosix(current)));
       if (skipOpaqueIo && analysis.opaqueIo && !isIgnoredOpaque) {
         return null;
       }
@@ -3480,7 +3801,7 @@ export function partitionCachedTests({
   });
   if (precomputed) return precomputed;
   const existingEntries = writeOnly ? new Map() : loadTestContentCache(cacheFile);
-  const hasher = createTestHasher(rootDir);
+  const hasher = createTestHasher(rootDir, { env });
   const hashes = new Map();
   const cachedFiles = [];
   const uncachedFiles = [];

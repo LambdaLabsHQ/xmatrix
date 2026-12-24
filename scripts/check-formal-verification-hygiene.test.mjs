@@ -1,11 +1,8 @@
 import assert from "node:assert/strict";
-import path from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
 
 import {
   scanMoonBitFormalHygiene,
-  scanRepoFormalVerificationHygiene,
   scanTsConstantOracleCalls,
 } from "./check-formal-verification-hygiene.mjs";
 
@@ -81,7 +78,5 @@ pub fn unbound_param_field_fn(input : WeakOut) -> WeakOut where {
   assert.match(violations[2], /unbound_param_field_fn.*\[extra\]/);
 });
 
-test("whole-repo formal verification hygiene passes with zero violations", () => {
-  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-  assert.deepEqual(scanRepoFormalVerificationHygiene(repoRoot), []);
-});
+// Whole-repo formal verification hygiene is enforced directly by `check:formal-hygiene`
+// (`node-tests (static)`) and `formal-coverage.mjs --check-ratchet` (`node-tests`).

@@ -496,6 +496,11 @@ function main() {
       requireZ3: withWitness || withProve || Boolean(process.env.CI),
       requireProve: withProve,
     });
+    if (report.vacuity.z3Available && report.vacuity.checkedFunctions < 180) {
+      failures.push(
+        `Z3 vacuity checked functions below floor: ${report.vacuity.checkedFunctions} < 180`,
+      );
+    }
     if (failures.length > 0) {
       console.error("\nFormal verification coverage ratchet failed:");
       for (const failure of failures) console.error(`  - ${failure}`);
