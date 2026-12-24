@@ -422,9 +422,11 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
           signal,
         });
         const spaceId = applyFetchedChannelSidecars(channelId, page, channelSnapshot?.spaceId ?? routeSpaceIdRef.current);
+        const latestContext = openingContextForChannel(channelId);
         await hydrateMissingWindowLayoutDeps({
           queryClient, userId: authenticatedUserId, spaceId, channelId, token: accessToken,
-          messages: page.messages, prepending: scope.isOlderPageQuery, signal,
+          messages: page.messages, channel: latestContext.channel, spaceMetadata: latestContext.spaceMetadata,
+          prepending: scope.isOlderPageQuery && channelSwitchTimingRef.current?.channelId !== channelId, signal,
         });
         return page;
       },
@@ -461,7 +463,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       ));
     }
     return page;
-  }, [applyFetchedChannelSidecars, realtimeChannels, authenticatedUserId, historyBook, mergeChannelHighWater, historyPreloadKey, noteAuthoritativeHistoryHead, queryClient]);
+  }, [applyFetchedChannelSidecars, realtimeChannels, authenticatedUserId, historyBook, mergeChannelHighWater, historyPreloadKey, noteAuthoritativeHistoryHead, openingContextForChannel, queryClient]);
 
   const timelineActiveRef = useRef(true);
   const timelinePinnedToBottomRef = useRef(true);
@@ -1021,6 +1023,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       checkpointClosed: plan.checkpointClosed,
       ...(plan.hasMessagesMsZero ? { messagesMs: 0 } : {}),
     };
+    return plan.cache as ChannelSwitchCache;
   }, [applyChannelHistory, authenticatedUserId, channelsRef, historyBook, historyPreloadKey, holdProductTailCachePersistForSwitch, mergeChannelHighWater, openingContextForChannel, preloadChannelHistory, queryClient, realtimeChannels, token]);
 
   const openProvisionalChannel = useCallback((channelId: string) => {
