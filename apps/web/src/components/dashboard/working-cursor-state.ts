@@ -93,7 +93,31 @@ export function isWorkingCursorWaitingOnViewer(
 export function formatWorkingCursorAction(
   record: WorkingPresenceRecord,
   currentUserId?: string | null,
+  locale: "en" | "zh" = "zh",
 ): string {
+  if (locale === "en") {
+    const obj = (record.object ?? "").trim();
+    const hasObj = obj.length > 0;
+    switch (record.verb) {
+      case "editing": return hasObj ? `Editing · ${obj}` : "Editing";
+      case "writing": return hasObj ? `Writing · ${obj}` : "Writing";
+      case "tool": return hasObj ? obj : "Running tool";
+      case "thinking": return "Thinking";
+      case "reading": return hasObj ? `Viewing · ${obj}` : "Viewing";
+      case "waiting": {
+        if (isWorkingCursorWaitingOnViewer(record, currentUserId)) {
+          return hasObj ? `Waiting on you · ${obj}` : "Waiting on you";
+        }
+        const kind = record.waitingOn?.kind ?? "";
+        if (kind === "ci") return hasObj ? `Waiting on ${obj}` : "Waiting on CI";
+        if (kind === "agent") return hasObj ? `Waiting on ${obj}` : "Waiting on peer";
+        if (kind === "user") return hasObj ? `Waiting on others · ${obj}` : "Waiting on others";
+        return hasObj ? `Waiting on ${obj}` : "Waiting";
+      }
+      case "idle": return "Idle";
+      default: return hasObj ? `Working · ${obj}` : "Working";
+    }
+  }
   return wcFormatAction(
     record.verb,
     record.object ?? "",

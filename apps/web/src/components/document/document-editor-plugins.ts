@@ -520,13 +520,13 @@ function everyCaret(update: (cursor: HTMLElement, clientId: number) => void): Pl
 const cursorIdle = (presenceOf: (clientId: number) => "active" | "idle" | null) =>
   everyCaret((cursor, clientId) => cursor.classList.toggle("is-idle", presenceOf(clientId) === "idle"));
 
-const cursorStatus = (awareness: Awareness, defaultActivity?: string) =>
+const cursorStatus = (awareness: Awareness, defaultActivity?: string, cursorLocale?: () => "en" | "zh") =>
   everyCaret((cursor, clientId) => {
     const state = awareness.getStates().get(clientId) as { activity?: unknown } | undefined;
     const activity = typeof state?.activity === "string" ? state.activity : defaultActivity;
     const isIdle = cursor.classList.contains("is-idle");
     cursor.toggleAttribute("data-live", docIsLiveCursorActivity(activity ?? "", isIdle));
-    syncPageCursorStatusNode(cursor, formatPageAwarenessActivity(activity, isIdle));
+    syncPageCursorStatusNode(cursor, formatPageAwarenessActivity(activity, isIdle, cursorLocale?.()));
   });
 
 const LOCAL_CURSOR_AWARENESS_COALESCE_MS = 60;
@@ -760,7 +760,7 @@ function cursorGlide(awareness: Awareness, observeFloatingFlags = true): Plugin 
 
 export function buildSharedYjsCursorPlugins(
   fragment: Y.XmlFragment, awareness: Awareness,
-  options: { readonly cursorPresence?: () => CursorPresence; readonly cursorAppearance?: () => CursorAppearanceResolver | undefined; readonly defaultActivity?: string; readonly openCommentIds?: () => ReadonlySet<string>; readonly observeFloatingFlags?: boolean } = {},
+  options: { readonly cursorPresence?: () => CursorPresence; readonly cursorAppearance?: () => CursorAppearanceResolver | undefined; readonly cursorLocale?: () => "en" | "zh"; readonly defaultActivity?: string; readonly openCommentIds?: () => ReadonlySet<string>; readonly observeFloatingFlags?: boolean } = {},
 ): Plugin[] {
   const presenceOf = (clientId: number): "active" | "idle" | null => {
     const state = awareness.getStates().get(clientId);
@@ -779,11 +779,17 @@ export function buildSharedYjsCursorPlugins(
         const state = awareness.getStates().get(clientId) as { activity?: unknown } | undefined;
         const appearance = state ? options.cursorAppearance?.()?.(state) : undefined;
         const activity = typeof state?.activity === "string" ? state.activity : options.defaultActivity;
-        return buildPageCursorElement(user as PageCursorAwarenessUser, clientId, presenceOf(clientId) === "idle", activity ? { ...appearance, activity } : appearance);
+        const locale = options.cursorLocale?.();
+        return buildPageCursorElement(
+          user as PageCursorAwarenessUser,
+          clientId,
+          presenceOf(clientId) === "idle",
+          activity || locale ? { ...appearance, ...(activity ? { activity } : {}), ...(locale ? { locale } : {}) } : appearance,
+        );
       },
       selectionBuilder: (user) => buildUnifiedPageSelectionAttrs(user),
     }),
-    cursorActivity(awareness), cursorIdle(presenceOf), cursorStatus(awareness, options.defaultActivity), cursorGlide(awareness, options.observeFloatingFlags ?? true),
+    cursorActivity(awareness), cursorIdle(presenceOf), cursorStatus(awareness, options.defaultActivity, options.cursorLocale), cursorGlide(awareness, options.observeFloatingFlags ?? true),
   ];
 }
 
