@@ -19,10 +19,10 @@ import {
   FLEET_MATRIX_CELL_CLASS,
   FLEET_MATRIX_CELL_LINE_CLASS,
   FLEET_MATRIX_CELL_TD_CLASS,
-  FLEET_MATRIX_COLUMN_FILLER_WIDTH_CLASS,
   FLEET_MATRIX_COLUMN_HEADING_CLASS,
   FLEET_MATRIX_COLUMN_NAME_CLASS,
   FLEET_MATRIX_COLUMN_TH_CLASS,
+  FLEET_MATRIX_COLUMN_WIDTH_CLASS,
   FLEET_MATRIX_MACHINE_FACTS_CLASS,
   FLEET_MATRIX_MACHINE_HEADING_CLASS,
   FLEET_MATRIX_MACHINE_LABEL_CLASS,
@@ -119,14 +119,14 @@ export function FleetMatrixSkeleton({
                 <span className={FLEET_MATRIX_MACHINE_LABEL_CLASS}>Machine</span>
               </th>
               {FLEET_SKELETON_COLUMNS.map((width, columnIndex) => (
-                <th key={columnIndex} scope="col" className={cn(FLEET_MATRIX_COLUMN_TH_CLASS, FLEET_MATRIX_COLUMN_FILLER_WIDTH_CLASS)}>
+                <th key={columnIndex} scope="col" className={cn(FLEET_MATRIX_COLUMN_TH_CLASS, FLEET_MATRIX_COLUMN_WIDTH_CLASS)}>
                   <span className={FLEET_MATRIX_COLUMN_HEADING_CLASS}>
                     <SkeletonCircle className="size-8 shrink-0" />
                     <span className={FLEET_MATRIX_COLUMN_NAME_CLASS}><SkeletonBar width={width} /></span>
                   </span>
                 </th>
               ))}
-              <th aria-hidden="true" className="w-full border-b border-foreground/10" />
+              <th aria-hidden="true" className="border-b border-foreground/10" />
             </tr>
           </thead>
           <tbody>
