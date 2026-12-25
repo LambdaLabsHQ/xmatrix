@@ -902,3 +902,73 @@ test("mobile 20-row warmup aligns needsMoreOpeningRows and WS focus watermark wi
     else global.window = prevWin;
   }
 });
+
+test("openBundle with pure connector invocations and mixed-case Page refs satisfies openingEditIds, launches, and layout deps", () => {
+  const userId = "user-conn-parity";
+  const spaceId = "space-conn-parity";
+  const channelId = "ch-conn-parity";
+  const pageId = "11111111-1111-4111-8111-111111111111";
+  const messages = [
+    {
+      messageId: "m-user-conn",
+      channelId,
+      sequence: 1,
+      body: "@github:subscribe:LambdaLabsHQ/xmatrix",
+      from: { kind: "user", identityId: "user:u1", label: "Daniel" },
+      sentAt: "2026-12-25T19:34:00Z",
+    },
+    {
+      messageId: "m-agent-conn",
+      channelId,
+      sequence: 2,
+      body: "@cloudflare:query_database:acct/db SELECT 1",
+      from: { kind: "agent", identityId: "agent:codex", label: "codex" },
+      sentAt: "2026-12-25T19:34:01Z",
+    },
+    {
+      messageId: "m-agent-prose",
+      channelId,
+      sequence: 3,
+      body: `Checked Page:${pageId}#status`,
+      from: { kind: "agent", identityId: "agent:codex", label: "codex" },
+      sentAt: "2026-12-25T19:34:02Z",
+    },
+  ];
+  const held = { messages, contentRevision: 12, historyHeadSequence: 3, hasOlderMessages: false };
+  assert.deepEqual(openingEditIds(held), ["m-agent-conn", "m-agent-prose"]);
+
+  // Counterexample: omitting pure connector invocations from bundle scopes causes a full cache miss.
+  const qcLegacy = new QueryClient();
+  applyChannelOpenBundleToCaches(qcLegacy, userId, {
+    channelId,
+    spaceId,
+    linkedPages: [],
+    memoryCursorTrail: [],
+    pageEdits: { spaceId, messageIds: ["m-agent-prose"], edits: [] },
+    agentLaunches: { sourceMessageIds: ["m-agent-prose"], page: { launches: [], nextCursor: null } },
+    pageSummaries: { [pageId]: { pageId, title: "Status", headRevision: 1, sections: { status: "Status" } } },
+  }, 12);
+  assert.equal(readBundledPageEdits(qcLegacy, userId, channelId, openingEditIds(held), 12), undefined);
+  assert.equal(hasOpeningContext(qcLegacy, userId, spaceId, channelId, held), false);
+  assert.equal(readBundledAgentLaunches(qcLegacy, userId, channelId, ["m-user-conn"]), undefined);
+
+  // With Hub parity: pure connector calls are covered in pageEdits & agentLaunches, and mixed-case Page: refs resolve.
+  const qcFixed = new QueryClient();
+  applyChannelOpenBundleToCaches(qcFixed, userId, {
+    channelId,
+    spaceId,
+    linkedPages: [],
+    memoryCursorTrail: [],
+    pageEdits: { spaceId, messageIds: ["m-agent-conn", "m-agent-prose"], edits: [] },
+    agentLaunches: { sourceMessageIds: ["m-user-conn", "m-agent-conn", "m-agent-prose"], page: { launches: [], nextCursor: null } },
+    pageSummaries: { [pageId]: { pageId, title: "Status", headRevision: 1, sections: { status: "Status" } } },
+  }, 12);
+  assert.deepEqual(readBundledPageEdits(qcFixed, userId, channelId, openingEditIds(held), 12), { edits: [], contentRevision: 12 });
+  assert.equal(hasOpeningContext(qcFixed, userId, spaceId, channelId, held), true);
+  assert.deepEqual(readBundledAgentLaunches(qcFixed, userId, channelId, ["m-user-conn"]), { launches: [], nextCursor: null });
+  assert.equal(hasMissingWindowLayoutDeps({ queryClient: qcFixed, userId, spaceId, channelId, messages }), false);
+
+  // Mixed-case Page:<id>#<sec> without summary/doc must be detected as a missing embed layout dep.
+  const qcNoSummary = new QueryClient();
+  assert.equal(hasMissingWindowLayoutDeps({ queryClient: qcNoSummary, userId, spaceId, channelId, messages }), true);
+});

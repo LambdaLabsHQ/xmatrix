@@ -823,7 +823,7 @@ function collectMissingEmbedPageIds(
   const cached: string[] = [];
   for (let index = messages.length - 1; index >= 0; index--) {
     const msg = messages[index]!;
-    if (msg.recalledAt || isSpaceLiveSourceMetadata(msg.metadata) || !msg.body || !msg.body.includes("page:")) continue;
+    if (msg.recalledAt || isSpaceLiveSourceMetadata(msg.metadata) || !msg.body || !/page:/iu.test(msg.body)) continue;
     for (const span of messageReferenceSpans(msg.body)) {
       if (span.kind !== "page") continue;
       const blockId = span.blockId?.trim();
@@ -989,7 +989,7 @@ export function snapshotPersistedOpenBundleFromCaches(input: {
   const msgNeedsDoc: boolean[] = [];
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const msg = messages[i]!;
-    if (msg.recalledAt || isSpaceLiveSourceMetadata(msg.metadata) || !msg.body || !msg.body.includes("page:")) continue;
+    if (msg.recalledAt || isSpaceLiveSourceMetadata(msg.metadata) || !msg.body || !/page:/iu.test(msg.body)) continue;
     for (const span of messageReferenceSpans(msg.body)) {
       if (span.kind !== "page") continue;
       msgPageIds.push(span.pageId);
