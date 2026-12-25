@@ -169,7 +169,7 @@ function templateCloneLockKey(templateName) {
 /** A uniquely named database and runtime role, removed even if setup fails. */
 export async function isolatedPostgres(
   prefix,
-  { migrate = true, shard = false, runtimeRole = true, freshMigration = false } = {},
+  { migrate = true, shard = false, runtimeRole = true, freshMigration = false, drainTimeoutMs = 5_000 } = {},
 ) {
   assert.ok(connectionString, "XMATRIX_TEST_POSTGRES_URL is required");
   assert.match(prefix, /^[a-z_][a-z0-9_]*$/u);
@@ -194,7 +194,7 @@ export async function isolatedPostgres(
         // pg Pool.end() can settle before its removed clients' sockets close.
         // FORCE races those sockets and emits 57P01 in the test that owns them.
         // Wait only for this fixture's connections; a leak fails cleanup.
-        const deadline = Date.now() + 5_000;
+        const deadline = Date.now() + drainTimeoutMs;
         while ((await admin.query("SELECT 1 FROM pg_stat_activity WHERE datname=$1 LIMIT 1", [name])).rowCount) {
           assert.ok(Date.now() < deadline, `connections did not drain from fixture ${name}`);
           await setTimeout(25);
