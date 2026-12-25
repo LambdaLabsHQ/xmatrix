@@ -101,7 +101,7 @@ export function githubOutsideEvent(event: string, payload: Record<string, unknow
   if (event === "workflow_run" && payload.action === "completed") {
     const run = record(payload.workflow_run);
     const branch = text(run.head_branch);
-    const workflow = text(run.name);
+    const workflow = text(record(payload.workflow).name) || text(run.name);
     const conclusion = text(run.conclusion) || "unknown";
     if (!branch || !text(run.id)) return undefined;
     const failed = conclusion === "failure";

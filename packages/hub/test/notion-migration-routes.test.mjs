@@ -463,6 +463,16 @@ test("app connector message authors, bounded /app-executions pagination, and out
   const rel = failedRun("xmatrix-v1.2.3");
   await scoped.githubEventArrived({}, "workflow_run", { ...rel, workflow_run: { ...rel.workflow_run, name: "Production Release", display_title: "Production Release xmatrix-v1.2.3 hub,web", conclusion: "success" } });
   assert.equal(scoped.heard[0].cloudEvent.data.fields.displayTitle.value, "Production Release xmatrix-v1.2.3 hub,web");
+  assert.equal(scoped.heard[0].cloudEvent.data.fields.workflow.value, "Production Release");
+
+  const dynamicRunName = makeIngress();
+  await dynamicRunName.githubEventArrived({}, "workflow_run", {
+    ...rel,
+    workflow: { name: "Production Release" },
+    workflow_run: { ...rel.workflow_run, name: "Production Release xmatrix-v1.2.3 hub,web", display_title: "Production Release xmatrix-v1.2.3 hub,web", conclusion: "success" },
+  });
+  assert.equal(dynamicRunName.heard[0].cloudEvent.data.fields.workflow.value, "Production Release");
+  assert.equal(dynamicRunName.heard[0].cloudEvent.data.fields.displayTitle.value, "Production Release xmatrix-v1.2.3 hub,web");
 
   const connIng = makeIngress();
   await connIng.connectorEventArrived({}, { spaceId: "space", provider: "sentry", event: { eventId: "e1", sourceRef: "sentry:project", feature: "issue.created", summary: "A new issue", url: "https://sentry.example/1" } });
