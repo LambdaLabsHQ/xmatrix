@@ -56,11 +56,15 @@ import {
 } from "lucide-react";
 import {
   memo,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useRef,
   useState,
   type ComponentProps,
+  type FocusEvent,
+  type MouseEvent,
+  type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
@@ -85,6 +89,7 @@ import {
 import { MessageSendDeadlineError, performBoundedMessageAppend } from "@/lib/relay-v2/message-send-deadline";
 import { UserFacingProblem } from "@/lib/user-facing-error";
 import { cn } from "@/lib/utils";
+import { hasVisibleTipRect, isPointInTipBridge } from "./anchored-tip-geometry";
 import { isValidChannelMessage, isValidMessageSender } from "./channel-message-shape";
 import { foldCommandNotices } from "./command-notices";
 import { currentHumanDisplayName } from "./human-profile-summary";
@@ -1514,15 +1519,17 @@ export function GoalStatusBadge({ goal, presentation = "historical" }: {
   const title = goalStatusTitle(goal, presentation);
 
   return (
-    <span
-      className="app-goal-status-badge-shell relative inline-flex shrink-0 align-middle outline-none"
-      tabIndex={0}
-      aria-label={title}
-      {...tip.anchorProps}
-    >
-      <span className={cn(TAG_SHAPE_CLASS, "app-goal-status-badge max-w-[10rem] truncate border", GOAL_BADGE_TONES[goalStatusBadgeKind(goal)])}>
-        <Pin className="size-3 shrink-0" />
-        <span className="truncate">{label}</span>
+    <>
+      <span
+        className="app-goal-status-badge-shell relative inline-flex shrink-0 align-middle outline-none"
+        tabIndex={0}
+        aria-label={title}
+        {...tip.anchorProps}
+      >
+        <span className={cn(TAG_SHAPE_CLASS, "app-goal-status-badge max-w-[10rem] truncate border", GOAL_BADGE_TONES[goalStatusBadgeKind(goal)])}>
+          <Pin className="size-3 shrink-0" />
+          <span className="truncate">{label}</span>
+        </span>
       </span>
       {tip.open && typeof document !== "undefined"
         ? createPortal(<span
@@ -1531,51 +1538,180 @@ export function GoalStatusBadge({ goal, presentation = "historical" }: {
           className={GOAL_STATUS_TOOLTIP_CLASS}
         >{title}</span>, document.body)
         : null}
-    </span>
+    </>
   );
 }
 
-export function useAnchoredTip<T extends HTMLElement>({ lingerMs = 0 }: { lingerMs?: number } = {}) {
+export function useAnchoredTip<T extends HTMLElement>({
+  lingerMs = 0,
+  align = "center",
+  gap = 6,
+  contentKey,
+}: {
+  lingerMs?: number;
+  align?: "center" | "start";
+  gap?: number;
+  contentKey?: string;
+} = {}) {
   const [anchor, setAnchor] = useState<DOMRect | null>(null);
   const ref = useRef<T>(null);
+  const anchorElRef = useRef<HTMLElement | null>(null);
+  const openModeRef = useRef<"pointer" | "focus" | null>(null);
   const hideTimer = useRef<number | null>(null);
-  const cancelHide = () => {
+  const interactive = lingerMs > 0;
+  const open = anchor !== null;
+
+  const cancelHide = useCallback(() => {
     if (hideTimer.current !== null) {
       window.clearTimeout(hideTimer.current);
       hideTimer.current = null;
     }
-  };
-  useEffect(() => cancelHide, []);
+  }, []);
+  const close = useCallback(() => {
+    cancelHide();
+    openModeRef.current = null;
+    setAnchor(null);
+  }, [cancelHide]);
+  const scheduleHide = useCallback(() => {
+    if (!interactive) {
+      close();
+      return;
+    }
+    if (hideTimer.current !== null) return;
+    hideTimer.current = window.setTimeout(close, lingerMs);
+  }, [close, interactive, lingerMs]);
+  const isTargetInside = useCallback((node: EventTarget | null): boolean => {
+    if (!(node instanceof Node)) return false;
+    if (anchorElRef.current?.contains(node)) return true;
+    return interactive && Boolean(ref.current?.contains(node));
+  }, [interactive]);
+  const dismissOrBridge = useCallback((point: { x: number; y: number }, target: EventTarget | null) => {
+    const anchorEl = anchorElRef.current;
+    if (!anchorEl || !anchorEl.isConnected) {
+      close();
+      return;
+    }
+    if (isTargetInside(target)) {
+      cancelHide();
+      return;
+    }
+    const anchorRect = anchorEl.getBoundingClientRect();
+    if (!hasVisibleTipRect(anchorRect)) {
+      close();
+      return;
+    }
+    const tipEl = interactive ? ref.current : null;
+    const tipRect = tipEl && tipEl.isConnected ? tipEl.getBoundingClientRect() : null;
+    if (interactive && isPointInTipBridge(point, anchorRect, tipRect)) {
+      scheduleHide();
+      return;
+    }
+    close();
+  }, [cancelHide, close, interactive, isTargetInside, scheduleHide]);
+
+  useEffect(() => cancelHide, [cancelHide]);
   useLayoutEffect(() => {
     const tip = ref.current;
     if (!tip || !anchor) return;
-    const gap = 6;
     const margin = 8;
-    const centred = anchor.left + anchor.width / 2 - tip.offsetWidth / 2;
-    tip.style.left = `${Math.max(margin, Math.min(centred, window.innerWidth - tip.offsetWidth - margin))}px`;
+    tip.style.left = "0px";
+    tip.style.top = "0px";
+    const desiredLeft = align === "start" ? anchor.left : anchor.left + anchor.width / 2 - tip.offsetWidth / 2;
+    tip.style.left = `${Math.max(margin, Math.min(desiredLeft, window.innerWidth - tip.offsetWidth - margin))}px`;
     const below = anchor.bottom + gap;
     const above = anchor.top - gap - tip.offsetHeight;
     tip.style.top = `${below + tip.offsetHeight > window.innerHeight - margin && above >= margin ? above : below}px`;
-  }, [anchor]);
-  const show = (event: { currentTarget: HTMLElement }) => {
+  }, [anchor, align, gap, contentKey]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerMove = (event: globalThis.PointerEvent) => {
+      if (openModeRef.current !== "pointer") return;
+      dismissOrBridge({ x: event.clientX, y: event.clientY }, event.target);
+    };
+    const onPointerDown = (event: globalThis.PointerEvent) => {
+      if (!isTargetInside(event.target)) close();
+    };
+    const onScroll = () => close();
+    const onResize = () => close();
+    const onWindowBlur = () => close();
+    const onVisibilityChange = () => {
+      if (document.visibilityState !== "visible") close();
+    };
+    const onDocumentLeave = () => close();
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") close();
+    };
+    document.addEventListener("pointermove", onPointerMove, { capture: true, passive: true });
+    document.addEventListener("pointerdown", onPointerDown, true);
+    document.addEventListener("pointerleave", onDocumentLeave);
+    document.documentElement.addEventListener("mouseleave", onDocumentLeave);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    document.addEventListener("keydown", onKeyDown);
+    window.addEventListener("scroll", onScroll, { capture: true, passive: true });
+    window.addEventListener("resize", onResize, { passive: true });
+    window.addEventListener("blur", onWindowBlur);
+    return () => {
+      document.removeEventListener("pointermove", onPointerMove, true);
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      document.removeEventListener("pointerleave", onDocumentLeave);
+      document.documentElement.removeEventListener("mouseleave", onDocumentLeave);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      document.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("scroll", onScroll, true);
+      window.removeEventListener("resize", onResize);
+      window.removeEventListener("blur", onWindowBlur);
+    };
+  }, [open, close, dismissOrBridge, isTargetInside]);
+
+  const showFromPointer = (event: ReactPointerEvent<HTMLElement>) => {
+    if (event.pointerType === "touch") return;
+    anchorElRef.current = event.currentTarget;
+    openModeRef.current = "pointer";
     cancelHide();
     setAnchor(event.currentTarget.getBoundingClientRect());
   };
-  const close = () => {
+  const showFromFocus = (event: FocusEvent<HTMLElement>) => {
+    let keyboardFocus = false;
+    try {
+      keyboardFocus = event.currentTarget.matches(":focus-visible");
+    } catch {
+      keyboardFocus = false;
+    }
+    if (!keyboardFocus) return;
+    anchorElRef.current = event.currentTarget;
+    openModeRef.current = "focus";
     cancelHide();
-    setAnchor(null);
+    setAnchor(event.currentTarget.getBoundingClientRect());
   };
-  const hide = () => {
-    if (lingerMs <= 0) return close();
-    cancelHide();
-    hideTimer.current = window.setTimeout(close, lingerMs);
+  const handleLeave = (event: ReactPointerEvent<HTMLElement> | MouseEvent<HTMLElement>) => {
+    if (openModeRef.current === null) return;
+    dismissOrBridge({ x: event.clientX, y: event.clientY }, event.relatedTarget);
+  };
+  const handleBlur = (event: FocusEvent<HTMLElement>) => {
+    if (isTargetInside(event.relatedTarget)) return;
+    close();
   };
   return {
-    open: anchor !== null,
+    open,
     ref,
     close,
-    anchorProps: { onPointerEnter: show, onPointerLeave: hide, onFocus: show, onBlur: hide },
-    tipProps: lingerMs > 0 ? { onPointerEnter: cancelHide, onPointerLeave: hide } : {},
+    anchorProps: {
+      onPointerEnter: showFromPointer,
+      onPointerLeave: handleLeave,
+      onMouseLeave: handleLeave,
+      onPointerCancel: close,
+      onFocus: showFromFocus,
+      onBlur: handleBlur,
+    },
+    tipProps: interactive
+      ? {
+          onPointerEnter: cancelHide,
+          onPointerLeave: handleLeave,
+          onMouseLeave: handleLeave,
+          onPointerCancel: close,
+        }
+      : {},
   };
 }
 
@@ -1656,24 +1792,26 @@ function MachineLoadTag({ tag, name, label, glance, onOpen }: {
     onOpen();
   } : undefined;
   return (
-    <span
-      className={cn("relative inline-flex shrink-0 align-middle", open && "cursor-pointer")}
-      tabIndex={0}
-      aria-label={open ? `${label}\nOpen ${name || "this Machine"}` : label}
-      role={open ? "link" : undefined}
-      data-machine-load-tag
-      data-machine-link={open ? "" : undefined}
-      {...tip.anchorProps}
-      onClick={open ? (event) => {
-        event.stopPropagation();
-        open();
-      } : undefined}
-      onKeyDown={open ? (event) => { if (event.key === "Enter") {
-        event.preventDefault();
-        open();
-      } } : undefined}
-    >
-      {tag}
+    <>
+      <span
+        className={cn("relative inline-flex shrink-0 align-middle", open && "cursor-pointer")}
+        tabIndex={0}
+        aria-label={open ? `${label}\nOpen ${name || "this Machine"}` : label}
+        role={open ? "link" : undefined}
+        data-machine-load-tag
+        data-machine-link={open ? "" : undefined}
+        {...tip.anchorProps}
+        onClick={open ? (event) => {
+          event.stopPropagation();
+          open();
+        } : undefined}
+        onKeyDown={open ? (event) => { if (event.key === "Enter") {
+          event.preventDefault();
+          open();
+        } } : undefined}
+      >
+        {tag}
+      </span>
       {glance && tip.open && typeof document !== "undefined" ? createPortal(
         <span
           ref={tip.ref}
@@ -1681,14 +1819,17 @@ function MachineLoadTag({ tag, name, label, glance, onOpen }: {
           data-machine-load-tip
           {...tip.tipProps}
           className={cn(GOAL_STATUS_TOOLTIP_CLASS, "app-machine-load-tip flex flex-col gap-2 whitespace-nowrap", open && "app-machine-load-tip-link pointer-events-auto cursor-pointer")}
-          onClick={open}
+          onClick={open ? (event) => {
+            event.stopPropagation();
+            open();
+          } : undefined}
         >
           {name ? <span className="app-machine-load-tip-name font-[650]">{name}</span> : null}
           <MachineLoadGlanceBars glance={glance} inverted />
         </span>,
         document.body,
       ) : null}
-    </span>
+    </>
   );
 }
 
