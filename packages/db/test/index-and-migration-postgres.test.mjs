@@ -217,182 +217,193 @@ describe("index and migration postgres", { concurrency: 2 }, () => {
   });
 
   integration("0341 online indexes eliminate Seq Scans across launch intents, waiting instances, page agents, and coordinator stop queries", async () => {
-    // 1. registration_launch_actor_source_idx (including aborted rows).
-    const f1 = await isolatedPostgres("p21_launch_idx");
-    try {
-      await f1.client.query(`
-        INSERT INTO data.agent_registrations (owner_user_id, machine_id, harness, version, created_at, updated_at) VALUES ('actor-hot', 'mach-1', 'claude', 1, now(), now());
-        INSERT INTO data.space_agent_registrations (space_id, owner_user_id, machine_id, harness, display_name, configuration_json, version, created_at, updated_at) VALUES ('sp-1', 'actor-hot', 'mach-1', 'claude', 'claude', '{}'::jsonb, 1, now(), now());
-        INSERT INTO data.registration_launch_intents (actor_user_id, command_id, space_id, channel_id, owner_user_id, machine_id, harness, source_message_id, selection_index, source_revision, source_body_hash, run_id, instance_id, launch_id, execution_key, control_id, request_digest, authorization_digest, grant_revision, grant_execution_revision, policy_revision, policy_execution_revision, resources_json, configuration_json, display_name, state, next_check_at, created_at, updated_at)
-        SELECT CASE WHEN g % 100 = 0 THEN 'actor-other' ELSE 'actor-hot' END, 'cmd-' || g, 'sp-1', 'ch-' || (g % 300), 'actor-hot', 'mach-1', 'claude',
-          CASE WHEN g % 3 = 0 THEN NULL ELSE 'msg-' || g END, 0, CASE WHEN g % 3 = 0 THEN NULL ELSE 1 END, repeat('a', 64),
-          'ch-' || (g % 300) || ':' || g || '#1', 'ch-' || (g % 300) || ':' || g, 'launch-' || g, 'exec-' || g, 'ctrl-' || g, repeat('b', 64), repeat('c', 64),
-          1, 1, 1, 1, '{}'::jsonb, '{}'::jsonb, 'claude', 'committed', now(), now() - (g || ' seconds')::interval, now() - (g || ' seconds')::interval
-        FROM generate_series(1, 8000) g;
-        INSERT INTO data.registration_launch_intents (actor_user_id, command_id, space_id, channel_id, owner_user_id, machine_id, harness, source_message_id, selection_index, source_revision, source_body_hash, run_id, instance_id, launch_id, execution_key, control_id, request_digest, authorization_digest, grant_revision, grant_execution_revision, policy_revision, policy_execution_revision, resources_json, configuration_json, display_name, state, next_check_at, created_at, updated_at)
-        VALUES ('actor-hot', 'cmd-aborted-msg', 'sp-1', 'ch-aborted', 'actor-hot', 'mach-1', 'claude', 'msg-aborted', 0, 1, repeat('a', 64), 'ch-aborted:1#1', 'ch-aborted:1', 'launch-aborted-msg', 'exec-aborted-msg', 'ctrl-aborted-msg', repeat('b', 64), repeat('c', 64), 1, 1, 1, 1, '{}'::jsonb, '{}'::jsonb, 'claude', 'aborted', now(), now(), now())`);
-      await f1.client.query("VACUUM ANALYZE data.registration_launch_intents");
-      const priorSql = `SELECT 1 FROM (
-        (SELECT 1 FROM data.registration_launch_intents WHERE actor_user_id=$1 AND command_id=ANY($4::text[]) LIMIT 1)
-        UNION ALL
-        (SELECT 1 FROM data.registration_launch_intents WHERE actor_user_id=$1 AND channel_id=$2 AND source_message_id=$3 LIMIT 1)
-      ) prior LIMIT 1`;
-      assert.equal((await f1.client.query(priorSql, ["actor-hot", "ch-aborted", "msg-aborted", ["other-cmd:0"]])).rows.length, 1);
-      assert.equal((await f1.client.query(priorSql, ["actor-hot", "ch-aborted", "msg-missing", ["other-cmd:0"]])).rows.length, 0);
-      await checkPlans(f1.client, priorSql, ["actor-hot", "ch-1", "msg-nonexistent", ["other-cmd:0"]], {
-        name: "prior_intents", noSeqScan: ["registration_launch_intents"], expectedIndexes: ["registration_launch_actor_source_idx"],
-      });
-    } finally {
-      await f1.close();
-    }
-
-    // 2. instances_waiting_rest_reason_idx.
-    const f2 = await isolatedPostgres("p21_wait_idx");
-    try {
-      await f2.client.query(`
-        INSERT INTO data.agent_registrations (owner_user_id, machine_id, harness, version, created_at, updated_at) VALUES ('owner-1', 'mach-target', 'claude', 1, now(), now()), ('owner-1', 'mach-other', 'claude', 1, now(), now());
-        INSERT INTO data.space_agent_registrations (space_id, owner_user_id, machine_id, harness, display_name, configuration_json, version, created_at, updated_at) VALUES ('sp-1', 'owner-1', 'mach-target', 'claude', 'claude', '{}'::jsonb, 1, now(), now()), ('sp-1', 'owner-1', 'mach-other', 'claude', 'claude', '{}'::jsonb, 1, now(), now());
-        INSERT INTO data.runs (run_id, channel_id, owner_user_id, status, version, metadata_json, created_at, updated_at)
-        SELECT 'ch-' || (g % 200) || ':' || g || '#1', 'ch-' || (g % 200), 'owner-1', 'exited', 1, CASE WHEN g = 1 THEN '{"wakeAwaitingMessageId":"msg-wake-1"}'::jsonb ELSE '{}'::jsonb END, now(), now() FROM generate_series(1, 6000) g;
-        INSERT INTO data.instances (instance_id, run_id, channel_id, channel_instance_id, status, rest_state, rest_reason, version, created_at, updated_at)
-        SELECT 'ch-' || (g % 200) || ':' || g, 'ch-' || (g % 200) || ':' || g || '#1', 'ch-' || (g % 200), g, 'offline',
-          CASE WHEN g <= 2 THEN 'sleeping' WHEN g % 3 = 0 THEN 'stopped' ELSE 'sleeping' END,
-          CASE WHEN g <= 2 THEN 'machine_offline' WHEN g % 500 = 0 THEN 'registration_disabled' ELSE NULL END, 1, now() - (g || ' seconds')::interval, now() - (g || ' seconds')::interval FROM generate_series(1, 6000) g;
-        INSERT INTO data.run_agent_registrations (run_id, space_id, owner_user_id, machine_id, harness, allocation_id, actor_user_id, authorization_digest, grant_revision, grant_execution_revision, policy_revision, policy_execution_revision, requested_json, created_at)
-        SELECT 'ch-' || (g % 200) || ':' || g || '#1', 'sp-1', 'owner-1', CASE WHEN g = 1 THEN 'mach-target' ELSE 'mach-other' END, 'claude', 'alloc-' || g, 'owner-1', repeat('a', 64), 1, 1, 1, 1, '{}'::jsonb, now() FROM generate_series(1, 6000) g`);
-      await f2.client.query("VACUUM ANALYZE data.instances, data.run_agent_registrations, data.runs");
-      const waitSql = `SELECT i.channel_id,i.instance_id,NULLIF(r.metadata_json->>'wakeAwaitingMessageId','') AS awaiting_message_id
-        FROM data.instances i JOIN data.run_agent_registrations b ON b.run_id=i.run_id LEFT JOIN data.runs r ON r.run_id=i.run_id
-        WHERE i.rest_state IN ('sleeping','interrupted') AND i.rest_reason=$3 AND b.owner_user_id=$1 AND b.machine_id=$2 LIMIT 200`;
-      assert.deepEqual((await f2.client.query(waitSql, ["owner-1", "mach-target", "machine_offline"])).rows,
-        [{ channel_id: "ch-1", instance_id: "ch-1:1", awaiting_message_id: "msg-wake-1" }]);
-      await checkPlans(f2.client, waitSql, ["owner-1", "mach-target", "machine_offline"], {
-        name: "waiting_inst", noSeqScan: ["instances"], expectedIndexes: ["instances_waiting_rest_reason_idx"],
-      });
-    } finally {
-      await f2.close();
-    }
-
-    // 3. page_links_open_discussions_idx and page_agents_v4.
-    const f3 = await isolatedPostgres("p21_page_agents");
-    const db = createAuthorityDatabase({ connectionString: f3.url.toString(), shardId: "shard-0" });
-    try {
-      const now = new Date();
-      const earlier = new Date(now.getTime() - 3600_000);
-      const later = new Date(now.getTime() + 60_000);
-      await f3.client.query(`
-        INSERT INTO control.postgres_shards (shard_id, state, capacity_class, created_at, updated_at) VALUES ('shard-0', 'active', 'test', now(), now()) ON CONFLICT DO NOTHING;
-        INSERT INTO control.space_placement (space_id, shard_id, placement_epoch, state, target_shard_id, plan_class, created_at, updated_at) VALUES ('sp-1', 'shard-0', 1, 'active', NULL, 'test', now(), now());
-        INSERT INTO data.spaces (space_id, owner_user_id, name, search_rank_sequence, version, metadata_json, created_at, updated_at) VALUES ('sp-1', 'u-1', 'Space 1', 'sp-1', 1, '{}', now(), now());
-        INSERT INTO data.space_members (space_id, user_id, role, version, created_at, updated_at) VALUES ('sp-1', 'u-1', 'owner', 1, now(), now());
-        INSERT INTO data.channels (channel_id, space_id, name, name_key, mode, search_rank_sequence, version, metadata_json, created_at, updated_at)
-        SELECT 'ch-' || g, 'sp-1', 'Channel ' || g, 'ch-' || g, 'open', 'ch-' || g, 1, '{}'::jsonb, now(), now() FROM generate_series(1, 400) g`);
-      const repo = new PostgresPageRepository(db);
-      const pageIds = [];
-      for (let g = 1; g <= 4; g++) {
-        pageIds.push((await repo.create({ requestId: `req-pg-${g}`, spaceId: "sp-1", principal: { kind: "user", id: "u-1" }, title: `Page ${g}`, body: `# Page ${g}\n` })).page.pageId);
-      }
-      await f3.client.query(`INSERT INTO data.runs (run_id, channel_id, owner_user_id, status, version, metadata_json, created_at, updated_at)
-        SELECT 'ch-' || ((g % 399) + 2) || ':' || g || '#1', 'ch-' || ((g % 399) + 2), 'u-1', 'exited', 1, '{}'::jsonb, $1, $1 FROM generate_series(1, 500) g`, [earlier]);
-      await f3.client.query(`INSERT INTO data.instances (instance_id, run_id, channel_id, channel_instance_id, status, rest_state, version, created_at, updated_at)
-        SELECT 'ch-' || ((g % 399) + 2) || ':' || g, 'ch-' || ((g % 399) + 2) || ':' || g || '#1', 'ch-' || ((g % 399) + 2), g, 'offline', 'sleeping', 1, $1, $1 FROM generate_series(1, 500) g`, [earlier]);
-      for (const q of [
-        "INSERT INTO data.agent_registrations (owner_user_id, machine_id, harness, version, created_at, updated_at) VALUES ('u-1', 'm-1', 'codex', 1, $1, $1)",
-        "INSERT INTO data.space_agent_registrations (space_id, owner_user_id, machine_id, harness, display_name, configuration_json, version, created_at, updated_at) VALUES ('sp-1', 'u-1', 'm-1', 'codex', 'codex', '{}'::jsonb, 1, $1, $1)",
-        "INSERT INTO data.runs (run_id, channel_id, owner_user_id, status, version, metadata_json, created_at, updated_at) VALUES ('ch-1:1#1', 'ch-1', 'u-1', 'running', 1, '{}'::jsonb, $1, $1)",
-        `INSERT INTO data.run_agent_registrations (run_id, space_id, owner_user_id, machine_id, harness, allocation_id, actor_user_id, authorization_digest, grant_revision, grant_execution_revision, policy_revision, policy_execution_revision, requested_json, created_at)
-         VALUES ('ch-1:1#1', 'sp-1', 'u-1', 'm-1', 'codex', 'alloc-1', 'u-1', repeat('a', 64), 1, 1, 1, 1, '{}'::jsonb, $1)`,
-        "INSERT INTO data.instances (instance_id, run_id, channel_id, channel_instance_id, status, version, created_at, updated_at) VALUES ('ch-1:1', 'ch-1:1#1', 'ch-1', 1, 'busy', 1, $1, $1)",
-      ]) {
-        await f3.client.query(q, [now]);
-      }
-      await f3.client.query(`INSERT INTO data.page_links (space_id, link_id, page_id, conversation_id, block_id, source, created_by_kind, created_by_id, created_at, anchor_json, resolved_at, last_seen_at)
-        SELECT 'sp-1', 'link-' || g, ($2::text[])[(g % 4) + 1], 'ch-' || ((g % 399) + 2), 'blk-' || g, CASE WHEN g % 2 = 0 THEN 'edit' ELSE 'read' END, 'agent', 'ch-' || ((g % 399) + 2) || ':1', $1,
-          CASE WHEN g <= 2 THEN '{"quote":"q"}'::jsonb ELSE NULL END, NULL, $1 FROM generate_series(1, 4000) g`, [earlier, pageIds]);
-      await f3.client.query(`INSERT INTO data.page_links (space_id, link_id, page_id, conversation_id, block_id, source, created_by_kind, created_by_id, created_at, last_seen_at)
-        VALUES ('sp-1', 'link-live-stale', $4, 'ch-1', 'blk-stale', 'edit', 'agent', 'ch-1:1', $1, $1),
-               ('sp-1', 'link-live-fresh', $5, 'ch-1', 'blk-fresh', 'read', 'agent', 'ch-1:1', $2, $2),
-               ('sp-1', 'link-live-edit', $5, 'ch-1', 'blk-edit', 'edit', 'agent', 'ch-1:1', $3, $3)`, [earlier, later, now, pageIds[0], pageIds[1]]);
-      await f3.client.query(`INSERT INTO data.page_cursor_trail (space_id, event_id, page_id, conversation_id, block_id, actor_kind, actor_id, verb, scope, created_at)
-        SELECT 'sp-1', 'ev-' || g, ($2::text[])[(g % 4) + 1], 'ch-' || ((g % 399) + 2), 'blk-' || g, 'agent', 'ch-' || ((g % 399) + 2) || ':' || ((g % 500) + 1), 'editing', 'section', $1 FROM generate_series(1, 4000) g`, [earlier, pageIds]);
-      await f3.client.query(`INSERT INTO data.page_cursor_trail (space_id, event_id, page_id, conversation_id, block_id, actor_kind, actor_id, verb, scope, created_at)
-        VALUES ('sp-1', 'ev-live-unlinked', $2, 'ch-1', 'blk-3', 'agent', 'ch-1:1', 'editing', 'section', $1),
-               ('sp-1', 'ev-live-active', $3, 'ch-1', 'blk-4', 'agent', 'ch-1:1', 'reading', 'section', $1)`, [later, pageIds[2], pageIds[3]]);
-      await f3.client.query("INSERT INTO data.page_unlinks (space_id, conversation_id, page_id, unlinked_by_kind, unlinked_by_id, unlinked_at) VALUES ('sp-1', 'ch-1', $2, 'user', 'u-1', $1)", [later, pageIds[2]]);
-      await f3.client.query("VACUUM ANALYZE data.page_links, data.page_cursor_trail, data.instances, data.runs, data.channels");
-
-      const byPage = new Map((await repo.agentsOnPages({ requestId: "req-pa", spaceId: "sp-1", principal: { kind: "user", id: "u-1" } })).pages.map((p) => [p.pageId, p]));
-      assert.deepEqual([byPage.get(pageIds[0])?.agents.length ?? 0, byPage.get(pageIds[2])?.agents.length ?? 0, byPage.get(pageIds[1])?.discussions.length], [0, 0, 1]);
-      assert.deepEqual(byPage.get(pageIds[1])?.agents.map((a) => [a.conversationId, a.blockId, a.activity]), [["ch-1", "blk-edit", "editing"]]);
-      assert.deepEqual(byPage.get(pageIds[3])?.agents.map((a) => [a.conversationId, a.blockId, a.activity]), [["ch-1", "blk-4", "viewing"]]);
-
-      await checkPlans(f3.client, `SELECT pl.page_id, pl.conversation_id, max(pl.last_seen_at) AS seen FROM data.page_links pl
-        JOIN data.channels c ON c.space_id=pl.space_id AND c.channel_id=pl.conversation_id
-        WHERE pl.space_id=$1 AND pl.anchor_json IS NOT NULL AND pl.resolved_at IS NULL GROUP BY pl.page_id, pl.conversation_id ORDER BY seen DESC LIMIT 1000`,
-      ["sp-1"], { name: "open_disc", noSeqScan: ["page_links"], expectedIndexes: ["page_links_open_discussions_idx"] });
-
-      await checkPlans(f3.client, `WITH live_channels AS MATERIALIZED (
-          SELECT c.channel_id, MIN(i.created_at) AS earliest_live_created_at FROM data.instances i
-          JOIN data.runs r ON r.run_id=i.run_id AND r.channel_id=i.channel_id JOIN data.channels c ON c.channel_id=i.channel_id AND c.space_id=$1
-          WHERE i.status IN ('online','busy','idle') AND r.status IN ('running','stopping') GROUP BY c.channel_id
-        ) SELECT DISTINCT ON (src.page_id, src.conversation_id) src.page_id, src.conversation_id, src.block_id, src.last_seen_at, src.source FROM (
-          SELECT pl.page_id, pl.conversation_id, pl.block_id, pl.last_seen_at, pl.source FROM live_channels lc
-            JOIN data.page_links pl ON pl.space_id=$1 AND pl.conversation_id=lc.channel_id WHERE pl.source IN ('read','edit') AND pl.last_seen_at>=lc.earliest_live_created_at
+    const checkLaunchIntents = async () => {
+      // 1. registration_launch_actor_source_idx (including aborted rows).
+      const f1 = await isolatedPostgres("p21_launch_idx");
+      try {
+        await f1.client.query(`
+          INSERT INTO data.agent_registrations (owner_user_id, machine_id, harness, version, created_at, updated_at) VALUES ('actor-hot', 'mach-1', 'claude', 1, now(), now());
+          INSERT INTO data.space_agent_registrations (space_id, owner_user_id, machine_id, harness, display_name, configuration_json, version, created_at, updated_at) VALUES ('sp-1', 'actor-hot', 'mach-1', 'claude', 'claude', '{}'::jsonb, 1, now(), now());
+          INSERT INTO data.registration_launch_intents (actor_user_id, command_id, space_id, channel_id, owner_user_id, machine_id, harness, source_message_id, selection_index, source_revision, source_body_hash, run_id, instance_id, launch_id, execution_key, control_id, request_digest, authorization_digest, grant_revision, grant_execution_revision, policy_revision, policy_execution_revision, resources_json, configuration_json, display_name, state, next_check_at, created_at, updated_at)
+          SELECT CASE WHEN g % 100 = 0 THEN 'actor-other' ELSE 'actor-hot' END, 'cmd-' || g, 'sp-1', 'ch-' || (g % 300), 'actor-hot', 'mach-1', 'claude',
+            CASE WHEN g % 3 = 0 THEN NULL ELSE 'msg-' || g END, 0, CASE WHEN g % 3 = 0 THEN NULL ELSE 1 END, repeat('a', 64),
+            'ch-' || (g % 300) || ':' || g || '#1', 'ch-' || (g % 300) || ':' || g, 'launch-' || g, 'exec-' || g, 'ctrl-' || g, repeat('b', 64), repeat('c', 64),
+            1, 1, 1, 1, '{}'::jsonb, '{}'::jsonb, 'claude', 'committed', now(), now() - (g || ' seconds')::interval, now() - (g || ' seconds')::interval
+          FROM generate_series(1, 8000) g;
+          INSERT INTO data.registration_launch_intents (actor_user_id, command_id, space_id, channel_id, owner_user_id, machine_id, harness, source_message_id, selection_index, source_revision, source_body_hash, run_id, instance_id, launch_id, execution_key, control_id, request_digest, authorization_digest, grant_revision, grant_execution_revision, policy_revision, policy_execution_revision, resources_json, configuration_json, display_name, state, next_check_at, created_at, updated_at)
+          VALUES ('actor-hot', 'cmd-aborted-msg', 'sp-1', 'ch-aborted', 'actor-hot', 'mach-1', 'claude', 'msg-aborted', 0, 1, repeat('a', 64), 'ch-aborted:1#1', 'ch-aborted:1', 'launch-aborted-msg', 'exec-aborted-msg', 'ctrl-aborted-msg', repeat('b', 64), repeat('c', 64), 1, 1, 1, 1, '{}'::jsonb, '{}'::jsonb, 'claude', 'aborted', now(), now(), now())`);
+        await f1.client.query("VACUUM ANALYZE data.registration_launch_intents");
+        const priorSql = `SELECT 1 FROM (
+          (SELECT 1 FROM data.registration_launch_intents WHERE actor_user_id=$1 AND command_id=ANY($4::text[]) LIMIT 1)
           UNION ALL
-          SELECT t.page_id, t.conversation_id, t.block_id, t.created_at AS last_seen_at, CASE WHEN t.verb='editing' THEN 'edit' ELSE 'read' END AS source FROM live_channels lc
-            JOIN data.page_cursor_trail t ON t.space_id=$1 AND t.conversation_id=lc.channel_id
-            WHERE t.actor_kind='agent' AND t.verb IN ('reading','editing') AND t.created_at>=lc.earliest_live_created_at
-              AND NOT EXISTS (SELECT 1 FROM data.page_unlinks u WHERE u.space_id=t.space_id AND u.conversation_id=t.conversation_id AND u.page_id=t.page_id)
-        ) src ORDER BY src.page_id, src.conversation_id, CASE WHEN src.source='edit' THEN 0 ELSE 1 END, src.last_seen_at DESC LIMIT 1000`,
-      ["sp-1"], { name: "page_agents_v4", modes: [false], noSeqScan: ["page_links", "page_cursor_trail"] });
-    } finally {
-      await f3.close();
-    }
+          (SELECT 1 FROM data.registration_launch_intents WHERE actor_user_id=$1 AND channel_id=$2 AND source_message_id=$3 LIMIT 1)
+        ) prior LIMIT 1`;
+        assert.equal((await f1.client.query(priorSql, ["actor-hot", "ch-aborted", "msg-aborted", ["other-cmd:0"]])).rows.length, 1);
+        assert.equal((await f1.client.query(priorSql, ["actor-hot", "ch-aborted", "msg-missing", ["other-cmd:0"]])).rows.length, 0);
+        await checkPlans(f1.client, priorSql, ["actor-hot", "ch-1", "msg-nonexistent", ["other-cmd:0"]], {
+          name: "prior_intents", noSeqScan: ["registration_launch_intents"], expectedIndexes: ["registration_launch_actor_source_idx"],
+        });
+      } finally {
+        await f1.close();
+      }
+    };
 
-    // 4. coordinator stop_due and channels_with_work terminal queries.
-    const f4 = await isolatedPostgres("p21_coord_stop");
-    try {
-      await f4.client.query(`
-        INSERT INTO data.agent_registrations (owner_user_id, machine_id, harness, version, created_at, updated_at) VALUES ('u-1', 'mach-1', 'claude', 1, now(), now());
-        INSERT INTO data.space_agent_registrations (space_id, owner_user_id, machine_id, harness, display_name, configuration_json, version, created_at, updated_at) VALUES ('sp-1', 'u-1', 'mach-1', 'claude', 'claude', '{}'::jsonb, 1, now(), now());
-        INSERT INTO data.channels (channel_id, space_id, name, name_key, mode, search_rank_sequence, version, metadata_json, created_at, updated_at)
-        SELECT 'ch-' || g, 'sp-1', 'Channel ' || g, 'ch-' || g, 'open', 'ch-' || g, 1, '{}'::jsonb, now(), now() FROM generate_series(1, 200) g;
-        INSERT INTO data.runs (run_id, channel_id, owner_user_id, status, version, metadata_json, created_at, updated_at)
-        SELECT (CASE WHEN g <= 150 THEN 'ch-1' ELSE 'ch-' || ((g % 199) + 2) END) || ':' || g || '#1', CASE WHEN g <= 150 THEN 'ch-1' ELSE 'ch-' || ((g % 199) + 2) END,
-          'u-1', 'exited', 1, '{}'::jsonb, now() - (g || ' seconds')::interval, now() - (g || ' seconds')::interval FROM generate_series(1, 5000) g;
-        INSERT INTO data.run_agent_registrations (run_id, space_id, owner_user_id, machine_id, harness, allocation_id, actor_user_id, authorization_digest, grant_revision, grant_execution_revision, policy_revision, policy_execution_revision, requested_json, created_at)
-        SELECT (CASE WHEN g <= 150 THEN 'ch-1' ELSE 'ch-' || ((g % 199) + 2) END) || ':' || g || '#1', 'sp-1', 'u-1', 'mach-1', 'claude', 'alloc-' || g, 'u-1', repeat('a', 64), 1, 1, 1, 1, '{}'::jsonb, now() FROM generate_series(1, 5000) g;
-        INSERT INTO data.instances (instance_id, run_id, channel_id, channel_instance_id, status, version, created_at, updated_at)
-        SELECT (CASE WHEN g <= 150 THEN 'ch-1' ELSE 'ch-' || ((g % 199) + 2) END) || ':' || g, (CASE WHEN g <= 150 THEN 'ch-1' ELSE 'ch-' || ((g % 199) + 2) END) || ':' || g || '#1', CASE WHEN g <= 150 THEN 'ch-1' ELSE 'ch-' || ((g % 199) + 2) END, g, 'offline', 1, now(), now() FROM generate_series(1, 5000) g;
-        INSERT INTO data.agent_launches (launch_id, space_id, channel_id, trigger_id, launch_kind, owner_user_id, run_id, instance_id, execution_key, control_id, machine_id, state, spawn_payload_json, attempt, next_attempt_at, retryable, daemon_offline, version, created_at, updated_at)
-        SELECT 'launch-' || g, 'sp-1', CASE WHEN g <= 150 THEN 'ch-1' ELSE 'ch-' || ((g % 199) + 2) END, 'trig-' || g, 'message', 'u-1',
-          (CASE WHEN g <= 150 THEN 'ch-1' ELSE 'ch-' || ((g % 199) + 2) END) || ':' || g || '#1', (CASE WHEN g <= 150 THEN 'ch-1' ELSE 'ch-' || ((g % 199) + 2) END) || ':' || g,
-          'exec-' || g, 'ctrl-' || g, 'mach-1', 'connected', '{}'::jsonb, 0, now(), false, false, 1, now(), now() FROM generate_series(1, 5000) g;
-        INSERT INTO data.registration_stop_intents (run_id, space_id, owner_user_id, machine_id, harness, instance_id, channel_id, execution_key, allocation_id, reason_code, control_id, state, created_at, completed_at)
-        SELECT (CASE WHEN g <= 150 THEN 'ch-1' ELSE 'ch-' || ((g % 199) + 2) END) || ':' || g || '#1', 'sp-1', 'u-1', 'mach-1', 'claude',
-          (CASE WHEN g <= 150 THEN 'ch-1' ELSE 'ch-' || ((g % 199) + 2) END) || ':' || g, CASE WHEN g <= 150 THEN 'ch-1' ELSE 'ch-' || ((g % 199) + 2) END,
-          'exec-' || g, 'alloc-' || g, 'registration_run_terminal', 'stop-' || g, 'completed', now(), now() FROM generate_series(2, 5000) g`);
-      await f4.client.query("VACUUM ANALYZE data.channels, data.runs, data.run_agent_registrations, data.instances, data.agent_launches, data.registration_stop_intents");
-      const stopDueSql = `SELECT MIN(u.updated_at) AS stop_due FROM (
-          SELECT run.run_id, run.channel_id, run.owner_user_id, run.updated_at FROM data.runs run
-          WHERE run.channel_id=$1 AND run.status IN ('exited','failed','stopped','cancelled') AND NOT EXISTS (SELECT 1 FROM data.registration_stop_intents s WHERE s.run_id=run.run_id) OFFSET 0
-        ) u JOIN data.run_agent_registrations b ON b.run_id=u.run_id AND b.owner_user_id=u.owner_user_id JOIN data.channels c ON c.channel_id=u.channel_id AND c.space_id=b.space_id
-        WHERE EXISTS (SELECT 1 FROM data.instances i WHERE i.run_id=u.run_id AND i.channel_id=$1) OR EXISTS (SELECT 1 FROM data.agent_launches l WHERE l.run_id=u.run_id AND l.channel_id=$1)`;
-      assert.ok((await f4.client.query(stopDueSql, ["ch-1"])).rows[0]?.stop_due);
-      await checkPlans(f4.client, stopDueSql, ["ch-1"], { name: "stop_due_v9", noSeqScan: ["instances", "agent_launches"] });
+    const checkWaitingInstances = async () => {
+      // 2. instances_waiting_rest_reason_idx.
+      const f2 = await isolatedPostgres("p21_wait_idx");
+      try {
+        await f2.client.query(`
+          INSERT INTO data.agent_registrations (owner_user_id, machine_id, harness, version, created_at, updated_at) VALUES ('owner-1', 'mach-target', 'claude', 1, now(), now()), ('owner-1', 'mach-other', 'claude', 1, now(), now());
+          INSERT INTO data.space_agent_registrations (space_id, owner_user_id, machine_id, harness, display_name, configuration_json, version, created_at, updated_at) VALUES ('sp-1', 'owner-1', 'mach-target', 'claude', 'claude', '{}'::jsonb, 1, now(), now()), ('sp-1', 'owner-1', 'mach-other', 'claude', 'claude', '{}'::jsonb, 1, now(), now());
+          INSERT INTO data.runs (run_id, channel_id, owner_user_id, status, version, metadata_json, created_at, updated_at)
+          SELECT 'ch-' || (g % 200) || ':' || g || '#1', 'ch-' || (g % 200), 'owner-1', 'exited', 1, CASE WHEN g = 1 THEN '{"wakeAwaitingMessageId":"msg-wake-1"}'::jsonb ELSE '{}'::jsonb END, now(), now() FROM generate_series(1, 6000) g;
+          INSERT INTO data.instances (instance_id, run_id, channel_id, channel_instance_id, status, rest_state, rest_reason, version, created_at, updated_at)
+          SELECT 'ch-' || (g % 200) || ':' || g, 'ch-' || (g % 200) || ':' || g || '#1', 'ch-' || (g % 200), g, 'offline',
+            CASE WHEN g <= 2 THEN 'sleeping' WHEN g % 3 = 0 THEN 'stopped' ELSE 'sleeping' END,
+            CASE WHEN g <= 2 THEN 'machine_offline' WHEN g % 500 = 0 THEN 'registration_disabled' ELSE NULL END, 1, now() - (g || ' seconds')::interval, now() - (g || ' seconds')::interval FROM generate_series(1, 6000) g;
+          INSERT INTO data.run_agent_registrations (run_id, space_id, owner_user_id, machine_id, harness, allocation_id, actor_user_id, authorization_digest, grant_revision, grant_execution_revision, policy_revision, policy_execution_revision, requested_json, created_at)
+          SELECT 'ch-' || (g % 200) || ':' || g || '#1', 'sp-1', 'owner-1', CASE WHEN g = 1 THEN 'mach-target' ELSE 'mach-other' END, 'claude', 'alloc-' || g, 'owner-1', repeat('a', 64), 1, 1, 1, 1, '{}'::jsonb, now() FROM generate_series(1, 6000) g`);
+        await f2.client.query("VACUUM ANALYZE data.instances, data.run_agent_registrations, data.runs");
+        const waitSql = `SELECT i.channel_id,i.instance_id,NULLIF(r.metadata_json->>'wakeAwaitingMessageId','') AS awaiting_message_id
+          FROM data.instances i JOIN data.run_agent_registrations b ON b.run_id=i.run_id LEFT JOIN data.runs r ON r.run_id=i.run_id
+          WHERE i.rest_state IN ('sleeping','interrupted') AND i.rest_reason=$3 AND b.owner_user_id=$1 AND b.machine_id=$2 LIMIT 200`;
+        assert.deepEqual((await f2.client.query(waitSql, ["owner-1", "mach-target", "machine_offline"])).rows,
+          [{ channel_id: "ch-1", instance_id: "ch-1:1", awaiting_message_id: "msg-wake-1" }]);
+        await checkPlans(f2.client, waitSql, ["owner-1", "mach-target", "machine_offline"], {
+          name: "waiting_inst", noSeqScan: ["instances"], expectedIndexes: ["instances_waiting_rest_reason_idx"],
+        });
+      } finally {
+        await f2.close();
+      }
+    };
 
-      const workSql = `SELECT u.channel_id FROM (
-          SELECT run.run_id, run.channel_id, b.space_id FROM data.runs run
-          JOIN data.run_agent_registrations b ON b.run_id=run.run_id AND b.owner_user_id=run.owner_user_id
-          WHERE run.status IN ('exited','failed','stopped','cancelled') AND NOT EXISTS (SELECT 1 FROM data.registration_stop_intents s WHERE s.run_id=run.run_id) OFFSET 0
-        ) u JOIN data.channels c ON c.channel_id=u.channel_id AND c.space_id=u.space_id
-        LEFT JOIN data.instances i ON i.run_id=u.run_id AND i.channel_id=u.channel_id
-        LEFT JOIN data.agent_launches l ON l.run_id=u.run_id AND l.channel_id=u.channel_id WHERE i.run_id IS NOT NULL OR l.run_id IS NOT NULL`;
-      assert.deepEqual((await f4.client.query(workSql)).rows.map((r) => r.channel_id), ["ch-1"]);
-      await checkPlans(f4.client, workSql, [], { name: "channels_with_work_v9", modes: [false], noSeqScan: ["instances", "agent_launches"] });
-    } finally {
-      await f4.close();
-    }
+    const checkPageAgents = async () => {
+      // 3. page_links_open_discussions_idx and page_agents_v4.
+      const f3 = await isolatedPostgres("p21_page_agents");
+      const db = createAuthorityDatabase({ connectionString: f3.url.toString(), shardId: "shard-0" });
+      try {
+        const now = new Date();
+        const earlier = new Date(now.getTime() - 3600_000);
+        const later = new Date(now.getTime() + 60_000);
+        await f3.client.query(`
+          INSERT INTO control.postgres_shards (shard_id, state, capacity_class, created_at, updated_at) VALUES ('shard-0', 'active', 'test', now(), now()) ON CONFLICT DO NOTHING;
+          INSERT INTO control.space_placement (space_id, shard_id, placement_epoch, state, target_shard_id, plan_class, created_at, updated_at) VALUES ('sp-1', 'shard-0', 1, 'active', NULL, 'test', now(), now());
+          INSERT INTO data.spaces (space_id, owner_user_id, name, search_rank_sequence, version, metadata_json, created_at, updated_at) VALUES ('sp-1', 'u-1', 'Space 1', 'sp-1', 1, '{}', now(), now());
+          INSERT INTO data.space_members (space_id, user_id, role, version, created_at, updated_at) VALUES ('sp-1', 'u-1', 'owner', 1, now(), now());
+          INSERT INTO data.channels (channel_id, space_id, name, name_key, mode, search_rank_sequence, version, metadata_json, created_at, updated_at)
+          SELECT 'ch-' || g, 'sp-1', 'Channel ' || g, 'ch-' || g, 'open', 'ch-' || g, 1, '{}'::jsonb, now(), now() FROM generate_series(1, 400) g`);
+        const repo = new PostgresPageRepository(db);
+        const pageIds = [];
+        for (let g = 1; g <= 4; g++) {
+          pageIds.push((await repo.create({ requestId: `req-pg-${g}`, spaceId: "sp-1", principal: { kind: "user", id: "u-1" }, title: `Page ${g}`, body: `# Page ${g}\n` })).page.pageId);
+        }
+        await f3.client.query(`INSERT INTO data.runs (run_id, channel_id, owner_user_id, status, version, metadata_json, created_at, updated_at)
+          SELECT 'ch-' || ((g % 399) + 2) || ':' || g || '#1', 'ch-' || ((g % 399) + 2), 'u-1', 'exited', 1, '{}'::jsonb, $1, $1 FROM generate_series(1, 500) g`, [earlier]);
+        await f3.client.query(`INSERT INTO data.instances (instance_id, run_id, channel_id, channel_instance_id, status, rest_state, version, created_at, updated_at)
+          SELECT 'ch-' || ((g % 399) + 2) || ':' || g, 'ch-' || ((g % 399) + 2) || ':' || g || '#1', 'ch-' || ((g % 399) + 2), g, 'offline', 'sleeping', 1, $1, $1 FROM generate_series(1, 500) g`, [earlier]);
+        for (const q of [
+          "INSERT INTO data.agent_registrations (owner_user_id, machine_id, harness, version, created_at, updated_at) VALUES ('u-1', 'm-1', 'codex', 1, $1, $1)",
+          "INSERT INTO data.space_agent_registrations (space_id, owner_user_id, machine_id, harness, display_name, configuration_json, version, created_at, updated_at) VALUES ('sp-1', 'u-1', 'm-1', 'codex', 'codex', '{}'::jsonb, 1, $1, $1)",
+          "INSERT INTO data.runs (run_id, channel_id, owner_user_id, status, version, metadata_json, created_at, updated_at) VALUES ('ch-1:1#1', 'ch-1', 'u-1', 'running', 1, '{}'::jsonb, $1, $1)",
+          `INSERT INTO data.run_agent_registrations (run_id, space_id, owner_user_id, machine_id, harness, allocation_id, actor_user_id, authorization_digest, grant_revision, grant_execution_revision, policy_revision, policy_execution_revision, requested_json, created_at)
+           VALUES ('ch-1:1#1', 'sp-1', 'u-1', 'm-1', 'codex', 'alloc-1', 'u-1', repeat('a', 64), 1, 1, 1, 1, '{}'::jsonb, $1)`,
+          "INSERT INTO data.instances (instance_id, run_id, channel_id, channel_instance_id, status, version, created_at, updated_at) VALUES ('ch-1:1', 'ch-1:1#1', 'ch-1', 1, 'busy', 1, $1, $1)",
+        ]) {
+          await f3.client.query(q, [now]);
+        }
+        await f3.client.query(`INSERT INTO data.page_links (space_id, link_id, page_id, conversation_id, block_id, source, created_by_kind, created_by_id, created_at, anchor_json, resolved_at, last_seen_at)
+          SELECT 'sp-1', 'link-' || g, ($2::text[])[(g % 4) + 1], 'ch-' || ((g % 399) + 2), 'blk-' || g, CASE WHEN g % 2 = 0 THEN 'edit' ELSE 'read' END, 'agent', 'ch-' || ((g % 399) + 2) || ':1', $1,
+            CASE WHEN g <= 2 THEN '{"quote":"q"}'::jsonb ELSE NULL END, NULL, $1 FROM generate_series(1, 4000) g`, [earlier, pageIds]);
+        await f3.client.query(`INSERT INTO data.page_links (space_id, link_id, page_id, conversation_id, block_id, source, created_by_kind, created_by_id, created_at, last_seen_at)
+          VALUES ('sp-1', 'link-live-stale', $4, 'ch-1', 'blk-stale', 'edit', 'agent', 'ch-1:1', $1, $1),
+                 ('sp-1', 'link-live-fresh', $5, 'ch-1', 'blk-fresh', 'read', 'agent', 'ch-1:1', $2, $2),
+                 ('sp-1', 'link-live-edit', $5, 'ch-1', 'blk-edit', 'edit', 'agent', 'ch-1:1', $3, $3)`, [earlier, later, now, pageIds[0], pageIds[1]]);
+        await f3.client.query(`INSERT INTO data.page_cursor_trail (space_id, event_id, page_id, conversation_id, block_id, actor_kind, actor_id, verb, scope, created_at)
+          SELECT 'sp-1', 'ev-' || g, ($2::text[])[(g % 4) + 1], 'ch-' || ((g % 399) + 2), 'blk-' || g, 'agent', 'ch-' || ((g % 399) + 2) || ':' || ((g % 500) + 1), 'editing', 'section', $1 FROM generate_series(1, 4000) g`, [earlier, pageIds]);
+        await f3.client.query(`INSERT INTO data.page_cursor_trail (space_id, event_id, page_id, conversation_id, block_id, actor_kind, actor_id, verb, scope, created_at)
+          VALUES ('sp-1', 'ev-live-unlinked', $2, 'ch-1', 'blk-3', 'agent', 'ch-1:1', 'editing', 'section', $1),
+                 ('sp-1', 'ev-live-active', $3, 'ch-1', 'blk-4', 'agent', 'ch-1:1', 'reading', 'section', $1)`, [later, pageIds[2], pageIds[3]]);
+        await f3.client.query("INSERT INTO data.page_unlinks (space_id, conversation_id, page_id, unlinked_by_kind, unlinked_by_id, unlinked_at) VALUES ('sp-1', 'ch-1', $2, 'user', 'u-1', $1)", [later, pageIds[2]]);
+        await f3.client.query("VACUUM ANALYZE data.page_links, data.page_cursor_trail, data.instances, data.runs, data.channels");
+
+        const byPage = new Map((await repo.agentsOnPages({ requestId: "req-pa", spaceId: "sp-1", principal: { kind: "user", id: "u-1" } })).pages.map((p) => [p.pageId, p]));
+        assert.deepEqual([byPage.get(pageIds[0])?.agents.length ?? 0, byPage.get(pageIds[2])?.agents.length ?? 0, byPage.get(pageIds[1])?.discussions.length], [0, 0, 1]);
+        assert.deepEqual(byPage.get(pageIds[1])?.agents.map((a) => [a.conversationId, a.blockId, a.activity]), [["ch-1", "blk-edit", "editing"]]);
+        assert.deepEqual(byPage.get(pageIds[3])?.agents.map((a) => [a.conversationId, a.blockId, a.activity]), [["ch-1", "blk-4", "viewing"]]);
+
+        await checkPlans(f3.client, `SELECT pl.page_id, pl.conversation_id, max(pl.last_seen_at) AS seen FROM data.page_links pl
+          JOIN data.channels c ON c.space_id=pl.space_id AND c.channel_id=pl.conversation_id
+          WHERE pl.space_id=$1 AND pl.anchor_json IS NOT NULL AND pl.resolved_at IS NULL GROUP BY pl.page_id, pl.conversation_id ORDER BY seen DESC LIMIT 1000`,
+        ["sp-1"], { name: "open_disc", noSeqScan: ["page_links"], expectedIndexes: ["page_links_open_discussions_idx"] });
+
+        await checkPlans(f3.client, `WITH live_channels AS MATERIALIZED (
+            SELECT c.channel_id, MIN(i.created_at) AS earliest_live_created_at FROM data.instances i
+            JOIN data.runs r ON r.run_id=i.run_id AND r.channel_id=i.channel_id JOIN data.channels c ON c.channel_id=i.channel_id AND c.space_id=$1
+            WHERE i.status IN ('online','busy','idle') AND r.status IN ('running','stopping') GROUP BY c.channel_id
+          ) SELECT DISTINCT ON (src.page_id, src.conversation_id) src.page_id, src.conversation_id, src.block_id, src.last_seen_at, src.source FROM (
+            SELECT pl.page_id, pl.conversation_id, pl.block_id, pl.last_seen_at, pl.source FROM live_channels lc
+              JOIN data.page_links pl ON pl.space_id=$1 AND pl.conversation_id=lc.channel_id WHERE pl.source IN ('read','edit') AND pl.last_seen_at>=lc.earliest_live_created_at
+            UNION ALL
+            SELECT t.page_id, t.conversation_id, t.block_id, t.created_at AS last_seen_at, CASE WHEN t.verb='editing' THEN 'edit' ELSE 'read' END AS source FROM live_channels lc
+              JOIN data.page_cursor_trail t ON t.space_id=$1 AND t.conversation_id=lc.channel_id
+              WHERE t.actor_kind='agent' AND t.verb IN ('reading','editing') AND t.created_at>=lc.earliest_live_created_at
+                AND NOT EXISTS (SELECT 1 FROM data.page_unlinks u WHERE u.space_id=t.space_id AND u.conversation_id=t.conversation_id AND u.page_id=t.page_id)
+          ) src ORDER BY src.page_id, src.conversation_id, CASE WHEN src.source='edit' THEN 0 ELSE 1 END, src.last_seen_at DESC LIMIT 1000`,
+        ["sp-1"], { name: "page_agents_v4", modes: [false], noSeqScan: ["page_links", "page_cursor_trail"] });
+      } finally {
+        await db.close?.();
+        await f3.close();
+      }
+    };
+
+    const checkCoordStop = async () => {
+      // 4. coordinator stop_due and channels_with_work terminal queries.
+      const f4 = await isolatedPostgres("p21_coord_stop");
+      try {
+        await f4.client.query(`
+          INSERT INTO data.agent_registrations (owner_user_id, machine_id, harness, version, created_at, updated_at) VALUES ('u-1', 'mach-1', 'claude', 1, now(), now());
+          INSERT INTO data.space_agent_registrations (space_id, owner_user_id, machine_id, harness, display_name, configuration_json, version, created_at, updated_at) VALUES ('sp-1', 'u-1', 'mach-1', 'claude', 'claude', '{}'::jsonb, 1, now(), now());
+          INSERT INTO data.channels (channel_id, space_id, name, name_key, mode, search_rank_sequence, version, metadata_json, created_at, updated_at)
+          SELECT 'ch-' || g, 'sp-1', 'Channel ' || g, 'ch-' || g, 'open', 'ch-' || g, 1, '{}'::jsonb, now(), now() FROM generate_series(1, 200) g;
+          INSERT INTO data.runs (run_id, channel_id, owner_user_id, status, version, metadata_json, created_at, updated_at)
+          SELECT (CASE WHEN g <= 150 THEN 'ch-1' ELSE 'ch-' || ((g % 199) + 2) END) || ':' || g || '#1', CASE WHEN g <= 150 THEN 'ch-1' ELSE 'ch-' || ((g % 199) + 2) END,
+            'u-1', 'exited', 1, '{}'::jsonb, now() - (g || ' seconds')::interval, now() - (g || ' seconds')::interval FROM generate_series(1, 5000) g;
+          INSERT INTO data.run_agent_registrations (run_id, space_id, owner_user_id, machine_id, harness, allocation_id, actor_user_id, authorization_digest, grant_revision, grant_execution_revision, policy_revision, policy_execution_revision, requested_json, created_at)
+          SELECT (CASE WHEN g <= 150 THEN 'ch-1' ELSE 'ch-' || ((g % 199) + 2) END) || ':' || g || '#1', 'sp-1', 'u-1', 'mach-1', 'claude', 'alloc-' || g, 'u-1', repeat('a', 64), 1, 1, 1, 1, '{}'::jsonb, now() FROM generate_series(1, 5000) g;
+          INSERT INTO data.instances (instance_id, run_id, channel_id, channel_instance_id, status, version, created_at, updated_at)
+          SELECT (CASE WHEN g <= 150 THEN 'ch-1' ELSE 'ch-' || ((g % 199) + 2) END) || ':' || g, (CASE WHEN g <= 150 THEN 'ch-1' ELSE 'ch-' || ((g % 199) + 2) END) || ':' || g || '#1', CASE WHEN g <= 150 THEN 'ch-1' ELSE 'ch-' || ((g % 199) + 2) END, g, 'offline', 1, now(), now() FROM generate_series(1, 5000) g;
+          INSERT INTO data.agent_launches (launch_id, space_id, channel_id, trigger_id, launch_kind, owner_user_id, run_id, instance_id, execution_key, control_id, machine_id, state, spawn_payload_json, attempt, next_attempt_at, retryable, daemon_offline, version, created_at, updated_at)
+          SELECT 'launch-' || g, 'sp-1', CASE WHEN g <= 150 THEN 'ch-1' ELSE 'ch-' || ((g % 199) + 2) END, 'trig-' || g, 'message', 'u-1',
+            (CASE WHEN g <= 150 THEN 'ch-1' ELSE 'ch-' || ((g % 199) + 2) END) || ':' || g || '#1', (CASE WHEN g <= 150 THEN 'ch-1' ELSE 'ch-' || ((g % 199) + 2) END) || ':' || g,
+            'exec-' || g, 'ctrl-' || g, 'mach-1', 'connected', '{}'::jsonb, 0, now(), false, false, 1, now(), now() FROM generate_series(1, 5000) g;
+          INSERT INTO data.registration_stop_intents (run_id, space_id, owner_user_id, machine_id, harness, instance_id, channel_id, execution_key, allocation_id, reason_code, control_id, state, created_at, completed_at)
+          SELECT (CASE WHEN g <= 150 THEN 'ch-1' ELSE 'ch-' || ((g % 199) + 2) END) || ':' || g || '#1', 'sp-1', 'u-1', 'mach-1', 'claude',
+            (CASE WHEN g <= 150 THEN 'ch-1' ELSE 'ch-' || ((g % 199) + 2) END) || ':' || g, CASE WHEN g <= 150 THEN 'ch-1' ELSE 'ch-' || ((g % 199) + 2) END,
+            'exec-' || g, 'alloc-' || g, 'registration_run_terminal', 'stop-' || g, 'completed', now(), now() FROM generate_series(2, 5000) g`);
+        await f4.client.query("VACUUM ANALYZE data.channels, data.runs, data.run_agent_registrations, data.instances, data.agent_launches, data.registration_stop_intents");
+        const stopDueSql = `SELECT MIN(u.updated_at) AS stop_due FROM (
+            SELECT run.run_id, run.channel_id, run.owner_user_id, run.updated_at FROM data.runs run
+            WHERE run.channel_id=$1 AND run.status IN ('exited','failed','stopped','cancelled') AND NOT EXISTS (SELECT 1 FROM data.registration_stop_intents s WHERE s.run_id=run.run_id) OFFSET 0
+          ) u JOIN data.run_agent_registrations b ON b.run_id=u.run_id AND b.owner_user_id=u.owner_user_id JOIN data.channels c ON c.channel_id=u.channel_id AND c.space_id=b.space_id
+          WHERE EXISTS (SELECT 1 FROM data.instances i WHERE i.run_id=u.run_id AND i.channel_id=$1) OR EXISTS (SELECT 1 FROM data.agent_launches l WHERE l.run_id=u.run_id AND l.channel_id=$1)`;
+        assert.ok((await f4.client.query(stopDueSql, ["ch-1"])).rows[0]?.stop_due);
+        await checkPlans(f4.client, stopDueSql, ["ch-1"], { name: "stop_due_v9", noSeqScan: ["instances", "agent_launches"] });
+
+        const workSql = `SELECT u.channel_id FROM (
+            SELECT run.run_id, run.channel_id, b.space_id FROM data.runs run
+            JOIN data.run_agent_registrations b ON b.run_id=run.run_id AND b.owner_user_id=run.owner_user_id
+            WHERE run.status IN ('exited','failed','stopped','cancelled') AND NOT EXISTS (SELECT 1 FROM data.registration_stop_intents s WHERE s.run_id=run.run_id) OFFSET 0
+          ) u JOIN data.channels c ON c.channel_id=u.channel_id AND c.space_id=u.space_id
+          LEFT JOIN data.instances i ON i.run_id=u.run_id AND i.channel_id=u.channel_id
+          LEFT JOIN data.agent_launches l ON l.run_id=u.run_id AND l.channel_id=u.channel_id WHERE i.run_id IS NOT NULL OR l.run_id IS NOT NULL`;
+        assert.deepEqual((await f4.client.query(workSql)).rows.map((r) => r.channel_id), ["ch-1"]);
+        await checkPlans(f4.client, workSql, [], { name: "channels_with_work_v9", modes: [false], noSeqScan: ["instances", "agent_launches"] });
+      } finally {
+        await f4.close();
+      }
+    };
+
+    await Promise.all([checkLaunchIntents(), checkWaitingInstances(), checkPageAgents(), checkCoordStop()]);
   });
 
   integration("0326 live timeline heads, hot probes, outline filter, harness actions, content_refs, and textTaskWatermark plans stay bounded", async () => {
@@ -544,16 +555,78 @@ describe("index and migration postgres", { concurrency: 2 }, () => {
     }
   });
 
-  integration("migration index drift guard and daemon open-work index plans", async () => {
+  integration("migration index drift guard, 0253 drop automations, and daemon open-work index plans", async () => {
+    const DROP_AUTOMATIONS_ID = "0253_contract_drop_automations";
+    const manifest = await loadMigrationManifest();
+    const targetMigration = manifest.find(({ id }) => id === DROP_AUTOMATIONS_ID);
+    assert.ok(targetMigration);
     const isolated = await isolatedPostgres("index_drift", { migrate: false });
-    const { client, role } = isolated;
+    const { role } = isolated;
+    let client = isolated.client;
+    const isolatedDbName = isolated.url.pathname.slice(1);
+    const tplName = `drop_auto_tpl_${randomUUID().replaceAll("-", "")}`;
+    const admin = new Client({ connectionString });
+    await admin.connect();
+    let tplCreated = false;
+    let dropAutomationsCheck = null;
     try {
       const readIndexes = async () => new Map((await client.query(`SELECT i.relname AS indexname, n.nspname || '.' || c.relname AS relation
         FROM pg_index x JOIN pg_class c ON c.oid = x.indrelid JOIN pg_class i ON i.oid = x.indexrelid JOIN pg_namespace n ON n.oid = c.relnamespace
         WHERE n.nspname IN ('control', 'data') AND c.relkind IN ('r', 'm', 'p') AND i.relkind IN ('i', 'I')`)).rows.map((r) => [r.indexname, r.relation]));
       const lost = new Map();
       let before = new Map();
-      for (const migration of await loadMigrationManifest()) {
+      for (const migration of manifest) {
+        if (migration.id === DROP_AUTOMATIONS_ID) {
+          // Snapshot the exact pre-0253 schema once during the forward pass
+          // instead of replaying migrations 0000..0252 from scratch.
+          await client.end();
+          await admin.query(`CREATE DATABASE ${tplName} TEMPLATE ${isolatedDbName}`);
+          tplCreated = true;
+          client = new Client({ connectionString: isolated.url.toString() });
+          await client.connect();
+          dropAutomationsCheck = (async () => {
+            const cloneAdmin = new Client({ connectionString });
+            await cloneAdmin.connect();
+            try {
+              const relations = async (c) => (await c.query(`SELECT to_regclass('data.automations') AS automations,
+                to_regclass('data.automation_occurrences') AS occurrences, to_regclass('data.automation_occurrence_runs') AS runs,
+                to_regprocedure('data.automation_occurrence_conversation_id(text)') AS conversation`)).rows[0];
+              for (const [shouldDrop, rows] of [
+                [false, [["paused", false, false], ["running", true, false]]],
+                [true, [["paused", false, false], ["detached", true, true]]],
+              ]) {
+                const cloneName = `drop_auto_${randomUUID().replaceAll("-", "")}`;
+                await cloneAdmin.query(`CREATE DATABASE ${cloneName} TEMPLATE ${tplName}`);
+                const cloneUrl = new URL(connectionString);
+                cloneUrl.pathname = `/${cloneName}`;
+                const cloneClient = new Client({ connectionString: cloneUrl.toString() });
+                await cloneClient.connect();
+                try {
+                  for (const [id, enabled, detached] of rows) {
+                    await cloneClient.query("INSERT INTO data.automations (automation_id,owner_user_id,channel_id,next_run_at,enabled,version,payload_json,page_id,detached_at,created_at,updated_at) VALUES ($1,'owner','channel',now(),$2,1,'{}','page',$3,now(),now())",
+                      [id, enabled, detached ? new Date() : null]);
+                    await cloneClient.query("INSERT INTO data.automation_occurrences (occurrence_id,automation_id,automation_version,owner_user_id,scheduled_for,status,attempts,next_attempt_at,control_id,created_at,updated_at,finished_at) VALUES ($1,$2,1,'owner',now(),'dispatched',1,now(),$1,now(),now(),now())", [`${id}:occurrence`, id]);
+                  }
+                  if (shouldDrop) {
+                    assert.equal(await applyMigration(cloneClient, targetMigration, "fixture", role), true);
+                    assert.deepEqual(await relations(cloneClient), { automations: null, occurrences: null, runs: null, conversation: null });
+                    assert.equal((await cloneClient.query("SELECT count(*)::int AS n FROM control.schema_migrations WHERE migration_id=$1", [DROP_AUTOMATIONS_ID])).rows[0].n, 1);
+                  } else {
+                    await assert.rejects(applyMigration(cloneClient, targetMigration, "fixture", role), (e) => e.code === "55006" && Boolean(e.message.match(/1 Automation\(s\) are still enabled/u)));
+                    assert.equal((await cloneClient.query("SELECT count(*)::int AS n FROM data.automations")).rows[0].n, 2);
+                    assert.ok(Object.values(await relations(cloneClient)).every(Boolean));
+                    assert.equal((await cloneClient.query("SELECT count(*)::int AS n FROM control.schema_migrations WHERE migration_id=$1", [DROP_AUTOMATIONS_ID])).rows[0].n, 0);
+                  }
+                } finally {
+                  await cloneClient.end();
+                  await cloneAdmin.query(`DROP DATABASE ${cloneName}`);
+                }
+              }
+            } finally {
+              await cloneAdmin.end();
+            }
+          })();
+        }
         await applyMigration(client, migration, "fixture", role);
         const after = await readIndexes();
         for (const [name, relation] of before) {
@@ -582,61 +655,14 @@ describe("index and migration postgres", { concurrency: 2 }, () => {
         const walk = function* (n) { yield n; for (const c of n.Plans ?? []) yield* walk(c); };
         assert.deepEqual([...walk(plan)].filter((n) => n["Node Type"] === "Seq Scan").map((n) => n["Relation Name"]), [], query);
       }
+      assert.ok(dropAutomationsCheck);
+      await dropAutomationsCheck;
     } finally {
+      if (dropAutomationsCheck) await dropAutomationsCheck.catch(() => {});
+      if (tplCreated) await admin.query(`DROP DATABASE ${tplName}`).catch(() => {});
+      await admin.end().catch(() => {});
+      if (client !== isolated.client) await client.end().catch(() => {});
       await isolated.close();
-    }
-  });
-
-  integration("0253 drop automations migration refuses active automations and drops storage when idle", async () => {
-    const MIGRATION = "0253_contract_drop_automations";
-    const manifest = await loadMigrationManifest();
-    const targetMigration = manifest.find(({ id }) => id === MIGRATION);
-    assert.ok(targetMigration);
-    const tpl = await isolatedPostgres("drop_automations_tpl", { migrate: false });
-    const admin = new Client({ connectionString });
-    await admin.connect();
-    try {
-      for (const m of manifest.slice(0, manifest.indexOf(targetMigration))) await applyMigration(tpl.client, m, "fixture", tpl.role);
-      await tpl.client.end();
-      const tplName = tpl.url.pathname.slice(1);
-      const relations = async (c) => (await c.query(`SELECT to_regclass('data.automations') AS automations,
-        to_regclass('data.automation_occurrences') AS occurrences, to_regclass('data.automation_occurrence_runs') AS runs,
-        to_regprocedure('data.automation_occurrence_conversation_id(text)') AS conversation`)).rows[0];
-
-      for (const [shouldDrop, rows] of [
-        [false, [["paused", false, false], ["running", true, false]]],
-        [true, [["paused", false, false], ["detached", true, true]]],
-      ]) {
-        const cloneName = `drop_auto_${randomUUID().replaceAll("-", "")}`;
-        await admin.query(`CREATE DATABASE ${cloneName} TEMPLATE ${tplName}`);
-        const cloneUrl = new URL(connectionString);
-        cloneUrl.pathname = `/${cloneName}`;
-        const client = new Client({ connectionString: cloneUrl.toString() });
-        await client.connect();
-        try {
-          for (const [id, enabled, detached] of rows) {
-            await client.query("INSERT INTO data.automations (automation_id,owner_user_id,channel_id,next_run_at,enabled,version,payload_json,page_id,detached_at,created_at,updated_at) VALUES ($1,'owner','channel',now(),$2,1,'{}','page',$3,now(),now())",
-              [id, enabled, detached ? new Date() : null]);
-            await client.query("INSERT INTO data.automation_occurrences (occurrence_id,automation_id,automation_version,owner_user_id,scheduled_for,status,attempts,next_attempt_at,control_id,created_at,updated_at,finished_at) VALUES ($1,$2,1,'owner',now(),'dispatched',1,now(),$1,now(),now(),now())", [`${id}:occurrence`, id]);
-          }
-          if (shouldDrop) {
-            assert.equal(await applyMigration(client, targetMigration, "fixture", tpl.role), true);
-            assert.deepEqual(await relations(client), { automations: null, occurrences: null, runs: null, conversation: null });
-            assert.equal((await client.query("SELECT count(*)::int AS n FROM control.schema_migrations WHERE migration_id=$1", [MIGRATION])).rows[0].n, 1);
-          } else {
-            await assert.rejects(applyMigration(client, targetMigration, "fixture", tpl.role), (e) => e.code === "55006" && Boolean(e.message.match(/1 Automation\(s\) are still enabled/u)));
-            assert.equal((await client.query("SELECT count(*)::int AS n FROM data.automations")).rows[0].n, 2);
-            assert.ok(Object.values(await relations(client)).every(Boolean));
-            assert.equal((await client.query("SELECT count(*)::int AS n FROM control.schema_migrations WHERE migration_id=$1", [MIGRATION])).rows[0].n, 0);
-          }
-        } finally {
-          await client.end();
-          await admin.query(`DROP DATABASE ${cloneName}`);
-        }
-      }
-    } finally {
-      await admin.end();
-      await tpl.close();
     }
   });
 
@@ -855,7 +881,7 @@ describe("index and migration postgres", { concurrency: 2 }, () => {
       await disconnected;
     }
 
-    const leak = await isolatedPostgres("fixture_leak", { migrate: false, runtimeRole: false });
+    const leak = await isolatedPostgres("fixture_leak", { migrate: false, runtimeRole: false, drainTimeoutMs: 250 });
     const leaked = new Client({ connectionString: leak.url.toString() });
     await leaked.connect();
     const admin = new Client({ connectionString });

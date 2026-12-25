@@ -32,34 +32,18 @@ import type {
 } from "./authority-runtime.js";
 import type { AgentLifetime } from "./authority-identity.js";
 
-import "./agent-presets.js";
 import type { AutoLaunchTags } from "./agent-auto-mention.js";
 import type { OpaqueErrorCode, OpaqueFailureReason } from "./opaque-error-code.js";
 import { encodeMbtSentinelJson, unshieldLoneSurrogatesInValue } from "./plain-record.js";
 
-export {
-  AGENT_PRESETS,
-  REFUSED_AGENT_HARNESSES,
-  agentAccessGrant,
-  agentAccessModes,
-  REGISTRATION_ACCESS_ASK_CAPABILITY,
-  REGISTRATION_ACCESS_ASK_CODEX_CAPABILITY,
-  registrationAccessAskCapability,
-  agentHarnessSpec,
-  agentLaunchExecutable,
-  withMachineSpawnHarness,
-  agentPresetById,
-  agentPresetForLauncher,
-  normalizeAgentPresetRuntime,
-  refusedAgentHarness,
-  refusedAgentHarnessMessage,
-  type AgentAccessGrant,
-  type AgentAccessMode,
-  type AgentHarnessSpec,
-  type AgentPreset,
-  type AgentPresetBackend,
-  type AgentPresetId,
-  type RefusedAgentHarness,
+export type {
+  AgentAccessGrant,
+  AgentAccessMode,
+  AgentHarnessSpec,
+  AgentPreset,
+  AgentPresetBackend,
+  AgentPresetId,
+  RefusedAgentHarness,
 } from "./agent-presets.js";
 
 export function agentAvatarUrlFromMetadata(

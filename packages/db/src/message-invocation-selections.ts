@@ -1,5 +1,7 @@
-import { agentPresetForLauncher, createInstanceMentions, deriveHarnessInvocationSelections, digestCanonicalCloneCborV1,
-  parseAgentInvocationSelections, summonMentions, type AgentInvocationSelections, type AgentInvocationTarget } from "@xmatrix/protocol";
+import { agentInvocationSelectionWireOk, agentPresetForLauncher, createInstanceMentions,
+  deriveHarnessInvocationSelections, digestCanonicalCloneCborV1, operationalMentionContext,
+  parseAgentInvocationSelections, summonMentions, type AgentInvocationSelection,
+  type AgentInvocationSelections, type AgentInvocationTarget } from "@xmatrix/protocol";
 import type { DatabaseTransaction } from "./contracts.js";
 import { requireChannelCapability } from "./channel-capability-policy.js";
 import { MessageAuthorityError } from "./message-authority-error.js";
@@ -78,6 +80,61 @@ export function messageSummons(body: string): boolean {
   return summonMentions(body).length > 0;
 }
 
+/**
+ * Re-anchor previously authorized picker `selections` against an edited message body.
+ * Matches exact selection text against operational spans in order (greedy earliest
+ * non-overlapping match per surviving occurrence, verified through `agentInvocationSelectionWireOk`
+ * and `parseAgentInvocationSelections`) so live-typing edits around a picker-bound summon
+ * keep its exact target binding without leaving a stale `sourceRevision` / `sourceBodyHash`.
+ */
+export function reanchorInvocationSelections(
+  previousSelections: unknown,
+  nextBodyText: string,
+  source: { spaceId: string; bodyHash: string; revision: number },
+): AgentInvocationSelections | undefined {
+  if (!previousSelections || typeof previousSelections !== "object" || Array.isArray(previousSelections)) {
+    return undefined;
+  }
+  const rawList = (previousSelections as { selections?: unknown }).selections;
+  if (!Array.isArray(rawList) || rawList.length === 0) return undefined;
+  const context = operationalMentionContext(nextBodyText);
+  const reanchored: AgentInvocationSelection[] = [];
+  let cursor = 0;
+  for (const item of rawList) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const text = (item as { text?: unknown }).text;
+    const target = (item as { target?: unknown }).target as AgentInvocationTarget | undefined;
+    if (typeof text !== "string" || !text || !target) continue;
+    let searchFrom = cursor;
+    let matchedStart = -1;
+    while (searchFrom <= nextBodyText.length - text.length) {
+      const idx = nextBodyText.indexOf(text, searchFrom);
+      if (idx < 0) break;
+      const candidate = { start: idx, end: idx + text.length, text };
+      if (agentInvocationSelectionWireOk(nextBodyText, candidate, undefined, context)) {
+        matchedStart = idx;
+        break;
+      }
+      searchFrom = idx + 1;
+    }
+    if (matchedStart < 0) continue;
+    reanchored.push({ start: matchedStart, end: matchedStart + text.length, text, target });
+    cursor = matchedStart + text.length;
+    if (reanchored.length >= 32) break;
+  }
+  if (!reanchored.length) return undefined;
+  try {
+    return parseAgentInvocationSelections({
+      schemaVersion: 1,
+      sourceRevision: source.revision,
+      sourceBodyHash: source.bodyHash,
+      selections: reanchored,
+    }, { ...source, body: nextBodyText });
+  } catch {
+    return undefined;
+  }
+}
+
 /** Authorizes edit-time invocation selections/summons and builds the persisted
  * `agent_invocation_targets_json` envelope shared by single-block and document-patch edits. */
 export async function prepareEditInvocationTargetsJson(
@@ -91,9 +148,14 @@ export async function prepareEditInvocationTargetsJson(
     nextBodyText: string;
     launch?: boolean;
     invocationSelections?: unknown;
+    existingTargetsJson?: unknown;
   },
 ): Promise<string | undefined> {
   const { spaceId, channelId, principal, entityVersion, bodyHash, nextBodyText } = input;
+  const existing = input.existingTargetsJson && typeof input.existingTargetsJson === "object"
+    && !Array.isArray(input.existingTargetsJson)
+    ? input.existingTargetsJson as { selections?: unknown; launch?: unknown; targets?: unknown; editorUserId?: unknown }
+    : undefined;
   let authorizedSelections: AgentInvocationSelections | undefined;
   if (input.invocationSelections !== undefined) {
     const normalizedSelections = input.invocationSelections && typeof input.invocationSelections === "object" && !Array.isArray(input.invocationSelections)
@@ -103,19 +165,33 @@ export async function prepareEditInvocationTargetsJson(
       spaceId, channelId, principal, body: nextBodyText, bodyHash,
       revision: entityVersion, selections: normalizedSelections,
     });
+  } else if (existing?.selections !== undefined) {
+    authorizedSelections = reanchorInvocationSelections(existing.selections, nextBodyText, {
+      spaceId, bodyHash, revision: entityVersion,
+    });
   }
   const wantsLaunch = principal.kind === "user" && input.launch === true && (
     authorizedSelections !== undefined || messageSummons(nextBodyText)
   );
-  if (wantsLaunch && authorizedSelections === undefined) {
+  if (wantsLaunch && input.invocationSelections === undefined && existing?.launch !== true) {
     await requireChannelCapability(tx, {
       spaceId, channelId, principal, capability: "runtime_new_work", error: invocationCapError,
     });
   }
-  if (!wantsLaunch) return undefined;
+  const preservedLaunch = wantsLaunch || (
+    existing?.launch === true && (authorizedSelections !== undefined || messageSummons(nextBodyText))
+  );
+  const hadExistingSelections = existing?.selections !== undefined;
+  if (!preservedLaunch && !hadExistingSelections) return undefined;
   return JSON.stringify(compact({
-    entityVersion, bodyHash, targets: [], selections: authorizedSelections,
-    launch: true, editorUserId: principal.id,
+    entityVersion,
+    bodyHash,
+    targets: Array.isArray(existing?.targets) ? existing.targets : [],
+    selections: authorizedSelections,
+    ...(preservedLaunch ? { launch: true } : {}),
+    ...(principal.kind === "user" && wantsLaunch
+      ? { editorUserId: principal.id }
+      : typeof existing?.editorUserId === "string" ? { editorUserId: existing.editorUserId } : {}),
   }));
 }
 

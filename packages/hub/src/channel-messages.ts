@@ -2,7 +2,7 @@ import * as mbt from "#mbt/message_authority";
 import { shieldJson, shieldText, unshieldValue } from "./mbt-json";
 import { publishDocumentCommentsChanged } from "./channel-live-judgment";
 import {
-  MessageAuthorityError, PostgresNornProgramRepository, XMATRIX_SYSTEM_AUTHOR_ID,
+  ControlError, MessageAuthorityError, PostgresNornProgramRepository, XMATRIX_SYSTEM_AUTHOR_ID,
   type AuthorityDatabase, type DatabaseTransaction, type MessageLiveRouting,
   type PostgresMessagePlacement, type ResolvedMessageWorkTarget,
 } from "@xmatrix/db";
@@ -10,10 +10,11 @@ import {
   addressesInstance, channelInstanceAddress, computeEditCursorSpan, diffBirthplaceSummonDelta,
   hasBirthplaceDeclarationCandidates, isChannelResidentInstance, isNonDocumentRuntimeRecord,
   messagePublicationEvidence, parseConnectorInvocation, parseMessageInteraction, plainRecord,
-  SYSTEM_ANNOTATION_AUTHOR, type BirthplaceLiveInstance, type BlockEvaluationTraceRecord,
+  summonMentions, SYSTEM_ANNOTATION_AUTHOR, type BirthplaceLiveInstance, type BlockEvaluationTraceRecord,
   type CommandResultInterrupt, type ObservabilityEvent,
 } from "@xmatrix/protocol";
 import { dispatchRegistrationLaunchesAfterMessage, type MessageLaunchRejection } from "./registration-launch-dispatch";
+import { reconcileMessageSummonsAfterEdit } from "./message-summon-reconcile";
 import { blockWorkFields, wakeRestingAgentsForBlockChange, type BlockWorkAudience } from "./unified-block-wake";
 import { planDocumentWork as planDocumentWorkPolicy } from "./document-work-dispatch";
 import { captureServerErrorDiagnostic } from "./server-error-diagnostic";
@@ -207,6 +208,15 @@ async function dispatchEditAddedSummons(
     readonly newSummons: readonly string[]; readonly ensurePresence: () => Promise<Awaited<ReturnType<typeof resolveEditPresence>>>;
   },
 ): Promise<MessageLaunchRejection[]> {
+  const durableRejected = await reconcileMessageSummonsAfterEdit(env, {
+    channelId: input.channelId,
+    messageId: input.messageId,
+  }).catch((error: unknown) => {
+    captureServerErrorDiagnostic("edit_message.durable_summon_reconcile", error, { channelId: input.channelId, messageId: input.messageId });
+    return null;
+  });
+  if (durableRejected !== null) return durableRejected;
+  if (input.newSummons.length === 0) return [];
   let launchableSummons: readonly string[] = input.newSummons;
   if (hasBirthplaceDeclarationCandidates(input.prevBody)) {
     const born = await runtimeRepository(env).listBirthplaceInstances({
@@ -236,6 +246,10 @@ async function dispatchEditAddedSummons(
     env, channelId: input.channelId, messageId: input.messageId, body: input.editedBody,
     actorUserId: input.actorUserId, sourceRevision: input.entityVersion, allowedSummonTexts: [...launchableSummons],
   }).catch((error: unknown) => {
+    if (error instanceof ControlError && (error.code === "invocation_selection_stale" || error.code === "invocation_source_unavailable")) {
+      console.warn("Edit-added registration launch dispatch skipped because invocation source changed", { channelId: input.channelId, messageId: input.messageId, code: error.code });
+      return undefined;
+    }
     captureServerErrorDiagnostic("edit_message.agent_launch_dispatch", error, { channelId: input.channelId, messageId: input.messageId });
     return undefined;
   });
@@ -336,7 +350,7 @@ export async function channelMessageCommand(
       let presencePromise: Promise<typeof presence> | null = null;
       const ensurePresence = () => presence !== undefined ? Promise.resolve(presence) : (presencePromise ??= resolveEditPresence(env, channelId, scope).then((r) => (presence = r)));
       const postWakeTasks: Promise<unknown>[] = [maybeFanoutEditedChannelBlock(env, fanoutSpaceId, edited), notifyLiveChannelDocumentSessionExternalSync(env, channelId)];
-      if (!ctx.skipLaunchDispatch && newSummons.length > 0 && ctx.actorUserId && ctx.editedMessageId) {
+      if (!ctx.skipLaunchDispatch && ctx.actorUserId && ctx.editedMessageId && (newSummons.length > 0 || summonMentions(ctx.editedBody).length > 0 || input.invocationSelections !== undefined)) {
         postWakeTasks.push(
           dispatchEditAddedSummons(env, {
             channelId, messageId: ctx.editedMessageId, entityVersion: ctx.entityVersion,
@@ -479,7 +493,7 @@ export async function deliverDocumentPatchBatchSideEffects(
   ];
   for (const entry of postPlan.editPostCommits) {
     const newSummons = addedSummonTexts(entry.previousBody, entry.body);
-    if (options?.skipLaunchDispatch !== true && newSummons.length > 0) {
+    if (options?.skipLaunchDispatch !== true && (newSummons.length > 0 || summonMentions(entry.body).length > 0)) {
       postTasks.push(
         dispatchEditAddedSummons(env, {
           channelId, messageId: entry.messageId, entityVersion: entry.entityVersion,

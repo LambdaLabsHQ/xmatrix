@@ -44,6 +44,7 @@ export interface MessageRow extends QueryResultRow {
   sender_snapshot_digest: string | null;
   record_digest: string | null;
   record_encoded_bytes: string | number | null;
+  agent_invocation_targets_json?: unknown;
 }
 
 /**

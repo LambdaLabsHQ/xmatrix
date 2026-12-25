@@ -117,8 +117,26 @@ export function canonicalEditWakeMentionScope(
   );
 }
 
-function extractSummonPhrases(body: string): string[] {
+export function extractSummonPhrases(body: string): string[] {
   return summonMentions(body).map((mention) => body.slice(mention.start, selectionLaunchConditions(body, mention).end));
+}
+
+export function survivingSummonTexts(attempted: readonly string[], latest: readonly string[]): string[] {
+  const remaining = new Map<string, number>();
+  for (const phrase of latest) {
+    const key = phrase.trim().toLowerCase();
+    if (key) remaining.set(key, (remaining.get(key) ?? 0) + 1);
+  }
+  const surviving: string[] = [];
+  for (const phrase of attempted) {
+    const key = phrase.trim().toLowerCase();
+    const count = remaining.get(key) ?? 0;
+    if (count > 0) {
+      remaining.set(key, count - 1);
+      surviving.push(phrase);
+    }
+  }
+  return surviving;
 }
 
 export function addedSummonTexts(previousBody: string, nextBody: string): string[] {

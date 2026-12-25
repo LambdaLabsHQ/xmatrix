@@ -45,6 +45,7 @@ export const MOVABLE_SPACE_TABLES = Object.freeze([
   "message_mutations",
   "message_reactions",
   "message_sequence_reservations",
+  "message_summon_dispatches",
   "messages",
   "agent_inbox",
   "block_evaluation_traces",

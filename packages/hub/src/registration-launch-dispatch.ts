@@ -19,13 +19,14 @@ import * as mbt from "#mbt/routes_orchestration";
 import type { RoutingEvaluator } from "./agent-routing-evaluation";
 import { connectorMessageWakeTarget } from "./connector-message-delivery";
 import {
-  clearMachineOfflineRestReason, PostgresChannelSpaceDirectory, PostgresRegistrationLaunchRepository, PostgresRegistrationRebornRepository,
+  clearMachineOfflineRestReason, ControlError, PostgresChannelSpaceDirectory, PostgresRegistrationLaunchRepository, PostgresRegistrationRebornRepository,
   PostgresQuotaRetryRepository, PostgresSpacePlacementDirectory, PostgresRuntimeRepository, RegistrationAccessError,
   PostgresFirstMessageLaunchChoiceRepository, PostgresMessageAskRepository, PostgresMessageRepository, MACHINE_OFFLINE_REST_REASON,
   type AuthorityDatabase, type ReusableChannelInstanceMatch, type ReusableInstanceTarget, type ReusableMessageSelection, type RegistrationLaunchChooser,
 } from "@xmatrix/db";
 import { shieldJson, shieldText, unshieldValue } from "./mbt-json";
-import { postgresProductMessage } from "./postgres-message-authority";
+import { postgresProductMessage, postgresReadChannelBlockText } from "./postgres-message-authority";
+import { extractSummonPhrases, survivingSummonTexts } from "./runtime-transport/channel-message-frame";
 import { dispatchPreparedAgentLaunches } from "./postgres-agent-launch-publish";
 import { scheduleAgentRoutingQuotaRefresh } from "./agent-routing-quota-refresh";
 import { jevEvaluator, jevPreviewEvaluator, refreshChannelRoutingQuota, runtimePlacement } from "./runtime";
@@ -104,8 +105,10 @@ export async function executeRegistrationLaunchDispatch(input: {
     ? timing.chooser(registrationLaunchChooser(input.evaluatorFor(placement.spaceId), timing.context(registrationLaunchContextReader({ ...input, spaceId: placement.spaceId }))))
     : undefined);
   timing.prepared(result.prepared.length);
-  const sourceBodyHash = result.rejected.length ? await digestCanonicalCloneCborV1(input.body) : undefined;
-  const sRej = shieldJson(result.rejected);
+  const staleRejected = result.rejected.filter((item) => isStaleSourceCode(item.code));
+  const reportableRejected = staleRejected.length ? result.rejected.filter((item) => !isStaleSourceCode(item.code)) : result.rejected;
+  const sourceBodyHash = reportableRejected.length ? await digestCanonicalCloneCborV1(input.body) : undefined;
+  const sRej = shieldJson(reportableRejected);
   const planned = decodeMbt<{
     recordRejected: Array<{ sourceMention: string; code: string; tooOld?: HarnessTooOld; offline?: OfflineMachine[]; machineAgents?: MachineAgents; quotaExhausted?: QuotaExhausted }>;
     publicItems: Array<Record<string, unknown>>;
@@ -135,7 +138,8 @@ export async function executeRegistrationLaunchDispatch(input: {
       }
     }
   }
-  return { ...result, rejected: rejected as unknown as typeof result.rejected & Array<{ quotaRetryId?: string }>, quotaRefusals: planned.quotaRefusals, shardId: placement.shardId, channelId: input.channelId };
+  const allRejected = staleRejected.length ? [...rejected, ...staleRejected] : rejected;
+  return { ...result, rejected: allRejected as unknown as typeof result.rejected & Array<{ quotaRetryId?: string }>, quotaRefusals: planned.quotaRefusals, shardId: placement.shardId, channelId: input.channelId };
 }
 
 interface RegistrationInputLaunch {
@@ -564,11 +568,30 @@ export interface ResolvedBirthplaceLaunchConditions { readonly selectionIndex: n
 export interface PreparedMessageLaunch { readonly launchId: string; readonly resolvedConditions?: ResolvedBirthplaceLaunchConditions; }
 interface MessageLaunchResult { selectionCount?: number; shardId?: string; prepared?: PreparedMessageLaunch[]; reused?: ReusableMessageSelection[]; rejected?: MessageLaunchRejection[]; }
 export interface MessageLaunchRejection { code: string; sourceMention?: string; tooOld?: HarnessTooOld; offline?: OfflineMachine[]; machineAgents?: MachineAgents; quotaExhausted?: QuotaExhausted; quotaRetryId?: string; selectionIndex?: number; }
+const MAX_STALE_SOURCE_LAUNCH_RETRIES = 2;
+export const isStaleSourceLaunchCode = (code: string): boolean => code === "invocation_selection_stale" || code === "registration_source_changed";
+const isStaleSourceCode = isStaleSourceLaunchCode;
+
 type MessageLaunchDependencies = {
   launch?: (input: MessageLaunch) => Promise<MessageLaunchResult>; refreshQuota?: (input: { env: Env; channelId: string; actorUserId: string }) => Promise<unknown>;
   dispatchPrepared?: typeof dispatchPreparedAgentLaunches; readReuseEnvelope?: typeof readCommittedMessageForReuse;
   deliverLiveReuse?: typeof deliverTargetedAgentWorkMessage; wakeRestingReuse?: typeof wakeRestingInstances; recordReuseResult?: typeof recordCommandResult;
+  readLatestMessage?: (env: Env, input: { channelId: string; messageId: string; actorUserId: string }) => Promise<{ body: string; entityVersion: number } | null>;
 };
+
+export async function readLatestCommittedMessage(
+  env: Env, input: { channelId: string; messageId: string; actorUserId: string },
+): Promise<{ body: string; entityVersion: number } | null> {
+  try {
+    const block = await postgresReadChannelBlockText(env, {
+      channelId: input.channelId, blockId: input.messageId, principal: { kind: "user", id: input.actorUserId },
+    });
+    return { body: block.body, entityVersion: block.entityVersion };
+  } catch (error) {
+    if (error instanceof ControlError && error.status < 500) return null;
+    throw error;
+  }
+}
 
 function launchFromMessage(input: MessageLaunch): Promise<MessageLaunchResult> {
   const { env, messageId, ...launch } = input;
@@ -675,13 +698,104 @@ export async function dispatchRegistrationLaunchesAfterMessage(
   input: { env: Env; channelId: string; messageId: string; body: string; actorUserId: string; sourceRevision?: number; allowedSummonTexts?: readonly string[]; scheduleBackground?: (task: Promise<unknown>) => void },
   dependencies: MessageLaunchDependencies = {},
 ): Promise<{ selectionCount: number; prepared: PreparedMessageLaunch[]; rejected?: MessageLaunchRejection[] }> {
-  const { sourceRevision, ...launchInput } = input;
-  const commandKey = mbt.buildLaunchCommandKey(input.messageId, sourceRevision !== undefined, sourceRevision ?? 0);
-  const result = await dispatchFromMessage({ ...launchInput, commandId: await boundedMessageCommandId("registration-launch", commandKey) }, dependencies);
-  if (result.selectionCount > 0) {
+  const readLatest = dependencies.readLatestMessage ?? (dependencies.launch ? undefined : readLatestCommittedMessage);
+  const { sourceRevision: initialRevision, ...baseInput } = input;
+  let currentBody = input.body;
+  let currentRevision = initialRevision;
+  let currentAllowed = input.allowedSummonTexts;
+  let selectionCount = 0;
+  const prepared: PreparedMessageLaunch[] = [];
+  const rejected: MessageLaunchRejection[] = [];
+
+  for (let attempt = 0; ; attempt += 1) {
+    const commandKey = mbt.buildLaunchCommandKey(input.messageId, currentRevision !== undefined, currentRevision ?? 0);
+    const commandId = await boundedMessageCommandId("registration-launch", commandKey);
+    let staleSummons: string[] | undefined;
+    let staleError: unknown;
+    try {
+      const result = await dispatchFromMessage({
+        ...baseInput,
+        body: currentBody,
+        ...(currentAllowed !== undefined ? { allowedSummonTexts: currentAllowed } : {}),
+        commandId,
+      }, dependencies);
+      selectionCount = Math.max(selectionCount, result.selectionCount);
+      prepared.push(...result.prepared);
+      const staleItems: MessageLaunchRejection[] = [];
+      for (const item of result.rejected) {
+        if (isStaleSourceCode(item.code)) staleItems.push(item);
+        else rejected.push(item);
+      }
+      if (!staleItems.length) break;
+      staleSummons = staleItems.map((item) => item.sourceMention).filter((text): text is string => typeof text === "string" && text.length > 0);
+      if (!staleSummons.length) break;
+    } catch (error) {
+      if (!(error instanceof ControlError && isStaleSourceCode(error.code))) throw error;
+      staleError = error;
+      staleSummons = currentAllowed !== undefined ? [...currentAllowed] : extractSummonPhrases(currentBody);
+    }
+
+    if (!readLatest || attempt >= MAX_STALE_SOURCE_LAUNCH_RETRIES || !staleSummons.length) {
+      if (staleError !== undefined) throw staleError;
+      break;
+    }
+    const latest = await readLatest(input.env, { channelId: input.channelId, messageId: input.messageId, actorUserId: input.actorUserId }).catch(() => null);
+    const advanced = latest !== null && (latest.body !== currentBody || latest.entityVersion > (currentRevision ?? 1));
+    if (!advanced) {
+      if (staleError !== undefined) throw staleError;
+      break;
+    }
+    const surviving = survivingSummonTexts(staleSummons, extractSummonPhrases(latest.body));
+    if (!surviving.length) break;
+    currentBody = latest.body;
+    currentRevision = latest.entityVersion;
+    currentAllowed = surviving;
+  }
+
+  if (selectionCount > 0) {
     scheduleAgentRoutingQuotaRefresh(() => (dependencies.refreshQuota ?? (({ env, ...ch }) => refreshChannelRoutingQuota(env, ch)))({ env: input.env, channelId: input.channelId, actorUserId: input.actorUserId }), input.scheduleBackground);
   }
-  return { selectionCount: result.selectionCount, prepared: result.prepared, rejected: result.rejected };
+  return { selectionCount, prepared, rejected };
+}
+
+export async function dispatchRegistrationLaunchForSummon(
+  input: {
+    env: Env;
+    channelId: string;
+    messageId: string;
+    body: string;
+    actorUserId: string;
+    summonId: string;
+    selectionIndex: number;
+    sourceRevision: number;
+    scheduleBackground?: (task: Promise<unknown>) => void;
+  },
+  dependencies: MessageLaunchDependencies = {},
+): Promise<{
+  selectionCount: number;
+  prepared: PreparedMessageLaunch[];
+  reused: Array<ReusableMessageSelection & { mode: "live" | "resting" }>;
+  rejected: MessageLaunchRejection[];
+}> {
+  const commandId = await boundedMessageCommandId("registration-launch-summon", `${input.summonId}:v${input.sourceRevision}`);
+  const result = await dispatchFromMessage({
+    env: input.env,
+    channelId: input.channelId,
+    messageId: input.messageId,
+    body: input.body,
+    actorUserId: input.actorUserId,
+    onlySelectionIndex: input.selectionIndex,
+    commandId,
+  }, dependencies);
+  if (result.selectionCount > 0) {
+    scheduleAgentRoutingQuotaRefresh(
+      () => (dependencies.refreshQuota ?? (({ env, ...ch }) => refreshChannelRoutingQuota(env, ch)))({
+        env: input.env, channelId: input.channelId, actorUserId: input.actorUserId,
+      }),
+      input.scheduleBackground,
+    );
+  }
+  return result;
 }
 
 export async function dispatchRegistrationLaunchAnyway(
