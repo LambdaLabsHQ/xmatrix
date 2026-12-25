@@ -67,8 +67,9 @@ import { forwardEmbedBrowserRead, announceEmbedOutboxAck, isExtensionCompanion, 
 import { patchRegistrationCatalogQuota, type AgentRegistrationCatalogSnapshot } from "./registration-quota-patch";
 import {
   applyChannelOpenBundleToCaches, channelEvaluationTracesQueryKey, hasMissingWindowLayoutDeps,
-  hydrateMissingWindowLayoutDeps, invalidateChannelOpenBundleSidecars, purgeStaleChannelPageEdits,
+  hydrateMissingWindowLayoutDeps, invalidateChannelOpenBundleSidecars, prefetchMissingPageEditSnapshots, purgeStaleChannelPageEdits,
 } from "./channel-open-bundle-cache";
+import { openingTailEdits } from "./channel-opening-context";
 import { channelCatalogContentRevision, channelCatalogHeadSequence } from "./channel-history-warmup";
 import { mergeEvaluationTraceRecord } from "./proof-term-model";
 import { channelAppPath, routeChannelTarget } from "@/components/dashboard/channel-links";
@@ -110,6 +111,7 @@ export interface HumanRelayContext {
   onSpaceRevoked?: (spaceId: string) => void;
   getAuthoritativeHistoryHead?: (channelId: string) => number | undefined;
   hasToken: boolean;
+  hasPendingOpeningBundle?: (channelId: string) => boolean;
   historyBook: HistoryBook;
   isWarmingFlow: (channelId: string) => boolean;
   historyChannelIdRef: React.RefObject<string | null>;
@@ -559,7 +561,34 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
           const recovering = humanHistoryFallback.recoverFromSocketPage({ channelId: message.channelId, hasMore: message.hasMore, receivedMessages: onlineMessages, rawMessageCount: message.messages.length, historyHeadSequence: message.historyHeadSequence });
           if (recovering || gate.droppedRows) break;
         }
-        if (message.openBundle) applyChannelOpenBundleToCaches(queryClient, userId, message.openBundle, socketContentRevision);
+        if (message.openBundle) {
+          applyChannelOpenBundleToCaches(queryClient, userId, message.openBundle, socketContentRevision);
+          const bundleSpaceId = message.openBundle.spaceId;
+          if (
+            tokenRef.current
+            && selectedChannelIdRef.current === message.channelId
+            && bundleSpaceId
+            && socketContentRevision !== undefined
+            && message.openBundle.pageEdits?.spaceId === bundleSpaceId
+            && onlineMessages.length > 0
+          ) {
+            const targetChannel = realtimeChannels.get(message.channelId);
+            const targetSpaceMeta = spacesRef.current.find((sp) => sp.id === bundleSpaceId)?.metadata ?? null;
+            void prefetchMissingPageEditSnapshots(
+              queryClient,
+              userId,
+              bundleSpaceId,
+              tokenRef.current,
+              openingTailEdits(
+                queryClient,
+                userId,
+                message.channelId,
+                { messages: onlineMessages, contentRevision: socketContentRevision },
+                { channel: targetChannel, spaceMetadata: targetSpaceMeta },
+              ),
+            );
+          }
+        }
         if (gate.action === "conditional") {
           if (typeof message.historyHeadSequence === "number") noteAuthoritativeHistoryHead?.(message.channelId, message.historyHeadSequence);
           if (onlineMessages.length > 0) {
@@ -600,7 +629,8 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
         };
         const activeToken = tokenRef.current;
         const channelSpaceId = message.openBundle?.spaceId ?? realtimeChannels.get(message.channelId)?.spaceId;
-        if (activeToken && !historyBook.has(message.channelId) && hasMissingWindowLayoutDeps({ queryClient, userId, spaceId: channelSpaceId, channelId: message.channelId, messages: onlineMessages })) {
+        const waitingOnOpeningBundle = !message.openBundle && Boolean(ctx.hasPendingOpeningBundle?.(message.channelId));
+        if (activeToken && !waitingOnOpeningBundle && !historyBook.has(message.channelId) && hasMissingWindowLayoutDeps({ queryClient, userId, spaceId: channelSpaceId, channelId: message.channelId, messages: onlineMessages })) {
           void hydrateMissingWindowLayoutDeps({ queryClient, userId, spaceId: channelSpaceId, channelId: message.channelId, token: activeToken, messages: onlineMessages })
             .finally(() => { if (socketHistoryGeneration.get(message.channelId) === generation) commitChannelHistory(); });
         } else {
@@ -612,8 +642,37 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
         break;
       }
       case "channel_open_bundle": {
-        applyChannelOpenBundleToCaches(queryClient, userId, message, parseChannelContentRevision(message.contentAuthority));
-        if (message.channelId && historyBook.has(message.channelId)) scheduleProductTailCachePersist?.(message.channelId);
+        const bundleRevision = parseChannelContentRevision(message.contentAuthority);
+        applyChannelOpenBundleToCaches(queryClient, userId, message, bundleRevision);
+        if (message.channelId && historyBook.has(message.channelId)) {
+          scheduleProductTailCachePersist?.(message.channelId);
+          const heldWin = historyBook.get(message.channelId);
+          const rev = bundleRevision ?? heldWin?.contentRevision;
+          if (
+            tokenRef.current
+            && selectedChannelIdRef.current === message.channelId
+            && message.spaceId
+            && rev !== undefined
+            && message.pageEdits?.spaceId === message.spaceId
+            && heldWin?.messages.length
+          ) {
+            const targetChannel = realtimeChannels.get(message.channelId);
+            const targetSpaceMeta = spacesRef.current.find((sp) => sp.id === message.spaceId)?.metadata ?? null;
+            void prefetchMissingPageEditSnapshots(
+              queryClient,
+              userId,
+              message.spaceId,
+              tokenRef.current,
+              openingTailEdits(
+                queryClient,
+                userId,
+                message.channelId,
+                { messages: heldWin.messages, contentRevision: rev },
+                { channel: targetChannel, spaceMetadata: targetSpaceMeta },
+              ),
+            );
+          }
+        }
         break;
       }
       case "channel_message_received": {

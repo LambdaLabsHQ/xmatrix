@@ -15,6 +15,8 @@ const { pageReferenceSummaryQueryKey } = require("../../lib/pages/page-document-
 const { privateConnectorResultQueryKey } = require("../../lib/private-connector-result.ts");
 const { pageApi } = require("../../lib/pages/page-client.ts");
 const { createHistoryBook } = require("./channel-history-book.ts");
+const { openingTailRowTarget } = require("./mobile-dock-policy.ts");
+const { resolveCachedFocusHistoryWatermark } = require("./send-human-channel-focus.ts");
 const { rebuild } = require("./history-input-fixtures.cjs");
 const {
   advanceOpeningFrameVisit,
@@ -828,5 +830,75 @@ test("foreground-refresh debounces resume bursts and start-after-paint releases 
     else global.document = prevDoc;
     global.requestAnimationFrame = prevRaf;
     global.performance = prevPerf;
+  }
+});
+
+test("mobile 20-row warmup aligns needsMoreOpeningRows and WS focus watermark without weakening desktop 25-row or fold checks", () => {
+  const prevWin = global.window;
+  const plainRows = (count) => Array.from({ length: count }, (_, idx) => ({
+    messageId: `mob-m-${idx + 1}`,
+    channelId: "ch-mob",
+    sequence: 81 + idx,
+    body: `Mobile readable update ${idx + 1}`,
+    from: { kind: "user", label: "Alice" },
+    sentAt: "2026-12-25T01:00:00Z",
+  }));
+  const { connectorReceiptBody } = require("@xmatrix/protocol");
+  const foldedRows = () => Array.from({ length: 20 }, (_, idx) => (idx % 2 === 0
+    ? {
+        messageId: `mob-fold-${idx + 1}`,
+        channelId: "ch-mob",
+        sequence: 81 + idx,
+        body: "@github:list_issues:org/repo",
+        from: { kind: "agent", identityId: "agent:antigravity", instanceId: "ins-1", label: "antigravity:1" },
+        sentAt: "2026-12-25T01:00:00Z",
+      }
+    : {
+        messageId: `mob-fold-${idx + 1}`,
+        channelId: "ch-mob",
+        sequence: 81 + idx,
+        replyToMessageId: `mob-fold-${idx}`,
+        body: connectorReceiptBody(["@github:list_issues:org/repo: completed — ok"]),
+        metadata: { xmatrixProvenance: "system_fact" },
+        from: { kind: "app", identityId: "app:github", label: "GitHub" },
+        sentAt: "2026-12-25T01:00:01Z",
+      }));
+
+  const book = createHistoryBook({ maxMessages: 100, maxChannels: 10, maxAgeMs: 60_000 });
+  const rows20 = plainRows(20);
+  rebuild(book, "ch-mob", rows20, true, { contentRevision: 9, historyHeadSequence: 100 });
+
+  try {
+    // Desktop (25-row target): 20 rows with older history stays underfilled and drops the WS watermark.
+    global.window = {};
+    assert.equal(openingTailRowTarget(), 25);
+    assert.equal(needsMoreOpeningRows(rows20), true);
+    assert.equal(
+      resolveCachedFocusHistoryWatermark({
+        channelId: "ch-mob",
+        historyBook: book,
+        getAuthoritativeHistoryHead: () => 100,
+      }),
+      undefined,
+    );
+
+    // Mobile shell (20-row warmup budget): 20 visible rows satisfies the opening target and preserves the WS watermark.
+    global.window = { xmatrixDesktop: { client: "ios", platform: "ios" } };
+    assert.equal(openingTailRowTarget(), 20);
+    assert.equal(needsMoreOpeningRows(rows20), false);
+    assert.deepEqual(
+      resolveCachedFocusHistoryWatermark({
+        channelId: "ch-mob",
+        historyBook: book,
+        getAuthoritativeHistoryHead: () => 100,
+      }),
+      { knownContentRevision: 9, knownHeadSequence: 100 },
+    );
+
+    // Folded connector call/receipt pairs still count by visible blocks (<20) and expand via /open on mobile.
+    assert.equal(needsMoreOpeningRows(foldedRows()), true);
+  } finally {
+    if (prevWin === undefined) delete global.window;
+    else global.window = prevWin;
   }
 });
