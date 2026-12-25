@@ -282,69 +282,38 @@ test("coalesces out-of-order waiting arriving after visible from one switch with
   // Switch #2 fired waiting(1003, keepalive) 2 ms before visible(1005),
   // so visible(1005) reached Hub first and waiting(1003) arrived 1 s later.
   let state = createChannelSwitchAlertState("phone", "miss");
-  let step = recordChannelSwitchAlertSample(state, baseSample({
-    device: "phone", cache: "miss", appVersion: "5.1.58-beta.2",
-    nowMs: 10_000, elapsedMs: 1_238, waiting: true, userHash: "u-phone",
-  }));
-  assert.equal(step.alert, undefined);
-  state = step.state;
+  const observe = (nowMs, elapsedMs, waiting) => {
+    const step = recordChannelSwitchAlertSample(state, baseSample({
+      device: "phone", cache: "miss", appVersion: "5.1.58-beta.2",
+      nowMs, elapsedMs, waiting, userHash: "u-phone",
+    }));
+    state = step.state;
+    return step;
+  };
 
-  step = recordChannelSwitchAlertSample(state, baseSample({
-    device: "phone", cache: "miss", appVersion: "5.1.58-beta.2",
-    nowMs: 10_343, elapsedMs: 1_581, waiting: false, userHash: "u-phone",
-  }));
-  assert.equal(step.alert, undefined);
-  state = step.state;
+  // Switch #1: in-order waiting -> visible.
+  assert.equal(observe(10_000, 1_238, true).alert, undefined);
+  assert.equal(observe(10_343, 1_581, false).alert, undefined);
 
   // Switch #2: visible arrives first, late keepalive waiting arrives 1 s later.
-  step = recordChannelSwitchAlertSample(state, baseSample({
-    device: "phone", cache: "miss", appVersion: "5.1.58-beta.2",
-    nowMs: 37_000, elapsedMs: 1_005, waiting: false, userHash: "u-phone",
-  }));
-  assert.equal(step.alert, undefined);
-  state = step.state;
-
-  step = recordChannelSwitchAlertSample(state, baseSample({
-    device: "phone", cache: "miss", appVersion: "5.1.58-beta.2",
-    nowMs: 38_000, elapsedMs: 1_003, waiting: true, userHash: "u-phone",
-  }));
-  assert.equal(step.alert, undefined);
-  assert.equal(step.state.incident, null);
-  assert.equal(step.state.samples.length, 2);
-  state = step.state;
+  assert.equal(observe(37_000, 1_005, false).alert, undefined);
+  const lateWaiting = observe(38_000, 1_003, true);
+  assert.equal(lateWaiting.alert, undefined);
+  assert.equal(lateWaiting.state.incident, null);
+  assert.equal(lateWaiting.state.samples.length, 2);
 
   // A genuinely distinct third slow switch arriving 2 s later must NOT coalesce
   // into Switch #2 (which already paired its waiting checkpoint) and MUST open.
-  step = recordChannelSwitchAlertSample(state, baseSample({
-    device: "phone", cache: "miss", appVersion: "5.1.58-beta.2",
-    nowMs: 40_000, elapsedMs: 1_002, waiting: true, userHash: "u-phone",
-  }));
-  assert.equal(step.alert?.kind, "opened");
-  assert.equal(step.alert?.reason, "stall_burst");
-  assert.equal(step.alert?.slowCount, 3);
-  state = step.state;
-
-  step = recordChannelSwitchAlertSample(state, baseSample({
-    device: "phone", cache: "miss", appVersion: "5.1.58-beta.2",
-    nowMs: 40_500, elapsedMs: 1_500, waiting: false, userHash: "u-phone",
-  }));
-  assert.equal(step.alert, undefined);
-  assert.equal(step.state.incident?.slowCount, 3);
-  state = step.state;
+  const thirdOpen = observe(40_000, 1_002, true);
+  assert.equal(thirdOpen.alert?.kind, "opened");
+  assert.equal(thirdOpen.alert?.reason, "stall_burst");
+  assert.equal(thirdOpen.alert?.slowCount, 3);
+  assert.equal(observe(40_500, 1_500, false).state.incident?.slowCount, 3);
 
   // During an open incident, an out-of-order waiting for a fourth slow switch
   // must NOT double-increment slowCount or reset fastSinceLastSlow.
-  step = recordChannelSwitchAlertSample(state, baseSample({
-    device: "phone", cache: "miss", appVersion: "5.1.58-beta.2",
-    nowMs: 60_000, elapsedMs: 1_400, waiting: false, userHash: "u-phone",
-  }));
-  assert.equal(step.state.incident?.slowCount, 4);
-  state = step.state;
-
-  step = recordChannelSwitchAlertSample(state, baseSample({
-    device: "phone", cache: "miss", appVersion: "5.1.58-beta.2",
-    nowMs: 61_000, elapsedMs: 1_010, waiting: true, userHash: "u-phone",
-  }));
-  assert.equal(step.alert, undefined);
-  assert.equal(step.state.incident?.slowCount, 4);
+  assert.equal(observe(60_000, 1_400, false).state.incident?.slowCount, 4);
+  const lateDuringIncident = observe(61_000, 1_010, true);
+  assert.equal(lateDuringIncident.alert, undefined);
+  assert.equal(lateDuringIncident.state.incident?.slowCount, 4);
 });
