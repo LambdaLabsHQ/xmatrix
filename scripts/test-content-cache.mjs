@@ -296,12 +296,48 @@ function stripJsBoth(source, { keepModuleSpecifiers = true } = {}) {
   // nested template literals stay synchronized and expressions remain visible to
   // identifier/call scanners while static template text is masked 1:1.
   const templateBraceStack = [];
+  const lastNonSpaceCharCode = () => {
+    for (let k = maskedChunks.length - 1; k >= 0; k -= 1) {
+      const chunk = maskedChunks[k];
+      for (let j = chunk.length - 1; j >= 0; j -= 1) {
+        const c = chunk.charCodeAt(j);
+        if (c !== 32 && c !== 9 && c !== 10 && c !== 13 && c !== 12 && c !== 11 && c !== 0xa0) {
+          return c;
+        }
+      }
+    }
+    return -1;
+  };
   const recentPrefix = () => {
     let acc = "";
     for (let k = maskedChunks.length - 1; k >= 0 && acc.length < 96; k -= 1) {
       acc = maskedChunks[k] + acc;
     }
     return acc.slice(-96);
+  };
+  const canKeepQuotedLiteral = () => {
+    if (!keepModuleSpecifiers) return false;
+    // `isModuleSpecifierContext` can only match after `from`, `import`, `(`, or `,`.
+    const last = lastNonSpaceCharCode();
+    if (last !== 109 && last !== 116 && last !== 40 && last !== 44) return false;
+    return isModuleSpecifierContext(recentPrefix());
+  };
+  const canStartRegexHere = () => {
+    const last = lastNonSpaceCharCode();
+    if (last === -1) return true;
+    if (
+      last === 40 || last === 44 || last === 61 || last === 58 || last === 59
+      || last === 91 || last === 123 || last === 125 || last === 33 || last === 38
+      || last === 124 || last === 63 || last === 43 || last === 45 || last === 42
+      || last === 37 || last === 94 || last === 126 || last === 60 || last === 62
+    ) {
+      return true;
+    }
+    // Only keywords ending in n/e/w/f/d/t/o (return/in, case/delete/else, throw, typeof/of, void/yield, await, do) can precede a regex literal.
+    if (last !== 110 && last !== 101 && last !== 119 && last !== 102 && last !== 100 && last !== 116 && last !== 111) {
+      return false;
+    }
+    return canStartRegexLiteral(recentPrefix());
   };
   const scanTemplateText = () => {
     const textStart = i;
@@ -338,7 +374,7 @@ function stripJsBoth(source, { keepModuleSpecifiers = true } = {}) {
       const end = skipQuotedLiteral(source, i, ch);
       const raw = source.slice(i, end);
       commentChunks.push(raw);
-      const keep = keepModuleSpecifiers && isModuleSpecifierContext(recentPrefix());
+      const keep = canKeepQuotedLiteral();
       maskedChunks.push(keep ? raw : `${raw[0]}${maskPreservingNewlines(raw.slice(1, -1))}${raw[raw.length - 1]}`);
       i = end;
       continue;
@@ -395,7 +431,7 @@ function stripJsBoth(source, { keepModuleSpecifiers = true } = {}) {
         maskedChunks.push(masked);
         continue;
       }
-      if (canStartRegexLiteral(recentPrefix())) {
+      if (canStartRegexHere()) {
         const start = i;
         i += 1;
         let inClass = false;
@@ -3871,11 +3907,7 @@ function createTestHasher(rawRootDir, { env = process.env, pureGeneratedCacheFil
       if (current === absEntry) {
         if (analysis.pureTmpdirTest) entryIsPureTmpdir = true;
         if (analysis.refsRepoRoot) entryRefsRepoRoot = true;
-        try {
-          entrySourceForUrlProbe = readFileSync(current, "utf8");
-        } catch {
-          entrySourceForUrlProbe = "";
-        }
+        entrySourceForUrlProbe = readSourceUtf8(current) ?? "";
       }
       const isIgnoredOpaque = Boolean(ignoreOpaqueSet?.has(relPosix(current)));
       if (analysis.wholeRepoScan && (current === absEntry || !isIgnoredOpaque)) {
