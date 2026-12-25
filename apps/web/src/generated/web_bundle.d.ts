@@ -3743,6 +3743,7 @@ export interface MbtPointerRowIntentInput {
   readonly ctrlKey: boolean;
   readonly shiftKey: boolean;
   readonly altKey: boolean;
+  readonly isRowAction: boolean;
   readonly switchTimingIsHitForChannel: boolean;
 }
 

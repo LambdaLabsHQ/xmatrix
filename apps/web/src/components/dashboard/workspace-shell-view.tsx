@@ -1237,8 +1237,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     },
   );
   // `#` completion and `channel:<id>` chips read the channels this reader can see.
-  const navigateToChannelRef = useRef(navigateToChannel);
-  navigateToChannelRef.current = navigateToChannel;
   const [channelRefResolutionVersion, bumpChannelRefResolution] = useReducer((version: number) => version + 1, 0);
   const channelRefPagingRef = useRef(channelCatalogPaging);
   channelRefPagingRef.current = channelCatalogPaging;
@@ -1274,19 +1272,20 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   const requestChannelReference = useCallback((channelId: string) => {
     getChannelRefResolver().request(channelRefSpaceIdRef.current, channelId);
   }, [getChannelRefResolver]);
-  const openChannelReference = useCallback((channelId: string) => {
+  const openChannelReference = useStableCallback((channelId: string) => {
     if (channelsByIdRef.current.has(channelId)) {
-      navigateToChannelRef.current(channelId);
+      navigateToChannel(channelId);
       return;
     }
     const spaceId = channelRefSpaceIdRef.current;
     if (!spaceId) return;
+    model.preloadChannelHistory(channelId);
     void channelRefPagingRef.current.forSpace(spaceId).resolve([channelId]).then((resolved) => {
       if (resolved.channels.some((channel) => channel.id === channelId)) {
-        navigateToChannelRef.current(channelId);
+        navigateToChannel(channelId);
       }
     }).catch(() => undefined);
-  }, []);
+  });
   // One catalog while what references show of the channels is the same (channelReferences).
   const channelReferencesRef = useRef<readonly ChannelReference[]>([]);
   const referenceChannels = useMemo(

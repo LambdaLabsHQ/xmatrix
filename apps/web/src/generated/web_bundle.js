@@ -70054,7 +70054,7 @@ function _M0FP37xmatrix8web__mbt12shell__state30ss__plan__pointer__row__intent(i
     const schedule = input.channelId.length > 0 && input.pointerType === "mouse";
     return new _M0TP37xmatrix8web__mbt12shell__state23MbtPointerRowIntentPlan(true, schedule, false, false);
   }
-  if (input.channelId.length === 0) {
+  if (input.channelId.length === 0 || input.isRowAction) {
     return _M0FP37xmatrix8web__mbt12shell__state30ss__plan__pointer__row__intentN6recordS27698;
   }
   const primaryUnmodified = input.button === 0 && (!input.metaKey && (!input.ctrlKey && (!input.shiftKey && !input.altKey)));
