@@ -25,6 +25,30 @@
       "promotionalText": "通过实时 Markdown 文档与团队和 AI 智能体协同工作。在 iPhone 与 iPad 上查看实时修订、版本历史与关键审批，让项目文档始终保持最新。",
       "supportUrl": "https://xmatrix.page/support",
       "marketingUrl": "https://xmatrix.page"
+    },
+    {
+      "locale": "zh-Hant",
+      "description": "透過即時 Markdown 文件，讓人與 AI 智能體協同工作的共享空間。\n\nxMatrix 以「即時文件（Memory）」與「工作流（Flow）」為核心。團隊成員與 AI 智能體圍繞同一份頁面推進工作，專案規格、實測指標、關鍵決策與待辦會隨進度即時寫回文件，在 iPhone、iPad 與電腦上始終看到最新真相。\n\n由智能體持續維護的即時文件\n將專案計畫、架構筆記與執行清單沉澱到共享頁面，隨任務推進自動保持最新，不必在零散對話中翻找結論。\n\n頁內修訂對比，每次改動有據可查\n隨時檢視行內 Diff 與版本歷史，清楚分辨團隊成員與智能體改了什麼，並可從任意章節直達關聯脈絡。\n\n圍繞文件的審批與工具聯動\n連結常用工作工具，在需要人拍板或授權時第一時間收到推播提醒，在手機上安全確認後結果自動回寫頁面。\n\n專為 iPhone 與 iPad 打造\n原生底部導覽流暢切換工作流、記憶頁與智能體狀態，支援原生相簿、拍照與檔案附件上傳。\n\n使用本應用需要 xMatrix 帳號與網路連線。智能體與外部整合能力取決於你的工作區權限與已連結服務。應用內提供可選的 Pro 月度/年度訂閱。\n\n使用條款（EULA）：https://www.apple.com/legal/internet-services/itunes/dev/stdeula/\n隱私權政策：https://xmatrix.page/privacy\nxMatrix 服務條款：https://xmatrix.page/terms",
+      "keywords": "Markdown,第二大腦,知識庫,工作區,專案管理,筆記,團隊,效率,辦公,線上文件,協同,Wiki,版本歷史,審批,自動化",
+      "promotionalText": "透過即時 Markdown 文件與團隊和 AI 智能體協同工作。在 iPhone 與 iPad 上檢視行內修訂對比與一鍵審批，讓專案文件始終保持最新。",
+      "supportUrl": "https://xmatrix.page/support",
+      "marketingUrl": "https://xmatrix.page"
+    },
+    {
+      "locale": "ja",
+      "description": "人とAIエージェントが同じドキュメントを共著し、常に最新状態を保つリアルタイム協働ワークスペース。\n\nxMatrix は「ライブ文書（Memory）」と「ワークフロー（Flow）」を中心に設計されています。仕様書、作業メモ、意思決定、最新の進行状況がドキュメントへ自動反映され、iPhone、iPad、Mac、Web のすべてで常に同じ最新情報を共有できます。\n\nAIチームが最新に保つライブMarkdown文書\nプロジェクト計画や設計メモを生きているドキュメントとして管理。散らばったチャットから最新状況を探し出す手間をなくします。\n\nインライン差分で変更履歴をひと目で把握\nチームメンバーとAIエージェントによる変更をページ上でそのまま比較し、すべての決定から元の議論へ即座に辿れます。\n\n重要な判断だけをiPhone・iPadからワンタップ承認\nワークスペースツールと連携し、確認や承認が必要なタイミングだけ通知。ドキュメント内の承認カードから安全に進行できます。\n\niPhone・iPad向けに最適化\nネイティブ下部ナビゲーションで Flow・Memory・Agents を軽快に切り替え、写真・ファイル添付やプッシュ通知にも対応します。\n\nご利用には xMatrix アカウントとインターネット接続が必要です。利用可能なエージェントや連携機能はワークスペースの権限に依存します。App Store で任意の Pro サブスクリプション（月額/年額）を利用できます。\n\n利用規約（EULA）：https://www.apple.com/legal/internet-services/itunes/dev/stdeula/\nプライバシーポリシー：https://xmatrix.page/privacy\nxMatrix 利用規約：https://xmatrix.page/terms",
+      "keywords": "Markdown,メモ,ドキュメント,ノート,Wiki,プロジェクト管理,チーム,共同編集,AI,エージェント,履歴,承認,知識ベース,生産性",
+      "promotionalText": "人とAIエージェントが最新を保つライブMarkdown文書。iPhone・iPadでインライン差分比較とワンタップ承認を完結。",
+      "supportUrl": "https://xmatrix.page/support",
+      "marketingUrl": "https://xmatrix.page"
+    },
+    {
+      "locale": "ko",
+      "description": "사람과 AI 에이전트가 하나의 살아있는 Markdown 문서에서 실시간으로 협업하는 공유 워크스페이스입니다.\n\nxMatrix는 라이브 문서(Memory)와 워크플로(Flow)를 중심으로 설계되었습니다. 팀원과 AI 에이전트가 작업하는 동안 기획서, 작업 노트, 의사결정, 최신 프로젝트 상태가 문서에 즉시 반영되어 iPhone, iPad, Mac, 웹 어디서나 같은 최신 정보를 공유합니다.\n\nAI 팀이 최신으로 유지하는 라이브 Markdown 문서\n프로젝트 계획과 아키텍처 노트를 실시간 문서로 관리하세요. 흩어진 대화를 뒤지며 최신 상태를 찾을 필요가 없습니다.\n\n인라인 변경 비교로 모든 수정 내역 추적\n문서 안에서 사람과 AI의 수정 차이를 바로 비교하고, 모든 결정의 배경과 연결된 논의로 원탭 이동할 수 있습니다.\n\n중요한 작업은 모바일에서 원탭 승인\n워크스페이스 도구를 연결해 사람의 결정이 필요할 때만 푸시 알림을 받고, 문서 안의 승인 카드에서 즉시 확인하세요.\n\niPhone과 iPad에 맞춘 네이티브 경험\n네이티브 하단 내비게이션으로 Flow, Memory, Agents를 매끄럽게 전환하고 사진·파일 첨부와 실시간 알림을 지원합니다.\n\nxMatrix 계정과 인터넷 연결이 필요합니다. 에이전트 및 연동 기능은 워크스페이스 권한에 따라 달라집니다. App Store에서 선택형 Pro 구독(월간/연간)을 이용할 수 있습니다.\n\n이용약관(EULA): https://www.apple.com/legal/internet-services/itunes/dev/stdeula/\n개인정보처리방침: https://xmatrix.page/privacy\nxMatrix 이용약관: https://xmatrix.page/terms",
+      "keywords": "Markdown,마크다운,문서,노트,메모,위키,협업,프로젝트관리,AI,에이전트,팀,워크스페이스,승인,생산성",
+      "promotionalText": "사람과 AI 에이전트가 실시간으로 최신 유지하는 라이브 Markdown 문서. iPhone과 iPad에서 인라인 비교와 원탭 승인을 경험하세요.",
+      "supportUrl": "https://xmatrix.page/support",
+      "marketingUrl": "https://xmatrix.page"
     }
   ]
 }

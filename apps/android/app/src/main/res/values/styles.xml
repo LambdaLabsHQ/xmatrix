@@ -3,8 +3,8 @@
     <item name="android:windowNoTitle">true</item>
     <item name="android:windowActionBar">false</item>
     <item name="android:windowLightStatusBar">true</item>
-    <item name="android:windowBackground">#f5efe5</item>
-    <item name="android:statusBarColor">#f5efe5</item>
+    <item name="android:windowBackground">#f9f7f3</item>
+    <item name="android:statusBarColor">@android:color/transparent</item>
     <!-- API 26 has no light-navigation-bar theme attribute. Keep its white icons readable. -->
     <item name="android:navigationBarColor">#171717</item>
   </style>
