@@ -653,3 +653,104 @@ test("normal Flow skips full-page reads for read-only links while preserving man
   expect(await fixtureRequests(page, "manual-page-doc")).not.toHaveLength(0);
   expect(await fixtureRequests(page, "readonly-page-docs")).toHaveLength(0);
 });
+
+test("an uncached miss whose bare WS messages arrive before /open settles does not launch standalone Memory waterfalls", async ({ page }) => {
+  const id = "channel-miss-ws-race";
+  const text = "Uncached miss completed by original open bundle.";
+  const base = buildChannelRow(E2E_CHANNEL.id, "general", 0, 0, 1);
+  const target = buildChannelRow(id, "miss-ws-race", 30_000, 2, 5);
+  const messages = buildSwitchMessages(id, text);
+  const history = { channelId: id, hasMore: false, historyHeadSequence: 2, contentAuthority: target.contentAuthority, messages };
+  const bundle = buildSwitchBundle(id);
+
+  await routeHumanSocket(page, (frame, reply) => {
+    if (frame.type === "ping") reply({ type: "pong", requestId: frame.requestId });
+    if (frame.type === "user_focus_channel" && frame.channelId === id) {
+      // Simulate WebSocket focus delivering bare messages while /open is still in flight.
+      reply({
+        type: "channel_history",
+        requestId: frame.requestId,
+        channelId: id,
+        messages,
+        hasMore: false,
+        historyHeadSequence: 2,
+        contentAuthority: target.contentAuthority,
+      });
+    }
+  });
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [base, target] });
+  await recordSwitchTiming(page);
+  await fixtureRule(page, { id: "miss-tails", pattern: "**/api/xmatrix/channels/tails", responder: { kind: "static", json: { tails: [] } } });
+  await fixtureRule(page, {
+    id: "miss-base-open", pattern: "**/api/xmatrix/channels/open",
+    responder: { kind: "static", forChannelId: base.id, json: { history: { messages: [], hasMore: false, historyHeadSequence: 0, contentAuthority: base.contentAuthority } } },
+  });
+
+  await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
+  await expect(page.getByText("No messages yet.", { exact: true })).toBeVisible();
+  await fixtureRule(page, {
+    id: "miss-target-open", pattern: "**/api/xmatrix/channels/open",
+    responder: { kind: "deferred", forChannelId: id, json: { history, openBundle: bundle } },
+  });
+  await deferAllChannelReads(page, id, { allowOpen: true });
+  await page.locator(`[data-channel-row-id="${id}"]`).click();
+  await expect.poll(() => fixtureRequests(page, "miss-target-open"), { timeout: 3000 }).toHaveLength(1);
+  // Wait long enough for bare WS messages to commit while staying well inside client_bundle_grace (1,200 ms).
+  await page.waitForTimeout(250);
+  const standaloneBeforeSettle = await Promise.all(["held-links", "held-trail", "held-edits", "held-pages"].map(key => fixtureRequests(page, key)));
+  expect(standaloneBeforeSettle.flat()).toEqual([]);
+
+  await releaseFixture(page, "miss-target-open");
+  await assertSwitchVisible(page, id, text);
+  const standaloneAfterSettle = await Promise.all(["held-links", "held-trail", "held-edits", "held-pages"].map(key => fixtureRequests(page, key)));
+  expect(standaloneAfterSettle.flat()).toEqual([]);
+  const targetOpens = await fixtureRequestBodies(page, "miss-target-open");
+  expect(targetOpens.filter(body => body.channelId === id && body.afterSequence === undefined)).toHaveLength(1);
+});
+
+test("a mobile 20-row warmed tail with older history paints a cache hit without rereading /open", async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "userAgentData", { value: undefined, configurable: true });
+    Object.defineProperty(navigator, "platform", { value: "iPhone", configurable: true });
+    Object.defineProperty(navigator, "userAgent", {
+      value: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1",
+      configurable: true,
+    });
+  });
+  const id = "channel-mobile-20";
+  const base = buildChannelRow(E2E_CHANNEL.id, "general", 0, 0, 1);
+  const target = buildChannelRow(id, "mobile-warm", 30_000, 100, 4);
+  const sample = tail({ id });
+  const history = {
+    ...sample,
+    hasMore: true,
+    historyHeadSequence: 100,
+    emptyMemoryContext: true,
+    contentAuthority: target.contentAuthority,
+    messages: Array.from({ length: 20 }, (_, i) => ({
+      ...sample.messages[0]!,
+      sequence: 81 + i,
+      messageId: `${id}-m${i}`,
+      body: `Mobile warmed message number ${i} with enough text to fill the viewport comfortably.`,
+    })),
+  };
+  await routeHumanSocket(page);
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [base, target] });
+  await recordSwitchTiming(page);
+  await fixtureJson(page, "mobile-20-tails", "**/api/xmatrix/channels/tails", { tails: [history] });
+  await fixtureRule(page, {
+    id: "mobile-base-open", pattern: "**/api/xmatrix/channels/open",
+    responder: { kind: "static", forChannelId: base.id, json: { history: { messages: [], hasMore: false, historyHeadSequence: 0, contentAuthority: base.contentAuthority } } },
+  });
+
+  await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
+  await expect.poll(() => fixtureRequests(page, "mobile-20-tails"), { timeout: 3000 }).not.toHaveLength(0);
+  // Hold all subsequent reads: mobile 20-row warmup with emptyMemoryContext must be a direct cache hit.
+  await deferAllChannelReads(page, id);
+  await page.locator(`[data-channel-row-id="${id}"]`).click();
+  await expect(page.locator(`[id="message:${id}-m19"]`)).toBeInViewport({ timeout: 3000 });
+  await expect.poll(() => fixtureRequestBodies(page, "sample-timing"), { timeout: 3000 }).toEqual([
+    expect.objectContaining({ cache: "hit", messagesMs: 0 }),
+  ]);
+  await assertNoReplacementOpen(page, id);
+});

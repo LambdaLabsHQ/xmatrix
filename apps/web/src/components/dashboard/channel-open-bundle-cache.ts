@@ -44,7 +44,7 @@ import {
   type PageLink,
   type PageMessageEdit,
 } from "@xmatrix/protocol";
-import { WARMUP_TAIL_HISTORY_LIMIT } from "./workspace-shell-constants";
+import { openingTailRowTarget } from "./mobile-dock-policy";
 import { pageApi, type PageDocument } from "@/lib/pages/page-client";
 import {
   hasMissingPrivateConnectorResults,
@@ -135,23 +135,27 @@ function ensureFlowSeededQueryRetention(queryClient: QueryClient, queryKey: read
  */
 const openingRowsCache = new WeakMap<
   readonly ChannelMessage[],
-  { readonly len: number; readonly firstId: string | undefined; readonly lastId: string | undefined; readonly result: boolean }
+  { readonly len: number; readonly firstId: string | undefined; readonly lastId: string | undefined; readonly target: number; readonly result: boolean }
 >();
 
-export function needsMoreOpeningRows(messages: readonly ChannelMessage[]): boolean {
-  if (messages.length < WARMUP_TAIL_HISTORY_LIMIT) return true;
+export function needsMoreOpeningRows(
+  messages: readonly ChannelMessage[],
+  targetVisibleBlocks = openingTailRowTarget(),
+): boolean {
+  const target = Math.max(1, targetVisibleBlocks);
+  if (messages.length < target) return true;
   if (messages.length >= MAX_FOLD_EXPANDED_HISTORY_LIMIT) return false;
   const firstId = messages[0]?.messageId;
   const lastId = messages[messages.length - 1]?.messageId;
   const cached = openingRowsCache.get(messages);
-  if (cached && cached.len === messages.length && cached.firstId === firstId && cached.lastId === lastId) {
+  if (cached && cached.len === messages.length && cached.firstId === firstId && cached.lastId === lastId && cached.target === target) {
     return cached.result;
   }
   const result = selectFoldAwareHistoryWindow(messages, {
-    targetVisibleBlocks: WARMUP_TAIL_HISTORY_LIMIT,
+    targetVisibleBlocks: target,
     minRawRows: messages.length,
-  }).visibleBlocks < WARMUP_TAIL_HISTORY_LIMIT;
-  openingRowsCache.set(messages, { len: messages.length, firstId, lastId, result });
+  }).visibleBlocks < target;
+  openingRowsCache.set(messages, { len: messages.length, firstId, lastId, target, result });
   return result;
 }
 

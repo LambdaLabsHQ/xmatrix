@@ -53,6 +53,11 @@ export const OLDER_HISTORY_LIMIT = 50;
 // frame 0 without an extra round trip.
 export const WARMUP_TAIL_HISTORY_LIMIT = 25;
 
+// Mobile shells & browsers warm up to 16 Channels × 20 rows per batch; keep the
+// opening fill/watermark target aligned with that budget so warmed mobile
+// Channels with >20 messages can still hit cache instead of forcing a full /open.
+export const MOBILE_WARMUP_TAIL_HISTORY_LIMIT = 20;
+
 // How long opening a channel keeps owning the scroll position. A cold open
 // paints in stages (tail cache, then the authority window, then late row
 // growth from media and fonts), and every stage that ends at the tail renews

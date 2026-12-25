@@ -3,7 +3,8 @@ import type { MutableRefObject } from "react";
 
 import type { HistoryBook } from "./channel-history-book";
 import type { ChannelLive } from "./channel-live";
-import { INITIAL_HISTORY_LIMIT, WARMUP_TAIL_HISTORY_LIMIT } from "./workspace-shell-constants";
+import { openingTailRowTarget } from "./mobile-dock-policy";
+import { INITIAL_HISTORY_LIMIT } from "./workspace-shell-constants";
 
 export type HumanChannelFocusRequest = {
   socket: SocketTransport;
@@ -27,12 +28,14 @@ export function resolveCachedFocusHistoryWatermark(input: {
   readonly channelId: string | null;
   readonly historyBook?: HistoryBook;
   readonly getAuthoritativeHistoryHead?: (channelId: string) => number | undefined;
+  readonly minOpeningRows?: number;
 }): FocusHistoryWatermark | undefined {
-  const { channelId, historyBook, getAuthoritativeHistoryHead } = input;
+  const { channelId, historyBook, getAuthoritativeHistoryHead, minOpeningRows } = input;
   if (!channelId || !historyBook || !getAuthoritativeHistoryHead) return undefined;
   const cached = historyBook.get(channelId);
   if (!cached || cached.messages.length === 0) return undefined;
-  const isSparseTail = cached.hasOlderMessages && cached.messages.length < WARMUP_TAIL_HISTORY_LIMIT;
+  const minRows = Math.max(1, minOpeningRows ?? openingTailRowTarget());
+  const isSparseTail = cached.hasOlderMessages && cached.messages.length < minRows;
   if (isSparseTail) return undefined;
   const knownContentRevision = cached.contentRevision;
   const knownHeadSequence = getAuthoritativeHistoryHead(channelId);
