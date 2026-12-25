@@ -654,6 +654,14 @@ test("normal Flow skips full-page reads for read-only links while preserving man
   expect(await fixtureRequests(page, "readonly-page-docs")).toHaveLength(0);
 });
 
+async function stubEmptyBaseOpen(page: Page, id: string, base: ReturnType<typeof buildChannelRow>) {
+  await fixtureRule(page, {
+    id,
+    pattern: "**/api/xmatrix/channels/open",
+    responder: { kind: "static", forChannelId: base.id, json: { history: { messages: [], hasMore: false, historyHeadSequence: 0, contentAuthority: base.contentAuthority } } },
+  });
+}
+
 test("an uncached miss whose bare WS messages arrive before /open settles does not launch standalone Memory waterfalls", async ({ page }) => {
   const id = "channel-miss-ws-race";
   const text = "Uncached miss completed by original open bundle.";
@@ -681,10 +689,7 @@ test("an uncached miss whose bare WS messages arrive before /open settles does n
   await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [base, target] });
   await recordSwitchTiming(page);
   await fixtureRule(page, { id: "miss-tails", pattern: "**/api/xmatrix/channels/tails", responder: { kind: "static", json: { tails: [] } } });
-  await fixtureRule(page, {
-    id: "miss-base-open", pattern: "**/api/xmatrix/channels/open",
-    responder: { kind: "static", forChannelId: base.id, json: { history: { messages: [], hasMore: false, historyHeadSequence: 0, contentAuthority: base.contentAuthority } } },
-  });
+  await stubEmptyBaseOpen(page, "miss-base-open", base);
 
   await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
   await expect(page.getByText("No messages yet.", { exact: true })).toBeVisible();
@@ -738,10 +743,7 @@ test("a mobile 20-row warmed tail with older history paints a cache hit without 
   await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [base, target] });
   await recordSwitchTiming(page);
   await fixtureJson(page, "mobile-20-tails", "**/api/xmatrix/channels/tails", { tails: [history] });
-  await fixtureRule(page, {
-    id: "mobile-base-open", pattern: "**/api/xmatrix/channels/open",
-    responder: { kind: "static", forChannelId: base.id, json: { history: { messages: [], hasMore: false, historyHeadSequence: 0, contentAuthority: base.contentAuthority } } },
-  });
+  await stubEmptyBaseOpen(page, "mobile-base-open", base);
 
   await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
   await expect.poll(() => fixtureRequests(page, "mobile-20-tails"), { timeout: 3000 }).not.toHaveLength(0);
