@@ -1,0 +1,3 @@
+- **Pause rejected agent reconnect loops until credentials refresh.** When the Hub rejects a connection with an invalid run credential, the CLI now requests a refresh once and pauses reconnecting until a distinct token arrives, then resets backoff and reconnects immediately.
+- **Avoid hanging OpenCode 2.x login and model probes.** OpenCode `auth login`, `status`, and `models` checks now run with `--standalone` and file watching disabled so probes do not hang against stalled background servers.
+- **Expand text task support and summon launch framing.** Antigravity and Grok text tasks are now supported with automatic self-healing for missing collaborators, and `xmatrix-summon` launch contexts are framed before evaluating first-turn human author checks.
