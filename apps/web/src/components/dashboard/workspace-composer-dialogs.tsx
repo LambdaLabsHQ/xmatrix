@@ -28,10 +28,10 @@ import {
 } from "./workspace-shell-formatters";
 import {
   channelOnlineAgentAvatarItems, cleanStatusChips, GoalStatusBadge,
-  latestEventTimestampMs, memberPresence, relativeTime, shortId, traceEventChannelInstanceLabel,
+  latestEventTimestampMs, memberPresence, relativeTime, shortId, traceEventChannelInstanceLabel, useAnchoredTip,
 } from "./workspace-shell-recovered";
 import { resolveInstanceUsageWithRegistration } from "./registration-quota-patch";
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { createPortal } from "react-dom";
 import { userErrorMessage } from "@/lib/user-facing-error";
@@ -925,40 +925,29 @@ export function MeterTag({ label, percent, resetLabel, note, noteTone, title, co
   const fillTone = displayPercent === undefined ? undefined : noteTone ?? (displayPercent >= 90 ? "red" : displayPercent >= 70 ? "yellow" : "green");
   const textClass = displayPercent === undefined ? "" : displayPercent >= 70 ? "text-white" : "text-foreground/90";
   const showReset = Boolean(resetLabel) && !compact && !note;
-  const [tipAnchor, setTipAnchor] = useState<DOMRect | null>(null);
-  const tipRef = useRef<HTMLSpanElement>(null);
-
-  useLayoutEffect(() => {
-    const tip = tipRef.current;
-    if (!tip || !tipAnchor) return;
-    tip.style.left = "0px";
-    tip.style.top = "0px";
-    tip.style.left = `${Math.max(8, Math.min(tipAnchor.left, window.innerWidth - tip.offsetWidth - 8))}px`;
-    const below = tipAnchor.bottom + 4;
-    const above = tipAnchor.top - 4 - tip.offsetHeight;
-    tip.style.top = `${below + tip.offsetHeight > window.innerHeight - 8 && above >= 8 ? above : below}px`;
-  }, [tipAnchor, title]);
+  const tip = useAnchoredTip<HTMLSpanElement>({ align: "start", gap: 4, contentKey: title });
 
   return (
-    <span
-      data-usage-meter-chip aria-label={title}
-      onPointerEnter={(e) => setTipAnchor(e.currentTarget.getBoundingClientRect())}
-      onPointerLeave={() => setTipAnchor(null)}
-      className={cn("relative inline-flex shrink-0 items-center overflow-hidden font-medium", COUNT_CHIP_MATERIAL_CLASS, compact ? "h-5 w-full px-2 text-[10px] leading-none" : "h-6 gap-1.5 px-2 text-[11px] leading-none")}
-    >
-      {displayPercent !== undefined && fillTone && <UsageMeterFill
-        percent={displayPercent}
-        tone={fillTone}
-      />}
-      <span className={cn("relative z-[1] w-full", compact ? "flex items-center justify-between gap-2" : "inline-flex items-center gap-1.5", textClass)}>
-        <span className="shrink-0">{label}</span>
-        {showReset && <span className="shrink-0 text-muted-foreground">· {resetLabel}</span>}
-        {clamped !== undefined && <span className="shrink-0 tabular-nums">{formatPercent(clamped)}</span>}
-        {note && <span className="shrink-0 tabular-nums">· {note}</span>}
+    <>
+      <span
+        data-usage-meter-chip aria-label={title}
+        {...tip.anchorProps}
+        className={cn("relative inline-flex shrink-0 items-center overflow-hidden font-medium", COUNT_CHIP_MATERIAL_CLASS, compact ? "h-5 w-full px-2 text-[10px] leading-none" : "h-6 gap-1.5 px-2 text-[11px] leading-none")}
+      >
+        {displayPercent !== undefined && fillTone && <UsageMeterFill
+          percent={displayPercent}
+          tone={fillTone}
+        />}
+        <span className={cn("relative z-[1] w-full", compact ? "flex items-center justify-between gap-2" : "inline-flex items-center gap-1.5", textClass)}>
+          <span className="shrink-0">{label}</span>
+          {showReset && <span className="shrink-0 text-muted-foreground">· {resetLabel}</span>}
+          {clamped !== undefined && <span className="shrink-0 tabular-nums">{formatPercent(clamped)}</span>}
+          {note && <span className="shrink-0 tabular-nums">· {note}</span>}
+        </span>
       </span>
-      {tipAnchor && typeof document !== "undefined" && createPortal(
+      {tip.open && typeof document !== "undefined" && createPortal(
         <span
-          ref={tipRef}
+          ref={tip.ref}
           role="tooltip"
           data-usage-meter-tip
           className="xmatrix-app app-hint-tooltip pointer-events-none fixed top-0 left-0 z-[var(--z-popover)] w-max max-w-[min(28rem,calc(100vw-1rem))] whitespace-normal [overflow-wrap:anywhere] rounded-md px-2 py-1 text-[11px] font-medium leading-4"
@@ -967,7 +956,7 @@ export function MeterTag({ label, percent, resetLabel, note, noteTone, title, co
         </span>,
         document.body,
       )}
-    </span>
+    </>
   );
 }
 
