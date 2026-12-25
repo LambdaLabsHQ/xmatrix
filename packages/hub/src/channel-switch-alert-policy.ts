@@ -27,6 +27,7 @@ const BASELINE_MIN_MS = 25;
 const BASELINE_MAX_MS = 10_000;
 const MAX_TRACKED_STRINGS = 16;
 const WAITING_VISIBLE_COALESCE_WINDOW_MS = 60_000;
+const OUT_OF_ORDER_WAITING_COALESCE_WINDOW_MS = 15_000;
 
 export interface ChannelSwitchAlertSample {
   readonly nowMs: number;
@@ -45,6 +46,7 @@ export interface StoredSwitchSample {
   readonly atMs: number;
   readonly elapsedMs: number;
   readonly waiting: boolean;
+  readonly hadWaiting?: boolean;
   readonly appVersion: string;
   readonly hubVersion: string;
   readonly userHash: string;
@@ -210,6 +212,31 @@ export function recordChannelSwitchAlertSample(
     userHash: sample.userHash.trim() || "unknown",
   };
   const filtered = state.samples.filter((s) => s.atMs >= cutoffMs);
+  // `waiting` uses `keepalive: true` while `visible` uses a normal stream, so a
+  // switch that completes right after 1 s can deliver `visible` before `waiting`.
+  // Absorb a late `waiting` into the matching unpaired completed slow sample
+  // instead of double-counting one switch into a false burst.
+  if (entry.waiting && entry.userHash !== "unknown") {
+    for (let i = filtered.length - 1; i >= 0; i -= 1) {
+      const prev = filtered[i]!;
+      if (
+        !prev.waiting
+        && !prev.hadWaiting
+        && prev.userHash === entry.userHash
+        && prev.elapsedMs >= CHANNEL_SWITCH_SLOW_MS
+        && entry.elapsedMs <= prev.elapsedMs
+        && nowMs - prev.atMs >= 0
+        && nowMs - prev.atMs <= OUT_OF_ORDER_WAITING_COALESCE_WINDOW_MS
+      ) {
+        const paired: StoredSwitchSample = { ...prev, hadWaiting: true };
+        const updated = [...filtered.slice(0, i), paired, ...filtered.slice(i + 1)].slice(-MAX_RETAINED_SAMPLES);
+        return {
+          state: { ...state, samples: updated },
+          nextAlarmAtMs: state.incident ? state.incident.lastSlowAtMs + CHANNEL_SWITCH_RECOVERY_QUIET_MS : null,
+        };
+      }
+    }
+  }
   // A single stalled channel switch emits a `waiting` checkpoint followed by a
   // final `visible` report when it completes. Replace the matching recent
   // waiting checkpoint for the same user instead of double-counting one switch.
@@ -224,7 +251,7 @@ export function recordChannelSwitchAlertSample(
     }
   }
   const merged = coalescedWaitingIdx >= 0
-    ? [...filtered.slice(0, coalescedWaitingIdx), entry, ...filtered.slice(coalescedWaitingIdx + 1)]
+    ? [...filtered.slice(0, coalescedWaitingIdx), { ...entry, hadWaiting: true }, ...filtered.slice(coalescedWaitingIdx + 1)]
     : [...filtered, entry];
   const recent = merged.slice(-MAX_RETAINED_SAMPLES);
   const isSlow = elapsedMs >= CHANNEL_SWITCH_SLOW_MS;
