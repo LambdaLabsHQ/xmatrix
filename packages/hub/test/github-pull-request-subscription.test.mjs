@@ -2,7 +2,16 @@ import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import { test } from "node:test";
 import { Hono } from "hono";
-import * as protocol from "@xmatrix/protocol";
+import {
+  EVENT_CARD_METADATA_KEY,
+  GITHUB_PULL_REQUEST_FACT_METADATA_KEY,
+  plainRecord,
+} from "@xmatrix/protocol";
+const protocol = {
+  EVENT_CARD_METADATA_KEY,
+  GITHUB_PULL_REQUEST_FACT_METADATA_KEY,
+  plainRecord,
+};
 import { sendErrorReports } from "@xmatrix/protocol/error-reporting";
 import { PostgresAppRepository } from "@xmatrix/db";
 

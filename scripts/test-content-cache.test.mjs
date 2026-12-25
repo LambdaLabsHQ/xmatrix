@@ -2199,3 +2199,69 @@ test("CLI-only repoAssetDirs on ignored scripts do not taint library unit tests,
   const afterProfile = partitionCachedTests({ rootDir: root, scope: "cli-assets", files, ignoreOpaqueFiles, env });
   assert.deepEqual(afterProfile.uncachedFiles, ["scripts/top-level-root-consumer.test.mjs"]);
 });
+
+test("pure-generated export hash disk cache replays identically, hydrates new symbols, and fails closed on drift or corruption", async (t) => {
+  const { root, env } = await setupFixture(t, {
+    "packages/core/package.json": JSON.stringify({
+      name: "@xmatrix/core",
+      type: "module",
+      exports: { ".": "./src/index.ts" },
+    }),
+    "packages/core/src/generated/bundle.js": [
+      "function $alpha(x) { return x + 1; }",
+      "function $beta(x) { return x + 2; }",
+      "export { $alpha as alpha, $beta as beta };",
+    ].join("\n"),
+    "packages/core/src/a.ts": 'import { alpha } from "./generated/bundle.js";\nexport const useAlpha = (n: number) => alpha(n);\n',
+    "packages/core/src/b.ts": 'import { beta } from "./generated/bundle.js";\nexport const useBeta = (n: number) => beta(n);\n',
+    "packages/core/test/a.test.mjs": 'import { useAlpha } from "../src/a.ts";\nexport const v = useAlpha(1);\n',
+    "packages/core/test/b.test.mjs": 'import { useBeta } from "../src/b.ts";\nexport const v = useBeta(1);\n',
+  });
+  const cacheDir = env.XMATRIX_TEST_CONTENT_CACHE_DIR;
+
+  const pgCachePath = path.join(cacheDir, "pure-generated-exports.json");
+  const coldA = partitionCachedTests({ rootDir: root, scope: "pg-a", files: ["packages/core/test/a.test.mjs"], env });
+  assert.equal(coldA.hashes.size, 1);
+  coldA.recordPassed();
+  const persisted1 = JSON.parse(await readFile(pgCachePath, "utf8"));
+  const entry1 = persisted1.files["packages/core/src/generated/bundle.js"];
+  assert.equal(entry1.sliceable, true);
+  assert.equal(typeof entry1.exportHashes.alpha, "string");
+  assert.equal(entry1.exportHashes.beta, undefined);
+
+  // Warm hit on `a.test.mjs` must match cold hash identically, and `b.test.mjs` lazily hydrates `beta`.
+  const warmA = partitionCachedTests({ rootDir: root, scope: "pg-a", files: ["packages/core/test/a.test.mjs"], env });
+  assert.deepEqual(warmA.cachedFiles, ["packages/core/test/a.test.mjs"]);
+  assert.equal(warmA.hashes.get("packages/core/test/a.test.mjs"), coldA.hashes.get("packages/core/test/a.test.mjs"));
+
+  const warmB = partitionCachedTests({ rootDir: root, scope: "pg-b", files: ["packages/core/test/b.test.mjs"], env });
+  assert.equal(warmB.hashes.size, 1);
+  warmB.recordPassed();
+  const persisted2 = JSON.parse(await readFile(pgCachePath, "utf8"));
+  assert.equal(typeof persisted2.files["packages/core/src/generated/bundle.js"].exportHashes.alpha, "string");
+  assert.equal(typeof persisted2.files["packages/core/src/generated/bundle.js"].exportHashes.beta, "string");
+
+  // Tampering with the disk cache (bad JSON or mismatched selfHash) fails closed and produces identical hashes.
+  await writeFile(pgCachePath, "{not valid json");
+  const afterCorrupt = partitionCachedTests({ rootDir: root, scope: "pg-a", files: ["packages/core/test/a.test.mjs"], env });
+  assert.equal(afterCorrupt.hashes.get("packages/core/test/a.test.mjs"), coldA.hashes.get("packages/core/test/a.test.mjs"));
+
+  // Editing only `$beta` in the bundle invalidates the disk entry via fileHash and only misses `b.test.mjs`.
+  await writeFile(
+    path.join(root, "packages/core/src/generated/bundle.js"),
+    [
+      "function $alpha(x) { return x + 1; }",
+      "function $beta(x) { return x + 99; }",
+      "export { $alpha as alpha, $beta as beta };",
+    ].join("\n"),
+  );
+  const afterBetaEditA = partitionCachedTests({ rootDir: root, scope: "pg-a", files: ["packages/core/test/a.test.mjs"], env });
+  assert.deepEqual(afterBetaEditA.cachedFiles, ["packages/core/test/a.test.mjs"]);
+  const afterBetaEditB = partitionCachedTests({ rootDir: root, scope: "pg-b", files: ["packages/core/test/b.test.mjs"], env });
+  assert.deepEqual(afterBetaEditB.uncachedFiles, ["packages/core/test/b.test.mjs"]);
+
+  // writeOnly ignores stale disk hashes and refreshes them live.
+  const writeOnlyEnv = { ...env, XMATRIX_TEST_CONTENT_CACHE_MODE: "write-only" };
+  const writeOnlyPlan = partitionCachedTests({ rootDir: root, scope: "pg-a", files: ["packages/core/test/a.test.mjs"], env: writeOnlyEnv });
+  assert.equal(writeOnlyPlan.hashes.get("packages/core/test/a.test.mjs"), coldA.hashes.get("packages/core/test/a.test.mjs"));
+});

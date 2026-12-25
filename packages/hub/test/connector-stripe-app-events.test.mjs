@@ -2,7 +2,14 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Hono } from "hono";
 import { AppControlError } from "@xmatrix/db";
-import * as protocol from "@xmatrix/protocol";
+import {
+  HUB_ROUTES,
+  connectorPermission,
+} from "@xmatrix/protocol";
+const protocol = {
+  HUB_ROUTES,
+  connectorPermission,
+};
 import { connectorActionCatalog } from "../src/connectors/action-catalog.ts";
 import { STRIPE_ACTIONS } from "../src/connectors/actions/stripe.ts";
 import { ProviderRequestError } from "../src/connectors/http.ts";

@@ -60,6 +60,8 @@ test("check-history-book-ports rejects any/unknown casts and Reflect.get bypasse
     target: ts.ScriptTarget.ES2022,
     module: ts.ModuleKind.ESNext,
     moduleResolution: ts.ModuleResolutionKind.Bundler,
+    lib: ["lib.es2022.d.ts"],
+    types: [],
     noEmit: true,
     skipLibCheck: true,
   });
@@ -118,7 +120,7 @@ test("statement: 'single_read' transactions across packages/db/src and packages/
       else if (entry.isFile() && entry.name.endsWith(".ts") && !entry.name.endsWith(".d.ts")) {
         const src = fs.readFileSync(full, "utf8");
         if (!src.includes("single_read")) continue;
-        const sf = ts.createSourceFile(full, src, ts.ScriptTarget.ES2022, true);
+        const sf = ts.createSourceFile(full, src, ts.ScriptTarget.ES2022, false);
         const visit = (node) => {
           if (ts.isCallExpression(node) && node.arguments.length >= 2) {
             const arg0 = node.arguments[0];

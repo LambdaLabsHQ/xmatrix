@@ -3,7 +3,20 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { test } from "node:test";
 import { Hono } from "hono";
-import * as protocol from "@xmatrix/protocol";
+import {
+  CHANNEL_CONTROL_CONTRACT,
+  CHANNEL_CREATE_KEY_HEADER,
+  HUB_ROUTES,
+  channelCreateId,
+  sha256Hex,
+} from "@xmatrix/protocol";
+const protocol = {
+  CHANNEL_CONTROL_CONTRACT,
+  CHANNEL_CREATE_KEY_HEADER,
+  HUB_ROUTES,
+  channelCreateId,
+  sha256Hex,
+};
 import {
   reconcileBirthplaceBlockDeleted,
   reconcileBirthplaceSummonEditDelta,

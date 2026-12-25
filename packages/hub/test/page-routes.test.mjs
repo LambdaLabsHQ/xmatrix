@@ -3,7 +3,16 @@ import test from "node:test";
 import { DurableObject } from "cloudflare:workers";
 import * as decoding from "lib0/decoding";
 import { Pool } from "pg";
-import * as db from "@xmatrix/db";
+import {
+  ControlError,
+  PageControlError as __db_PageControlError,
+  PostgresPageRepository as __db_PostgresPageRepository,
+} from "@xmatrix/db";
+const db = {
+  ControlError,
+  PageControlError: __db_PageControlError,
+  PostgresPageRepository: __db_PostgresPageRepository,
+};
 import { PageControlError, PostgresPageRepository } from "@xmatrix/db";
 import { PAGE_MESSAGE_CO_WRITE } from "@xmatrix/protocol";
 import { sendErrorReports } from "@xmatrix/protocol/error-reporting";

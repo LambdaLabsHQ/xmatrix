@@ -2,7 +2,16 @@ import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import test from "node:test";
 import { Hono } from "hono";
-import * as protocol from "@xmatrix/protocol";
+import {
+  appViewAddress,
+  connectorAddressFix,
+  connectorFixSettled,
+} from "@xmatrix/protocol";
+const protocol = {
+  appViewAddress,
+  connectorAddressFix,
+  connectorFixSettled,
+};
 import { connectorReceiptFixesOf, parseSettingAddress, settingsCardOf, sha256Hex } from "@xmatrix/protocol";
 import { createJevClient } from "@xmatrix/decision-model";
 

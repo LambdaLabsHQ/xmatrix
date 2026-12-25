@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import * as db from "@xmatrix/db";
+import { MessageAuthorityError } from "@xmatrix/db";
 
 import { commitGroupShaForWorkflowRun } from "../src/github-fact-block-state.ts";
 import { pageReferences, shortPageReferences } from "../src/github-pull-request-blocks.ts";
@@ -213,7 +213,6 @@ test("commitGroupShaForWorkflowRun groups commit/tag runs by SHA and keeps utili
 });
 
 test("upsertChannelGitHubFact recovers from create/version races, preserves :rN suffix at 200 chars, and surfaces non-retryable conflicts", async () => {
-  const { MessageAuthorityError } = db;
   const maxCommandId = `product:github-pull-request-follow:${"a".repeat(165)}`;
   assert.equal(maxCommandId.length, 200);
 
