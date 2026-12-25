@@ -1,0 +1,2 @@
+- **Six-language sign-in experience.** The `/login` screen now detects browser language preferences to render native sign-in flows in English, Simplified Chinese, Traditional Chinese, Japanese, Korean, and German.
+- **Edge-to-edge mobile safe areas and in-app review polish.** Web layout tokens and authentication screens now honor Android edge-to-edge system-bar insets alongside iOS safe areas, and approving a connector action can trigger the native in-app review prompt under existing cooldown limits.
