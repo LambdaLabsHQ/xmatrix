@@ -416,7 +416,14 @@ export async function postgresMessageAppend(
       finalReplyVoiceAction: command.finalReplyVoiceAction, senderSnapshot,
       attentionBody: commitPlan.silent ? "" : pre.body, certifyMessageAsk: commitPlan.certifyMessageAsk,
       ...(command.awaitsResponse === true ? { awaitsResponse: true } : {}),
-      ...(command.launch === true ? { launch: true } : {}),
+      ...(command.launch === true ? {
+        launch: true,
+        ...(pre.actor.kind === "user"
+          ? { launchActorUserId: pre.actor.id }
+          : preparedContext.agentRunIdentity?.registration.ownerUserId
+            ? { launchActorUserId: preparedContext.agentRunIdentity.registration.ownerUserId }
+            : {}),
+      } : {}),
       ...(command.waitsOnUserIds?.length ? { waitsOnUserIds: command.waitsOnUserIds } : {}),
       invocationSelections: command.invocationSelections, runProof: pre.runProof,
       attachments: command.sealedAttachments, attachmentOwnerUserId: commitPlan.attachmentOwnerUserId,

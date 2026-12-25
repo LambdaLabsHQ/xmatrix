@@ -6,6 +6,7 @@ import { reconcileReborn } from "./reborn-reconcile";
 import { finalizeMachineRunTerminalReports } from "./machine-run-terminal-finalizer";
 import { reconcileRegistrationRevocations } from "./registration-revocation-reconcile";
 import { reconcileFirstMessageSummons } from "./first-message-summon-reconcile";
+import { reconcileMessageSummonDispatches } from "./message-summon-reconcile";
 import { reconcileNornPrograms } from "./norn-programs";
 import { reconcileChannelAbout } from "./channel-about";
 import { dispatchProductMessagePostCommit } from "./product-message-post-commit";
@@ -14,6 +15,7 @@ import { TERMINAL_RUN_STATUS_SQL } from "@xmatrix/protocol";
 import { PostgresChannelSpaceDirectory, retryTransactionBeforeCommit, type AuthorityDatabase,
   CHANNEL_ABOUT_CHANNELS_WITH_WORK_SQL, CHANNEL_ABOUT_DUE_SQL,
   FIRST_MESSAGE_SUMMON_DUE_AT_SQL, FIRST_MESSAGE_SUMMON_PENDING_SQL,
+  MESSAGE_SUMMON_DUE_AT_SQL, MESSAGE_SUMMON_PENDING_SQL,
   NORN_CHANNEL_DUE_SQL, NORN_PROGRAM_OPEN_SQL } from "@xmatrix/db";
 
 import { createPostgresAuthorityFleet } from "./postgres-authority-fleet";
@@ -106,6 +108,7 @@ export async function channelsWithWork(database: AuthorityDatabase, shardId: str
         UNION SELECT report.channel_id FROM data.machine_run_terminal_reports report
         UNION SELECT stop.channel_id FROM data.registration_stop_intents stop WHERE stop.state='pending'
         UNION SELECT choice.channel_id FROM data.first_message_launch_choices choice WHERE ${FIRST_MESSAGE_SUMMON_PENDING_SQL}
+        UNION SELECT summon.channel_id FROM data.message_summon_dispatches summon WHERE ${MESSAGE_SUMMON_PENDING_SQL}
         UNION SELECT p.channel_id FROM data.norn_programs p WHERE ${NORN_PROGRAM_OPEN_SQL}
         UNION SELECT r.channel_id FROM data.norn_requests r
           WHERE r.settled_at IS NULL OR r.released_at IS NULL OR r.delegated_away_instance_id IS NOT NULL
@@ -135,7 +138,7 @@ export async function channelsWithWork(database: AuthorityDatabase, shardId: str
  * would spin the Channel's alarm.
  */
 /** The coordinated work one pass can do, each run by its own step. */
-export type CoordinatorStep = "registrationPreparation" | "registrationStop" | "runTerminal" | "reborn" | "launch" | "turnRetry" |
+export type CoordinatorStep = "registrationPreparation" | "registrationStop" | "runTerminal" | "reborn" | "messageSummon" | "launch" | "turnRetry" |
   "idleSleep" | "firstMessageSummon" | "quotaRetry" | "norn" | "channelAbout";
 
 function dueTime(value: string | Date | null | undefined): number | undefined {
@@ -148,8 +151,8 @@ export async function nextChannelStepDue(database: AuthorityDatabase, shardId: s
   return database.transaction({ requestId: `agent-launch:next-due:${channelId}`,
     operation: "launch.coordinator.next-due", statement: "single_read" }, async (tx) => {
     const rows = await tx.query<Record<"launch_due" | "reborn_due" | "report_due" | "preparation_due" | "stop_due"
-      | "retry_due" | "quota_due" | "idle_sleep_due" | "summon_due" | "norn_due" | "about_due", string | Date | null>>({
-      name: "agent_launch_channel_step_due_v10",
+      | "retry_due" | "quota_due" | "idle_sleep_due" | "summon_due" | "message_summon_due" | "norn_due" | "about_due", string | Date | null>>({
+      name: "agent_launch_channel_step_due_v11",
       text: `SELECT LEAST(
         (SELECT MIN(${attemptAt("launch")}) FROM data.agent_launches launch
           WHERE launch.channel_id=$1 AND ${ACTIVE_LAUNCH_SQL} AND ${CLAIMABLE_LAUNCH_SQL.replace("$3", "$2")}),
@@ -190,6 +193,8 @@ export async function nextChannelStepDue(database: AuthorityDatabase, shardId: s
         (SELECT MIN(idle_sleep_at) FROM data.runs WHERE channel_id=$1 AND idle_sleep_at IS NOT NULL) AS idle_sleep_due,
         (SELECT MIN(${FIRST_MESSAGE_SUMMON_DUE_AT_SQL}) FROM data.first_message_launch_choices choice
           WHERE choice.channel_id=$1 AND ${FIRST_MESSAGE_SUMMON_PENDING_SQL}) AS summon_due,
+        (SELECT MIN(${MESSAGE_SUMMON_DUE_AT_SQL}) FROM data.message_summon_dispatches summon
+          WHERE summon.channel_id=$1 AND ${MESSAGE_SUMMON_PENDING_SQL}) AS message_summon_due,
         ${NORN_CHANNEL_DUE_SQL} AS norn_due,
         ${CHANNEL_ABOUT_DUE_SQL} AS about_due`,
       values: [channelId, shardId], maxRows: 1 });
@@ -203,6 +208,7 @@ export async function nextChannelStepDue(database: AuthorityDatabase, shardId: s
     set("registrationPreparation", row?.preparation_due); set("registrationStop", row?.stop_due);
     set("turnRetry", row?.retry_due); set("idleSleep", row?.idle_sleep_due);
     set("firstMessageSummon", row?.summon_due);
+    set("messageSummon", row?.message_summon_due);
     set("quotaRetry", row?.quota_due); set("norn", row?.norn_due); set("channelAbout", row?.about_due);
     return due;
   });
@@ -293,6 +299,9 @@ export class RelayPostgresAgentLaunchCoordinatorService {
     await step("idleSleep", "idleSleep", () => reconcileIdleSleeps(this.env as Env, shard.database, channelId));
     // A first message decided (or due to be) whose summon its request never finished.
     await step("firstMessageSummon", "firstMessageSummon", () => reconcileFirstMessageSummons(this.env as Env,
+      shard.database, channelId));
+    // Durable per-summon dispatches whose append/edit fast path hit live-typing races or budget cutoffs.
+    await step("messageSummon", "messageSummon", () => reconcileMessageSummonDispatches(this.env as Env,
       shard.database, channelId));
     // Programs read what the steps above settled: a Run that ended, a launch that failed.
     await step("norn", "norn", () => reconcileNornPrograms(this.env as Env, channelId, dispatchProductMessagePostCommit));
