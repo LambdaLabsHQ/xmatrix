@@ -358,7 +358,7 @@ test("prepare replays stage/workspace/commit before COMMIT, refuses COMMIT repla
         if (++workspaceHits === 1 && failWorkspaceWith) throw failWorkspaceWith();
         return { rows: [{ hostname: "workstation", reconnect_wait_until: null, managed_repo: true }], rowCount: 1 };
       }
-      if (text.includes("FROM data.messages message WHERE message.space_id=$1")) return { rows: [{ entity_version: 1, input_version: 1, body_hash: BODY_HASH, timeline_sequence: 1 }], rowCount: 1 };
+      if (text.includes("FROM data.messages message") && text.includes("WHERE message.space_id=$1")) return { rows: [{ entity_version: 1, input_version: 1, body_hash: BODY_HASH, timeline_sequence: 1, effective_author_kind: "user" }], rowCount: 1 };
       if (text.includes("data.space_control_heads")) return { rows: [{ commit_sequence: 1 }], rowCount: 1 };
       if (/INSERT INTO data\.(?:natural_key_reservations|runs|run_agent_registrations|instances|agent_launches|outbox)|UPDATE data\.registration_launch_intents SET|data\.channel_runtime_commits/u.test(text)) return { rows: [], rowCount: 1 };
       if (/FROM (?:data\.(?:registration_launch_intents|natural_key_reservations|machines|space_rules|app_connector_connections|spaces)|control\.(?:registration_preparation_cancellations|registration_execution_allocations))|UPDATE (?:data\.agent_quota_retries|control\.registration_execution_allocations)/u.test(text)) return { rows: [], rowCount: 0 };
