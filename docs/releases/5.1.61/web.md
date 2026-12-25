@@ -1,0 +1,1 @@
+- **More reliable channel open bundles and `Page:` link matching.** Pure connector calls now remain within channel open-bundle coverage scopes to avoid unnecessary refetch misses, and `Page:` references are matched case-insensitively across channels and cached views.
