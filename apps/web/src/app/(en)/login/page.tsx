@@ -31,6 +31,7 @@ import {
 } from "@/lib/auth-client";
 import { useAuth } from "@/lib/auth-context";
 import { getDesktopBridge, type DesktopBridge } from "@/lib/desktop/bridge";
+import { useLoginCopy } from "@/lib/login-locale";
 import { requestCliSessionExchange } from "@/lib/desktop/session-exchange";
 import { deliverExtensionSignInCode } from "@/lib/extension-embed";
 import {
@@ -988,6 +989,7 @@ function LoginContent() {
     });
   }
 
+  const copy = useLoginCopy();
   const productName = deviceProductName(deviceClient);
   const signingInAs = user?.email ? <>Signing in as <strong>{user.email}</strong></> : null;
 
@@ -1192,14 +1194,14 @@ function LoginContent() {
                 ? `Sign in to approve ${productName}`
                 : extensionAuthMode
                   ? "Sign in to xMatrix"
-                  : "Welcome to xMatrix"
+                  : copy.welcomeTitle
             }
           >
             {cliMode
               ? `Your ${deviceClientLabel} is waiting. After you sign in, you'll confirm its code before anything is shared.`
               : extensionAuthMode
                 ? "Sign in to connect the xMatrix Chrome extension."
-                : "Sign in or create your account. New accounts start free."}
+                : copy.welcomeSub}
           </AuthHeading>
           {cliMode && deviceCode ? (
             <AuthRequest icon={<ShieldCheck className="size-4" />} title={`${productName} is asking to sign in`}>
@@ -1213,11 +1215,11 @@ function LoginContent() {
               <AuthError>{formError}</AuthError>
               <AuthPrimaryButton type="submit" disabled={loading || socialLoading !== null}>
                 {loading ? <Spinner /> : null}
-                {loading ? "Sending code…" : "Continue with email"}
+                {loading ? copy.sendingCode : copy.continueWithEmail}
                 <LastUsed shown={lastUsed === "email"} />
               </AuthPrimaryButton>
             </form>
-            <AuthDivider>or continue with</AuthDivider>
+            <AuthDivider>{copy.orContinueWith}</AuthDivider>
             {/* Every other way in is one round button, Apple as prominent as the rest. */}
             <div className="auth-providers flex justify-center gap-4 pb-2">
               {[
@@ -1265,18 +1267,18 @@ function LoginContent() {
             {passkeysOffered ? (
               <button type="button" className={AUTH_TEXT_BUTTON_CLASS} onClick={() => void handlePasskeySignIn()}
                 disabled={loading || socialLoading !== null}>
-                {socialLoading === "passkey" ? "Waiting for your passkey…" : "Sign in with a passkey"}
+                {socialLoading === "passkey" ? copy.waitingForPasskey : copy.signInWithPasskey}
                 {lastUsed === "passkey" ? " · last used" : ""}
               </button>
             ) : null}
             {inAppSignIn && desktopBridge?.client === "desktop" ? (
               <button type="button" className={AUTH_TEXT_BUTTON_CLASS} onClick={() => void handleDesktopBrowserLogin(true)}
                 disabled={loading || socialLoading !== null}>
-                Sign in with your phone
+                {copy.signInWithPhone}
               </button>
             ) : null}
             <Link href={`/login/password${searchParams.toString() ? `?${searchParams}` : ""}`}>
-              Sign in with password
+              {copy.signInWithPassword}
             </Link>
           </AuthLinks>
         </>
@@ -1334,15 +1336,15 @@ function LoginContent() {
         </>
       ) : (
         <>
-          <AuthHeading title="Check your email">
-            Enter the {LOGIN_CODE_LENGTH}-digit code we sent to <strong>{email}</strong>.{" "}
+          <AuthHeading title={copy.checkEmailTitle}>
+            {copy.checkEmailPrefix}<strong>{email}</strong>.{" "}
             <button type="button" className={AUTH_TEXT_BUTTON_CLASS} onClick={changeEmail} disabled={loading}>
-              Change
+              {copy.changeEmail}
             </button>
           </AuthHeading>
           <form ref={otpFormRef} onSubmit={handleVerifyOtp} className={AUTH_STACK_CLASS}>
             <label htmlFor="login-otp" className={AUTH_LABEL_CLASS}>
-              Login code
+              {copy.loginCodeLabel}
             </label>
             <Input
               id="login-otp"
@@ -1370,13 +1372,13 @@ function LoginContent() {
                 ? `After this, you'll confirm the ${deviceClientLabel} sign-in.`
                 : extensionAuthMode
                   ? "After this, the xMatrix Chrome extension connects automatically."
-                  : "The code works for 5 minutes. Not there? Check spam."}
+                  : copy.otpHint}
             </p>
             <AuthError>{formError}</AuthError>
             {notice ? <p role="status" className={AUTH_HINT_CLASS}>{notice}</p> : null}
             <AuthPrimaryButton type="submit" disabled={loading || otp.length !== LOGIN_CODE_LENGTH}>
               {loading ? <Spinner /> : null}
-              {loading ? "Signing in…" : codeUnanswered ? "Try again" : "Sign in"}
+              {loading ? copy.signingIn : codeUnanswered ? copy.tryAgain : copy.signIn}
               {loading ? null : <ArrowRight className="size-4" />}
             </AuthPrimaryButton>
           </form>
