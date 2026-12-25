@@ -38,6 +38,9 @@ static CHANNEL_HISTORY_BLOCK: OnceLock<String> = OnceLock::new();
 /// wrote it and what it replies to, which the launch passes only as a body.
 static STARTED_FOR: OnceLock<ChannelMessage> = OnceLock::new();
 static STARTED_FOR_PROMPT: OnceLock<String> = OnceLock::new();
+#[cfg(test)]
+static TEST_STARTED_FOR_OVERRIDE: std::sync::Mutex<Option<ChannelMessage>> =
+    std::sync::Mutex::new(None);
 // The prompt read advances the join floor past these controls. Preserve their
 // latest typed state for the runtime instead of leaving them only in prose.
 static CHANNEL_CO_WRITE: OnceLock<crate::protocol::ChannelPageCoWrite> = OnceLock::new();
@@ -213,6 +216,14 @@ pub(crate) async fn prime_channel_history_bootstrap(
 /// in reply to someone (a first message's summon) otherwise reads as a bare
 /// command with nothing to answer. Unchanged when the read did not find it.
 pub(crate) fn initial_message_turn(body: &str) -> String {
+    #[cfg(test)]
+    if let Some(override_msg) = TEST_STARTED_FOR_OVERRIDE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+    {
+        return render_started_for(Some(&override_msg), None, body);
+    }
     render_started_for(
         STARTED_FOR.get(),
         STARTED_FOR_PROMPT.get().map(String::as_str),
@@ -221,8 +232,24 @@ pub(crate) fn initial_message_turn(body: &str) -> String {
 }
 
 #[cfg(test)]
-pub(crate) fn remember_started_for_for_test(message: ChannelMessage) {
-    let _ = STARTED_FOR.set(message);
+pub(crate) struct TestStartedForGuard(Option<ChannelMessage>);
+
+#[cfg(test)]
+impl Drop for TestStartedForGuard {
+    fn drop(&mut self) {
+        *TEST_STARTED_FOR_OVERRIDE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = self.0.take();
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn with_started_for_for_test(message: ChannelMessage) -> TestStartedForGuard {
+    let prior = TEST_STARTED_FOR_OVERRIDE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .replace(message);
+    TestStartedForGuard(prior)
 }
 
 /// Attachments on the message this run was started for, with owner coordinates

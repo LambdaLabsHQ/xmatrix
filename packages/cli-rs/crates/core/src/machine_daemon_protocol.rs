@@ -30,6 +30,7 @@ wire_struct! {
         pub requested_parameters?: std::collections::BTreeMap<String, String>,
         #[serde(deserialize_with = "crate::protocol::deserialize_optional_message_source")]
         pub initial_message_source?: crate::protocol::AgentRuntimeMessageSource,
+        pub initial_message_author_kind?: String,
         pub goal?: AgentGoalStatus,
     }
 

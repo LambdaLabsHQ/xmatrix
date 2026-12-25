@@ -113,6 +113,8 @@ export interface MachineDaemonSpawnContext {
   requestedParameters?: Record<string, string>;
   /** Publication frozen by Message/Runtime authority when the launch is prepared. */
   initialMessageSource?: import("../authority-foundation.js").AgentRuntimeMessageSource;
+  /** Effective author kind (`user`, `agent`, `system`) of the initial launch message (or summoned target for `xmatrix-summon:*`), frozen by DB authority. */
+  initialMessageAuthorKind?: "user" | "agent" | "system";
   /** State captured from the previous live Run when this spawn resumes. */
   goal?: AgentGoalStatus;
 }
