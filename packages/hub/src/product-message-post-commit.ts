@@ -41,6 +41,7 @@ import {
   dispatchRegistrationLaunchesAfterMessage, markFirstMessageSummoned, messageAskAction,
   wakeRestingInstances, type MessageLaunchRejection,
 } from "./registration-launch-dispatch";
+import { reconcileMessageSummonsAfterAppend } from "./message-summon-reconcile";
 import { recordAgentLaunchFirstReply } from "./runtime-repository";
 import { captureServerErrorDiagnostic } from "./server-error-diagnostic";
 import type { Env } from "./types";
@@ -192,9 +193,26 @@ export async function dispatchProductMessageLaunches(
   try {
     let selectionCount = 0, rejected: readonly MessageLaunchRejection[] | undefined;
     if (gate.runRegistration) {
+      const useDurableSummons = dispatch.registration === dispatchRegistrationLaunchesAfterMessage;
       for (;;) {
         attempts++;
-        try { ({ selectionCount, rejected } = await dispatch.registration(input)); break; } catch (error) {
+        try {
+          const durable = useDurableSummons
+            ? await reconcileMessageSummonsAfterAppend(input.env, {
+                channelId: input.channelId,
+                messageId: input.messageId,
+                senderKind: input.senderKind,
+                ...(input.scheduleBackground ? { scheduleBackground: input.scheduleBackground } : {}),
+              })
+            : null;
+          if (durable !== null) {
+            selectionCount = durable.selectionCount;
+            rejected = durable.rejected;
+          } else {
+            ({ selectionCount, rejected } = await dispatch.registration(input));
+          }
+          break;
+        } catch (error) {
           const lost = lostBeforeCommit(error), delay = LAUNCH_DATABASE_RETRY_DELAYS_MS[attempts - 1];
           allLostBeforeCommit &&= lost;
           if (!lost || delay === undefined) throw error;

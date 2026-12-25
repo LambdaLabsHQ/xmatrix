@@ -209,6 +209,7 @@ test("direct launch dispatch, coordinator lanes, bounded steps, and per-kind sch
   assert.equal(stepsToRun(undefined, new Set(), now), undefined);
   assert.deepEqual(mergeWake(mergeWake(undefined, ["launch"]), ["reborn", "launch"]), { all: false, named: ["launch", "reborn"] });
   assert.deepEqual(mergeWake({ all: false, named: ["launch"] }, undefined), { all: true });
+  assert.equal(isScheduledStep("messageSummon"), true);
   assert.equal(isScheduledStep("automation"), false);
   assert.deepEqual(storedWake({ all: false, named: ["launch", "automation"] }), { all: true });
   assert.deepEqual(effectiveDue({ automation: now - 1, launch: now + 60_000 }, { automation: { count: 3, retryAt: now + 5_000 } }), { launch: now + 60_000 });
