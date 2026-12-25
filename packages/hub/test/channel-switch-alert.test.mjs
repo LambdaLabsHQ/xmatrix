@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { planAppendPreflightJson } from "#mbt/message_authority";
 import {
   CHANNEL_SWITCH_ESCALATION_COOLDOWN_MS,
   CHANNEL_SWITCH_RECOVERY_EARLY_QUIET_MS,
@@ -10,6 +11,7 @@ import {
   recordChannelSwitchAlertSample,
 } from "../src/channel-switch-alert-policy.ts";
 import { dispatchChannelSwitchAlert } from "../src/channel-switch-alert-do.ts";
+import { checkNornProgram, isNornStream, nornStartLedger, nornStep } from "../src/norn-host.ts";
 
 const baseSample = (overrides = {}) => ({
   nowMs: 1_000_000,
@@ -150,7 +152,7 @@ test("dispatchChannelSwitchAlert enforces space-scoped Norn emission and optiona
   const baseEnv = { DIAGNOSTICS_AE: { writeDataPoint: (pt) => aePoints.push(pt) } };
   const deps = {
     occurEvent: async (_env, input) => { events.push(input); return 1; },
-    appendMessage: async (_env, channelId, cmd) => { messages.push({ channelId, cmd }); return {}; },
+    appendMessage: async (_env, channelId, cmd) => { messages.push({ channelId, cmd }); return new Response(null, { status: 200 }); },
   };
 
   // Without operator env vars, writes only Analytics Engine telemetry and never leaks across Spaces.
@@ -177,7 +179,57 @@ test("dispatchChannelSwitchAlert enforces space-scoped Norn emission and optiona
   assert.equal(events[0].cloudEvent.kind, "performance.channel_switch_alert");
   assert.equal(messages.length, 1);
   assert.equal(messages[0].channelId, "ch-perf");
+  assert.equal(messages[0].cmd.channelId, "ch-perf");
+  assert.deepEqual(messages[0].cmd.principal, { kind: "user", id: "user-ops" });
+  assert.equal(messages[0].cmd.xmatrixAuthor, true);
   assert.match(messages[0].cmd.body, /^@codex \[实时性能告警 · 新异常\]/u);
+
+  // Verify the posted system-fact command passes the real PostgreSQL append preflight validator.
+  const preflight = planAppendPreflightJson(
+    "ch-perf",
+    JSON.stringify(messages[0].cmd),
+    JSON.stringify({ activityMessageKind: messages[0].cmd.messageKind, isSentAtValid: true }),
+  );
+  assert.equal(preflight.ok, true);
+  const preflightData = JSON.parse(preflight.payloadJson);
+  assert.equal(preflightData.isSystemFactNotice, true);
+  assert.equal(preflightData.senderKind, "system");
+
+  // Verify a real Norn program subscribing to xmatrix performance.channel_switch_alert compiles,
+  // matches across all (device:cache) sources, validates against the manifest, and wakes @auto.
+  const programSource = [
+    `type switchAlert = {alertKind: string, incidentId: string, device: string, cache: string, reason: string, slowCount: int, worstMs: int, recentP50Ms: int, baselineMedianMs: int, affectedUsers: int, appVersions: string, hubVersions: string, recoveryVerified: bool, recoverySampleCount: int, recoveryP50Ms: int, summary: string}`,
+    `let alerts: Events.kind<switchAlert> = Events.kind("xmatrix", "performance.channel_switch_alert")`,
+    `Events.events(alerts)`,
+    `  ->filterMap(e => if e.data.alertKind == "opened" || e.data.alertKind == "worsened" { Some(e.data.summary) } else { None })`,
+    `  ->forEach(~each=Queue, summary => ignore(run(@auto(~repo="LambdaLabsHQ/xmatrix"), summary, ~by=2h)->wait))`,
+  ].join("\n");
+  const checked = checkNornProgram(programSource);
+  assert.equal("refusal" in checked, false, "refusal" in checked ? checked.refusal : "");
+
+  const baseState = {
+    programId: "prog-perf-alert",
+    channelId: "ch-perf",
+    source: programSource,
+    stopReason: null,
+    requests: [],
+  };
+  const initial = nornStep()({ ...baseState, nowMs: 1_000, ledger: nornStartLedger(1_000) });
+  assert.ok(initial.write);
+  const waitingStreams = initial.write.waits.filter(isNornStream);
+  const matchedStreams = waitingStreams.filter(events[0].matches);
+  assert.equal(matchedStreams.length, 1);
+
+  const delivered = nornStep(undefined, {
+    id: events[0].id,
+    streams: matchedStreams,
+    what: events[0].what,
+    cloudEvent: events[0].cloudEvent,
+  })({ ...baseState, nowMs: 2_000, ledger: initial.write.ledger });
+  assert.ok(delivered.write);
+  assert.equal(delivered.write.ledger.eventErrors?.length ?? 0, 0);
+  assert.equal(delivered.write.requests.length, 1);
+  assert.equal(delivered.write.requests[0].holder, "@auto");
 });
 
 test("coalesces waiting+visible slow reports from one switch, blocks fast-sample opens, and verifies high-baseline recovery", () => {
