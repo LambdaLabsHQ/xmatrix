@@ -5,6 +5,7 @@ import { ChevronDown, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Input } from "@/components/ui/input";
 import { PaperPopover } from "@/components/ui/material-surfaces";
+import { useLoginCopy } from "@/lib/login-locale";
 import { forgetLoginEmail, readLoginEmails, SAVED_LOGIN_EMAILS_KEY } from "@/lib/saved-login-emails";
 import { AUTH_CHECK_CLASS, AUTH_FIELD_CLASS, AUTH_HINT_CLASS, AUTH_INPUT_CLASS, AUTH_LABEL_CLASS, AuthError } from "./auth-shell";
 
@@ -22,6 +23,7 @@ export function LoginEmailField({ field, password, passkeys, disabled, onChange 
   disabled: boolean;
   onChange: () => void;
 }) {
+  const copy = useLoginCopy();
   const { email, setEmail, remember, setRemember } = field;
   const [saved, setSaved] = useState(readLoginEmails);
   const input = useRef<HTMLInputElement>(null);
@@ -69,10 +71,10 @@ export function LoginEmailField({ field, password, passkeys, disabled, onChange 
   }
 
   return <div className={AUTH_FIELD_CLASS}>
-    <label htmlFor="login-email" className={password ? AUTH_LABEL_CLASS : "sr-only"}>Email address</label>
+    <label htmlFor="login-email" className={password ? AUTH_LABEL_CLASS : "sr-only"}>{copy.emailLabel}</label>
     <div className="relative">
       <Input ref={input} id="login-email" type="email" name="email" autoComplete={passkeys ? "username webauthn" : "username"}
-        placeholder="you@company.com" required autoFocus disabled={disabled} value={email}
+        placeholder={copy.emailPlaceholder} required autoFocus disabled={disabled} value={email}
         onChange={event => change(event.target.value)}
         className={saved.length ? `${AUTH_INPUT_CLASS} pr-12!` : AUTH_INPUT_CLASS} />
       {saved.length > 0 && <Popover.Root open={open} onOpenChange={setOpen}>
@@ -105,8 +107,8 @@ export function LoginEmailField({ field, password, passkeys, disabled, onChange 
     {!known && <label className={`${AUTH_CHECK_CLASS} mx-5 mt-1! cursor-pointer text-[13px]`}>
       <input type="checkbox" checked={remember} disabled={disabled}
         onChange={event => setRemember(event.target.checked)} />
-      Remember email on this device
+      {copy.rememberEmail}
     </label>}
-    {!known && remember && <p className={`${AUTH_HINT_CLASS} mx-5`}>Anyone using this app or browser profile will see your email after you sign out.</p>}
+    {!known && remember && <p className={`${AUTH_HINT_CLASS} mx-5`}>{copy.rememberEmailHint}</p>}
   </div>;
 }

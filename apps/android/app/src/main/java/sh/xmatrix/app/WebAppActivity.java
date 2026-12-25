@@ -74,8 +74,10 @@ public final class WebAppActivity extends ComponentActivity {
     }
   }
 
+  private static final int SHELL_BACKGROUND = Color.rgb(249, 247, 243);
   private FrameLayout contentRoot;
   private WebView webView;
+  private SystemBarInsets.EdgeToEdgeLayout latestEdgeToEdgeInsets;
   private NativeBridge bridge;
   private PackagedWebAssets packagedWebAssets;
   private WebViewAssetLoader assetLoader;
@@ -120,6 +122,15 @@ public final class WebAppActivity extends ComponentActivity {
   protected void onCreate(Bundle savedInstanceState) {
     super.onCreate(savedInstanceState);
     WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+      getWindow().setStatusBarColor(Color.TRANSPARENT);
+      getWindow().setNavigationBarColor(Color.TRANSPARENT);
+    }
+    var insetsController = WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
+    if (insetsController != null) {
+      insetsController.setAppearanceLightStatusBars(true);
+      insetsController.setAppearanceLightNavigationBars(Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1);
+    }
     getOnBackPressedDispatcher().addCallback(this, backCallback);
 
     webView = new WebView(this);
@@ -263,30 +274,44 @@ public final class WebAppActivity extends ComponentActivity {
 
   private FrameLayout createInsetAwareContentRoot() {
     FrameLayout contentRoot = new FrameLayout(this);
-    contentRoot.setBackgroundColor(Color.rgb(245, 239, 229));
+    contentRoot.setBackgroundColor(SHELL_BACKGROUND);
     ViewCompat.setOnApplyWindowInsetsListener(contentRoot, (view, windowInsets) -> {
       Insets systemBars = windowInsets.getInsets(WindowInsetsCompat.Type.systemBars());
       Insets displayCutout = windowInsets.getInsets(WindowInsetsCompat.Type.displayCutout());
       Insets ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime());
-      SystemBarInsets padding = SystemBarInsets.resolve(
+      SystemBarInsets.EdgeToEdgeLayout layout = SystemBarInsets.resolveEdgeToEdge(
         systemBars.left,
         systemBars.top,
         systemBars.right,
-        Math.max(systemBars.bottom, ime.bottom),
+        systemBars.bottom,
         displayCutout.left,
         displayCutout.top,
         displayCutout.right,
-        displayCutout.bottom
+        displayCutout.bottom,
+        ime.bottom
       );
-      if (view.getPaddingLeft() != padding.left()
-        || view.getPaddingTop() != padding.top()
-        || view.getPaddingRight() != padding.right()
-        || view.getPaddingBottom() != padding.bottom()) {
-        view.setPadding(padding.left(), padding.top(), padding.right(), padding.bottom());
+      latestEdgeToEdgeInsets = layout;
+      int nativeBottom = layout.nativeBottomPaddingPx();
+      if (view.getPaddingLeft() != 0
+        || view.getPaddingTop() != 0
+        || view.getPaddingRight() != 0
+        || view.getPaddingBottom() != nativeBottom) {
+        view.setPadding(0, 0, 0, nativeBottom);
       }
-      return windowInsets.inset(padding.left(), padding.top(), padding.right(), padding.bottom());
+      publishEdgeToEdgeInsets();
+      return windowInsets.inset(0, 0, 0, nativeBottom);
     });
     return contentRoot;
+  }
+
+  private void publishEdgeToEdgeInsets() {
+    WebView currentWebView = webView;
+    SystemBarInsets.EdgeToEdgeLayout layout = latestEdgeToEdgeInsets;
+    if (currentWebView == null || layout == null || !bridgeInstalled || currentWebView.getUrl() == null) {
+      return;
+    }
+    float density = getResources().getDisplayMetrics().density;
+    currentWebView.evaluateJavascript(layout.cssInsetsScript(density), null);
   }
 
   @Override
@@ -581,7 +606,7 @@ public final class WebAppActivity extends ComponentActivity {
 
   @SuppressWarnings("deprecation")
   private boolean configureWebView(WebView view) {
-    view.setBackgroundColor(Color.rgb(245, 239, 229));
+    view.setBackgroundColor(SHELL_BACKGROUND);
     view.setWebChromeClient(new WebChromeClient() {
       @Override
       public void onPermissionRequest(PermissionRequest request) {
@@ -622,7 +647,10 @@ public final class WebAppActivity extends ComponentActivity {
 
       @Override
       public void onPageFinished(WebView finishedView, String url) {
-        if (finishedView == webView) publishPowerState();
+        if (finishedView == webView) {
+          publishPowerState();
+          publishEdgeToEdgeInsets();
+        }
       }
 
       @Override
