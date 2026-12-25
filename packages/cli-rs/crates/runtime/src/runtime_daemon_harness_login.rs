@@ -1454,6 +1454,11 @@ async fn status_output(
 ) -> Option<(bool, String)> {
     let program = program(preset, executable)?;
     let mut command = harness_command(&program, args);
+    if preset.id == "opencode" {
+        command
+            .env("OPENCODE_FILEWATCHER_DISABLE", "1")
+            .env("OPENCODE_DISABLE_FILEWATCHER", "1");
+    }
     if stdout_only {
         command.stderr(Stdio::null());
     }
@@ -1913,6 +1918,31 @@ mod tests {
             .account_login
             .as_ref()
             .unwrap();
+        for recipe in [account, login("opencode")] {
+            assert!(
+                recipe.start.args.iter().any(|arg| arg == "--standalone"),
+                "opencode sign-in must bypass a stuck background service: {:?}",
+                recipe.start.args
+            );
+            assert_eq!(
+                recipe
+                    .start
+                    .env
+                    .get("OPENCODE_FILEWATCHER_DISABLE")
+                    .map(String::as_str),
+                Some("1")
+            );
+            assert!(
+                recipe
+                    .status
+                    .as_ref()
+                    .unwrap()
+                    .args
+                    .iter()
+                    .any(|arg| arg == "--standalone"),
+                "opencode auth status must bypass a stuck background service"
+            );
+        }
         let url = "https://opencode.ai/console/auth/device?user_code=DEMO-1234";
         let out = format!("Enter code: DEMO-1234\n{url}\nWaiting...");
         assert_eq!(
