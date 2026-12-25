@@ -64,8 +64,8 @@ const role = "routing_repro";
 const url = new URL(`postgresql://${role}@localhost/routing_repro`);
 url.searchParams.set("host", directory);
 url.searchParams.set("port", port);
-function run(command, args, extraEnv = {}, timeout = 180000) {
-  const result = spawnSync(postgresTools[command] ?? command, args, { cwd: root, env: { ...process.env, ...extraEnv }, stdio: "inherit", timeout });
+function run(command, args, extraEnv = {}, timeout = 180000, { cwd = root } = {}) {
+  const result = spawnSync(postgresTools[command] ?? command, args, { cwd, env: { ...process.env, ...extraEnv }, stdio: "inherit", timeout });
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error(`${command} exited ${result.status ?? result.signal}`);
 }
@@ -220,11 +220,10 @@ const skipPostgresBootstrap = skipBootstrapForCachedPackages || (skipBuildForCac
 const skipBuildAndPrebundle = skipBuildForCachedPackages || skipBuildForCachedFiles;
 // When running `hub-files` or `hub-packages` with prebundling enabled,
 // `prebundleHubTestWorkers` transpiles `packages/{hub,db,protocol,billing-official}/src/**/*.ts`
-// with esbuild and aliases `@xmatrix/{db,protocol,billing-official}` plus
-// `packages/{db,protocol,billing-official}/dist/*.js` directly to those
-// pre-transpiled/source files. Skip redundant `tsc` builds of `@xmatrix/db`,
-// `@xmatrix/protocol`, and `@xmatrix/billing-official` here (`hub (static)` and
-// `node-tests` still run full `tsc` builds and typechecks on parallel runners).
+// plus `packages/{core-mbt,billing}/src/**/*.ts` with esbuild in ~0.5s,
+// skipping both `turbo run build` and the `turbo-Linux-hub` Actions cache
+// download here (`hub (static)` and `node-tests` still run full `tsc` builds
+// and typechecks on parallel runners).
 const hubPrebundledOnly = (hubSuiteFiles || hubSuitePackages) && shouldPrebundle;
 const needsPrebundle = shouldPrebundle && (
   (hubSuiteFiles && !hubFilesAllCached)
@@ -234,8 +233,17 @@ const prebundleIncludeWorkerd = Boolean(hubSuiteFiles && !hubFilesAllCached && h
 const prebundleIncludeInproc = Boolean(hubSuiteFiles && !hubFilesAllCached && hubPrebundleIncludeInproc);
 const prebundleIncludeHubSrc = Boolean((hubSuiteFiles && !hubFilesAllCached) || (hubSuitePackages && runCrossClusterHub));
 const prebundleLogScope = hubSuitePackages && !hubSuiteFiles ? "hub-packages" : "hub-tests";
+// Share a per-run V8 bytecode compile cache across all Hub/DB child worker
+// processes so Wave 2/3 workers reuse Wave 1's compiled ESM/node_modules code
+// without persisting stale bytecode across runs.
+const compileCacheDir = process.env.NODE_COMPILE_CACHE?.trim()
+  || (process.env.NODE_V8_COVERAGE ? "" : join(directory, "node-compile-cache"));
+if (compileCacheDir && !skipBuildAndPrebundle) {
+  mkdirSync(compileCacheDir, { recursive: true });
+}
+const compileCacheEnv = compileCacheDir ? { NODE_COMPILE_CACHE: compileCacheDir } : {};
 try {
-  // Overlap workspace package builds (and Hub/DB/Protocol/Billing source
+  // Overlap workspace package builds (and Hub/DB/Protocol/Billing/CoreMbt source
   // pretranspiling) with PostgreSQL bootstrap and migration so fresh CI runners
   // never pay both setups serially.
   buildAndPrebundlePromise = skipBuildAndPrebundle ? Promise.resolve() : (async () => {
@@ -253,15 +261,14 @@ try {
       }
     };
     if (needsPrebundle) {
-      // Source pretranspiling only reads `src/**/*.ts`, so start it concurrently
-      // with Turbo while worker bundling waits only for `runTurboBuild()`.
       prebundle = await prebundleHubTestWorkers({
         hubDir: join(root, "packages/hub"),
         includeWorkerd: prebundleIncludeWorkerd,
         includeInproc: prebundleIncludeInproc,
         includeHubSrc: prebundleIncludeHubSrc,
         includeBillingOfficialSrc: true,
-        prepareWorkers: runTurboBuild,
+        includeCoreMbtAndBilling: hubPrebundledOnly,
+        prepareWorkers: hubPrebundledOnly ? null : runTurboBuild,
         logScope: prebundleLogScope,
       });
     } else {
@@ -354,7 +361,9 @@ try {
       const preloadImportArgs = prebundle
         ? ["--import", join(root, "packages/hub/test/support/platform-preload.mjs")]
         : [];
-      const packagePreloadEnv = prebundle ? { ...packagePostgresEnv, ...prebundle.env } : packagePostgresEnv;
+      const packagePreloadEnv = prebundle
+        ? { ...packagePostgresEnv, ...compileCacheEnv, ...prebundle.env }
+        : { ...packagePostgresEnv, ...compileCacheEnv };
       const crossClusterEnv = {
         ...packagePreloadEnv,
         ...(effectiveSeededDir ? { XMATRIX_TEST_POSTGRES_SEEDED_DIR: effectiveSeededDir } : {}),
@@ -463,12 +472,17 @@ try {
     }
   }
   if (hubSuiteFiles && !hubFilesAllCached) {
-    run("pnpm", ["--dir", "packages/hub", "exec", "node", "test/run-suite.mjs",
+    const hubDir = join(root, "packages/hub");
+    const hubBinDir = join(hubDir, "node_modules/.bin");
+    const mergedPath = process.env.PATH ? `${hubBinDir}${path.delimiter}${process.env.PATH}` : hubBinDir;
+    run(process.execPath, ["test/run-suite.mjs",
       "--test-concurrency=auto", "--test-timeout=300000"], {
       ...hubPostgresEnv,
+      ...compileCacheEnv,
       ...prebundle?.env,
+      PATH: mergedPath,
       ...(hubContentCachePlanFile ? { XMATRIX_HUB_CONTENT_CACHE_PLAN_FILE: hubContentCachePlanFile } : {}),
-    }, 30 * 60 * 1000);
+    }, 30 * 60 * 1000, { cwd: hubDir });
   }
 } finally {
   if (buildAndPrebundlePromise) await buildAndPrebundlePromise.catch(() => undefined);

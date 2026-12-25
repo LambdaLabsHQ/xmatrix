@@ -142,3 +142,33 @@ test("platform-preload-hooks redirects @xmatrix/protocol and packages/{db,protoc
   });
   assert.equal(dbOnlyResult.status, 0, dbOnlyResult.stderr || dbOnlyResult.stdout);
 });
+
+test("prebundleHubTestWorkers with includeCoreMbtAndBilling emits valid ESM for @xmatrix/core-mbt and @xmatrix/billing", async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "xmatrix-core-billing-prebundle-"));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const coreMbtDistDir = path.join(tmpDir, "core-mbt-dist");
+  const billingDistDir = path.join(tmpDir, "billing-dist");
+  const { prebundleHubTestWorkers } = await import("../packages/hub/test/support/prebundle-worker.mjs");
+  const prebundle = await prebundleHubTestWorkers({
+    hubDir: path.join(packagesDir, "hub"),
+    includeWorkerd: false,
+    includeInproc: false,
+    includeHubSrc: false,
+    includeBillingOfficialSrc: true,
+    includeCoreMbtAndBilling: true,
+    coreMbtDistDir,
+    billingDistDir,
+    logScope: "hub-prebundle-test",
+  });
+  try {
+    assert.ok(fs.existsSync(path.join(coreMbtDistDir, "index.js")));
+    assert.ok(fs.existsSync(path.join(billingDistDir, "index.js")));
+    fs.writeFileSync(path.join(billingDistDir, "package.json"), '{"type":"module"}\n', "utf8");
+    const billing = await import(pathToFileURL(path.join(billingDistDir, "index.js")).href);
+    assert.equal(typeof billing, "object");
+    const coreMbtIndex = fs.readFileSync(path.join(coreMbtDistDir, "index.js"), "utf8");
+    assert.match(coreMbtIndex, /export \* from "\.\/attention\.js"/u);
+  } finally {
+    await prebundle.cleanup();
+  }
+});
