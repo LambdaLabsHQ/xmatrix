@@ -265,6 +265,10 @@ pub mod http {
     }
 
     pub fn read_request(socket: &mut TcpStream) -> (String, Vec<u8>) {
+        // Accepted sockets inherit non-blocking mode from a non-blocking
+        // TcpListener on Windows (Winsock2), which would fail read_line with
+        // WSAEWOULDBLOCK before the client flushes its request.
+        socket.set_nonblocking(false).unwrap();
         socket
             .set_read_timeout(Some(Duration::from_secs(5)))
             .unwrap();
@@ -330,7 +334,10 @@ pub mod http {
         let deadline = std::time::Instant::now() + timeout;
         loop {
             match listener.accept() {
-                Ok((stream, _)) => return stream,
+                Ok((stream, _)) => {
+                    stream.set_nonblocking(false).unwrap();
+                    return stream;
+                }
                 Err(error)
                     if error.kind() == std::io::ErrorKind::WouldBlock
                         && std::time::Instant::now() < deadline =>
@@ -396,5 +403,42 @@ pub mod http {
             payload.len()
         );
         stream.write_all(response.as_bytes()).await.unwrap();
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn read_request_switches_nonblocking_socket_back_to_blocking() {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            listener.set_nonblocking(true).unwrap();
+
+            let client = std::thread::spawn(move || {
+                let mut stream = TcpStream::connect(addr).unwrap();
+                std::thread::sleep(Duration::from_millis(30));
+                stream
+                    .write_all(
+                        b"GET /health HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n",
+                    )
+                    .unwrap();
+                let mut response = String::new();
+                stream.read_to_string(&mut response).unwrap();
+                response
+            });
+
+            let mut server = accept_before(&listener, Duration::from_secs(5), "accept test client");
+            // Simulate Winsock2 inheriting non-blocking mode from the listener.
+            server.set_nonblocking(true).unwrap();
+            let (headers, body) = read_request(&mut server);
+            assert!(headers.starts_with("GET /health HTTP/1.1\r\n"));
+            assert!(body.is_empty());
+            write_response(&mut server, "200 OK", "text/plain", b"ok");
+            drop(server);
+
+            let response = client.join().unwrap();
+            assert!(response.ends_with("\r\n\r\nok"));
+        }
     }
 }
