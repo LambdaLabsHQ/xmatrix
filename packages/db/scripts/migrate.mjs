@@ -79,6 +79,8 @@ export async function convergeRuntimeAccess(client, runtimeRoleInput) {
   await client.query(`DO $runtime_access$
     DECLARE
       runtime_role TEXT := current_setting('xmatrix.runtime_role');
+      runtime_role_oid OID := (SELECT oid FROM pg_roles WHERE rolname=runtime_role);
+      current_role_oid OID := (SELECT oid FROM pg_roles WHERE rolname=current_user);
       schema_row RECORD;
       relation_row RECORD;
     BEGIN
@@ -87,7 +89,8 @@ export async function convergeRuntimeAccess(client, runtimeRoleInput) {
         WHERE nspname IN ('control','data')
         ORDER BY nspname
       LOOP
-        IF schema_row.nspowner = (SELECT oid FROM pg_roles WHERE rolname=current_user) THEN
+        IF schema_row.nspowner = current_role_oid
+          AND NOT has_schema_privilege(runtime_role_oid, schema_row.oid, 'USAGE') THEN
           EXECUTE format('GRANT USAGE ON SCHEMA %I TO %I',schema_row.nspname,runtime_role);
         END IF;
       END LOOP;
@@ -98,7 +101,13 @@ export async function convergeRuntimeAccess(client, runtimeRoleInput) {
         JOIN pg_namespace namespace ON namespace.oid=class.relnamespace
         WHERE namespace.nspname IN ('control','data')
           AND class.relkind IN ('r','p','v','S')
-          AND class.relowner=(SELECT oid FROM pg_roles WHERE rolname=current_user)
+          AND class.relowner=current_role_oid
+          AND NOT (
+            CASE WHEN class.relkind = 'S'
+              THEN has_sequence_privilege(runtime_role_oid, class.oid, 'USAGE,SELECT')
+              ELSE has_table_privilege(runtime_role_oid, class.oid, 'SELECT,INSERT,UPDATE,DELETE')
+            END
+          )
         ORDER BY namespace.nspname,class.relname
       LOOP
         IF relation_row.relkind = 'S' THEN
@@ -115,25 +124,60 @@ export async function convergeRuntimeAccess(client, runtimeRoleInput) {
       END LOOP;
 
       FOR schema_row IN
-        SELECT nspname FROM pg_namespace
+        SELECT oid,nspname FROM pg_namespace
         WHERE nspname IN ('control','data')
         ORDER BY nspname
       LOOP
-        EXECUTE format(
-          'ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA %I '
-            'GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO %I',
-          current_user,schema_row.nspname,runtime_role
-        );
-        EXECUTE format(
-          'ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA %I '
-            'GRANT USAGE, SELECT ON SEQUENCES TO %I',
-          current_user,schema_row.nspname,runtime_role
-        );
+        IF NOT EXISTS (
+          SELECT 1
+          FROM pg_default_acl d
+          JOIN LATERAL aclexplode(d.defaclacl) a ON true
+          WHERE d.defaclrole = current_role_oid
+            AND d.defaclnamespace = schema_row.oid
+            AND d.defaclobjtype = 'r'
+            AND a.grantee = runtime_role_oid
+            AND a.privilege_type IN ('SELECT', 'INSERT', 'UPDATE', 'DELETE')
+          GROUP BY d.oid
+          HAVING count(DISTINCT a.privilege_type) = 4
+        ) THEN
+          EXECUTE format(
+            'ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA %I '
+              'GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO %I',
+            current_user,schema_row.nspname,runtime_role
+          );
+        END IF;
+        IF NOT EXISTS (
+          SELECT 1
+          FROM pg_default_acl d
+          JOIN LATERAL aclexplode(d.defaclacl) a ON true
+          WHERE d.defaclrole = current_role_oid
+            AND d.defaclnamespace = schema_row.oid
+            AND d.defaclobjtype = 'S'
+            AND a.grantee = runtime_role_oid
+            AND a.privilege_type IN ('USAGE', 'SELECT')
+          GROUP BY d.oid
+          HAVING count(DISTINCT a.privilege_type) = 2
+        ) THEN
+          EXECUTE format(
+            'ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA %I '
+              'GRANT USAGE, SELECT ON SEQUENCES TO %I',
+            current_user,schema_row.nspname,runtime_role
+          );
+        END IF;
       END LOOP;
     END
     $runtime_access$`);
 
-  const access = await client.query(`SELECT kind,name,allowed FROM (
+  const access = await client.query(`SELECT
+      count(*) FILTER (WHERE kind='schema')::int AS schemas,
+      count(*) FILTER (WHERE kind='table')::int AS tables,
+      count(*) FILTER (WHERE kind='view')::int AS views,
+      count(*) FILTER (WHERE kind='sequence')::int AS sequences,
+      COALESCE(
+        array_agg(kind || ':' || name ORDER BY kind, name) FILTER (WHERE allowed IS DISTINCT FROM true),
+        ARRAY[]::text[]
+      ) AS denied
+    FROM (
       SELECT 'schema'::text AS kind,namespace.nspname AS name,
         has_schema_privilege($1,namespace.oid,'USAGE') AS allowed
       FROM pg_namespace namespace
@@ -149,9 +193,9 @@ export async function convergeRuntimeAccess(client, runtimeRoleInput) {
       JOIN pg_namespace namespace ON namespace.oid=class.relnamespace
       WHERE namespace.nspname IN ('control','data')
         AND class.relkind IN ('r','p','v','S')
-    ) access ORDER BY kind,name`, [runtimeRole]);
-  const denied = access.rows.filter((row) => row.allowed !== true)
-    .map(({ kind, name }) => `${kind}:${name}`);
+    ) access`, [runtimeRole]);
+  const summary = access.rows[0] ?? { schemas: 0, tables: 0, views: 0, sequences: 0, denied: [] };
+  const denied = summary.denied ?? [];
   if (denied.length > 0) {
     throw new Error(
       `PostgreSQL runtime role lacks required access: ${denied.join(", ")}`,
@@ -159,39 +203,40 @@ export async function convergeRuntimeAccess(client, runtimeRoleInput) {
   }
   return {
     runtimeRole,
-    schemas: access.rows.filter(({ kind }) => kind === "schema").length,
-    tables: access.rows.filter(({ kind }) => kind === "table").length,
-    views: access.rows.filter(({ kind }) => kind === "view").length,
-    sequences: access.rows.filter(({ kind }) => kind === "sequence").length,
+    schemas: Number(summary.schemas),
+    tables: Number(summary.tables),
+    views: Number(summary.views),
+    sequences: Number(summary.sequences),
   };
 }
 
 export async function loadMigrationManifest(directory = defaultMigrationsDirectory) {
   const names = (await readdir(directory)).filter((name) => name.endsWith(".sql")).sort();
   if (names.length === 0) throw new Error(`No PostgreSQL migrations found in ${directory}`);
-  const migrations = [];
-  for (const [index, name] of names.entries()) {
+  const parsedNames = names.map((name, index) => {
     const match = migrationPattern.exec(name);
     if (!match) throw new Error(`Invalid PostgreSQL migration filename: ${name}`);
     const sequence = Number(match[1]);
     if (sequence !== index) {
       throw new Error(`PostgreSQL migration sequence must be contiguous from 0000; found ${name}`);
     }
+    return { name, phase: match[2] };
+  });
+  const migrations = await Promise.all(parsedNames.map(async ({ name, phase }) => {
     // Checkouts may rewrite LF to CRLF. Migration identity is the LF text:
     // a carriage return must not hide the online-index marker or change a checksum.
     const source = (await readFile(resolve(directory, name), "utf8")).replaceAll("\r\n", "\n");
     if (!source.trim()) throw new Error(`${name} is empty`);
-    const phase = match[2];
     if (phase === "expand") assertExpandOnlyPostgresMigration(source, name);
-    migrations.push(Object.freeze({
+    return Object.freeze({
       id: name.slice(0, -4),
       name,
       phase,
       checksumSha256: checksum(source),
       source,
       onlineIndexes: await onlineIndexStatements(source, phase),
-    }));
-  }
+    });
+  }));
   return Object.freeze(migrations);
 }
 
