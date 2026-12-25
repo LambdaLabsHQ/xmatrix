@@ -7,9 +7,9 @@ test("machine load hover card dismisses reliably on leave, blur, cancel, focus-w
   const agent = {
     instanceId: "channel-general:1",
     channelInstanceId: "1",
-    hostName: "srv2006562",
-    machineName: "srv2006562",
-    registration: { ownerUserId: "e2e-user", machineId: "machine:srv2006562", harness: "codex" },
+    hostName: "worker-host",
+    machineName: "worker-host",
+    registration: { ownerUserId: "e2e-user", machineId: "machine:worker-host", harness: "codex" },
   };
   const channel = {
     ...E2E_CHANNEL,
@@ -61,10 +61,10 @@ test("machine load hover card dismisses reliably on leave, blur, cancel, focus-w
       email: "e2e@xmatrix.test",
       name: "daemon-1",
       status: "online",
-      machineId: "machine:srv2006562",
-      machineName: "srv2006562",
-      hostId: "srv2006562",
-      hostName: "srv2006562",
+      machineId: "machine:worker-host",
+      machineName: "worker-host",
+      hostId: "worker-host",
+      hostName: "worker-host",
       daemonVersion: "0.16.600",
       cliVersion: "0.16.600",
       connectedAt: E2E_NOW,
