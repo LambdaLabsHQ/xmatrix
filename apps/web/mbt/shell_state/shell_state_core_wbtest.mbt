@@ -357,6 +357,13 @@ test "channel_switch_planner: intent, checkpoint, opening state, pointer, fast s
     awaitingBundle: false, heldMessageCount: 0, heldIsProvisional: false, hasLocalChanges: false, hasOpeningContext: false,
   })
   assert_true(openState2.historyRenderAuthorized)
+  assert_false(openState2.awaitingOpeningMemory)
+  let openStateColdPending = ss_derive_opening_frame_state({
+    hasSelectedChannelId: true, selectedChannelId: "c1", hasAuthoritativeChannel: true, hasProvisionalChannel: false,
+    hasMobileFixture: false, hasUserId: true, enteredChannelId: None, cachedWindowStale: false,
+    awaitingBundle: true, heldMessageCount: 0, heldIsProvisional: false, hasLocalChanges: false, hasOpeningContext: false,
+  })
+  assert_true(openStateColdPending.awaitingOpeningMemory)
 
   let over = ss_plan_pointer_row_intent({ eventKind: "over", channelId: "c1", pointerType: "mouse", button: 0, metaKey: false, ctrlKey: false, shiftKey: false, altKey: false, switchTimingIsHitForChannel: false })
   assert_true(over.scheduleDwellPreload)

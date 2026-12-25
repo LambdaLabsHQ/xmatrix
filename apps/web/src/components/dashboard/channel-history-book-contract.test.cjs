@@ -585,14 +585,20 @@ test("ChannelHistoryPreload shares in-flight reads, protects opening claims from
   // Cross-region /open RTTs routinely exceed 500 ms; grace must still hold past 600 ms
   // while the bundle is in flight, and release immediately as soon as the bundle settles.
   let releaseSlow;
-  preload.start("tok:ch-cross-region", () => new Promise((r) => { releaseSlow = r; }), 30_000);
+  assert.equal(preload.start("tok:ch-cross-region", () => new Promise((r) => { releaseSlow = r; }), 30_000), true);
+  assert.equal(preload.start("tok:ch-cross-region", () => new Promise(() => {}), 30_000), false, "duplicate start must return false");
   const bundle = preload.openingBundle("tok:ch-cross-region");
   assert.equal(bundle?.pending(), true);
   await new Promise((r) => setTimeout(r, 600));
   assert.equal(bundle?.pending(), true, "openingBundle must not prematurely expire at 500 ms while /open is in flight");
+  // Attaching a late observer (e.g. when bare WS messages arrive mid-/open) must
+  // inherit the remaining client_bundle_grace instead of restarting a full 1200 ms timer.
+  const lateBundle = preload.openingBundle("tok:ch-cross-region");
+  assert.equal(lateBundle?.pending(), true);
   releaseSlow({ messages: [msg("ch-cross-region", 1)], historyHeadSequence: 1, contentRevision: 1 });
   await flushMicrotasks(10);
   assert.equal(bundle?.pending(), false, "openingBundle must release immediately upon settlement");
+  assert.equal(lateBundle?.pending(), false, "late openingBundle must also release immediately upon settlement");
   preload.clear();
 });
 
