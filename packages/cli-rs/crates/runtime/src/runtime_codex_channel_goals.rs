@@ -584,6 +584,12 @@ struct InitialSpawnContext {
         deserialize_with = "xmatrix_cli_core::protocol::deserialize_optional_message_source"
     )]
     initial_message_source: Option<protocol::AgentRuntimeMessageSource>,
+    #[serde(
+        rename = "initialMessageAuthorKind",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    initial_message_author_kind: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     goal: Option<protocol::AgentGoalStatus>,
 }
@@ -957,4 +963,14 @@ fn scoped_initial_message_source(
     let source = context.initial_message_source?;
     (Some(source.channel_id.as_str()) == channel_id && source.message_id == message_id)
         .then_some(source)
+}
+
+fn env_initial_message_author_kind(
+    channel_id: Option<&str>,
+    message_id: &str,
+) -> Option<String> {
+    let context = read_initial_spawn_context_from_env()?;
+    let source = context.initial_message_source.as_ref()?;
+    (Some(source.channel_id.as_str()) == channel_id && source.message_id == message_id)
+        .then_some(context.initial_message_author_kind)?
 }

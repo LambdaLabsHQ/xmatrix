@@ -1340,7 +1340,8 @@ fn launch_summon_frames_raw_initial_message_before_deciding_it_is_human() {
         "sentAt": "2026-12-24T12:08:25.963Z",
     }))
     .unwrap();
-    crate::runtime_channel_history_bootstrap::remember_started_for_for_test(summon);
+    let _started_for =
+        crate::runtime_channel_history_bootstrap::with_started_for_for_test(summon);
     let source = crate::protocol::AgentRuntimeMessageSource {
         channel_id: ch.into(),
         message_id: "xmatrix-summon:m1".into(),
@@ -1358,4 +1359,59 @@ fn launch_summon_frames_raw_initial_message_before_deciding_it_is_human() {
         }
     }
     assert!(human, "a person's summon must arm the first-doc gate");
+}
+
+#[test]
+fn resumed_wake_uses_scoped_author_kind_to_arm_first_doc_gate() {
+    let _env = crate::tests::test_process_env_lock();
+    let ch = "resumed-wake-first-doc";
+    let source = crate::protocol::AgentRuntimeMessageSource {
+        channel_id: ch.into(),
+        message_id: "m-wake".into(),
+        sequence: 5,
+        entity_version: 1,
+        body_hash: "b".repeat(64),
+    };
+    let prior_ctx = std::env::var_os("XMATRIX_INITIAL_CONTEXT_JSON");
+    unsafe {
+        std::env::set_var(
+            "XMATRIX_INITIAL_CONTEXT_JSON",
+            json!({
+                "initialMessageSource": {
+                    "channelId": ch,
+                    "messageId": "m-wake",
+                    "sequence": 5,
+                    "entityVersion": 1,
+                    "bodyHash": "b".repeat(64),
+                },
+                "initialMessageAuthorKind": "user",
+            })
+            .to_string(),
+        );
+    }
+    let resolved = crate::env_initial_message_author_kind(Some(ch), "m-wake");
+    let mismatched = crate::env_initial_message_author_kind(Some("other-ch"), "m-wake");
+    unsafe {
+        match prior_ctx {
+            Some(value) => std::env::set_var("XMATRIX_INITIAL_CONTEXT_JSON", value),
+            None => std::env::remove_var("XMATRIX_INITIAL_CONTEXT_JSON"),
+        }
+    }
+    assert_eq!(resolved.as_deref(), Some("user"));
+    assert_eq!(mismatched, None);
+
+    let tracker = crate::AgentRuntimeStateTracker::new("wake-fixture");
+    let _guard = tracker.begin_launch_message_with_prompt_and_author(
+        &source,
+        "follow-up question after sleep",
+        resolved.as_deref(),
+    );
+    assert!(take_human_turn(ch));
+
+    let _guard = tracker.begin_launch_message_with_prompt_and_author(
+        &source,
+        "   ",
+        resolved.as_deref(),
+    );
+    assert!(!take_human_turn(ch));
 }

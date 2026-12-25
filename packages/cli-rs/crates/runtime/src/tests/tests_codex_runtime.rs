@@ -252,6 +252,7 @@ fn daemon_test_spawn_request() -> super::DaemonSpawnRequest {
         remote_repo: None,
         source_message_id: Some("message-a".into()),
         initial_message_source: None,
+        initial_message_author_kind: None,
         requested_model: None,
         checkout_repo: None,
         preferred_model: None,
