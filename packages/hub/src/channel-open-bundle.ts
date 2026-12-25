@@ -300,24 +300,28 @@ export function extractBundleWindowTargets(
       connectorInvocation && rawBody.slice(connectorInvocation.end).trim().length === 0,
     );
     if (id) {
-      if (!isPureConnectorInvocation && launchIds.length < MAX_BUNDLE_MESSAGE_IDS && !seenLaunch.has(id)) {
+      if (launchIds.length < MAX_BUNDLE_MESSAGE_IDS && !seenLaunch.has(id)) {
         seenLaunch.add(id);
         launchIds.push(id);
         // Mirror client `isInvocationSource`: only human messages or messages carrying
         // an operational Agent mention / `@auto` / stop command can have launch records.
-        // All window IDs stay in `launchSourceMessageIds` so client cache coverage hits 100%.
+        // Pure connector commands never create agent launches (`parseMessageInteraction`
+        // returns false), while keeping all window IDs in `launchSourceMessageIds` ensures
+        // client `readBundledAgentLaunches` cache coverage hits 100%.
         const isInvocationCandidate =
-          message.from?.kind === "user"
-          || hasOperationalAgentInvocation(rawBody)
-          || parseAutoLaunchMentions(rawBody).length > 0
-          || parseAgentStopInvocation(rawBody) !== undefined;
+          !isPureConnectorInvocation
+          && (
+            message.from?.kind === "user"
+            || hasOperationalAgentInvocation(rawBody)
+            || parseAutoLaunchMentions(rawBody).length > 0
+            || parseAgentStopInvocation(rawBody) !== undefined
+          );
         if (isInvocationCandidate) {
           launchQueryIds.push(id);
         }
       }
       if (
-        !isPureConnectorInvocation
-        && (message.from?.kind === "agent" || id.startsWith("norn:"))
+        (message.from?.kind === "agent" || id.startsWith("norn:"))
         && agentIds.length < MAX_BUNDLE_MESSAGE_IDS
         && !seenAgent.has(id)
       ) {
@@ -325,7 +329,7 @@ export function extractBundleWindowTargets(
         agentIds.push(id);
       }
     }
-    if (!message.recalledAt && !isSpaceLiveSourceMetadata(message.metadata) && rawBody.includes("page:")) {
+    if (!message.recalledAt && !isSpaceLiveSourceMetadata(message.metadata) && /page:/iu.test(rawBody)) {
       for (const span of messageReferenceSpans(rawBody)) {
         if (span.kind !== "page") continue;
         if (span.blockId?.trim()) {
@@ -730,7 +734,7 @@ export async function readBatchTailPageSummaries(
     for (const raw of tail.messages) {
       if (raw.recalledAt || raw.deletedAt || isSpaceLiveSourceMetadata(raw.metadata)) continue;
       const body = typeof raw.body === "string" ? raw.body : "";
-      if (!body || !body.includes("page:")) continue;
+      if (!body || !/page:/iu.test(body)) continue;
       for (const span of messageReferenceSpans(body)) {
         if (span.kind !== "page" || seen.has(span.pageId)) continue;
         seen.add(span.pageId);
