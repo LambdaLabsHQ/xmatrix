@@ -1,5 +1,45 @@
-import * as db from "@xmatrix/db";
-import * as protocol from "@xmatrix/protocol";
+import {
+  ControlError,
+  MessageAuthorityError,
+  PostgresNornProgramRepository,
+  XMATRIX_SYSTEM_AUTHOR_ID,
+} from "@xmatrix/db";
+const db = {
+  ControlError,
+  MessageAuthorityError,
+  PostgresNornProgramRepository,
+  XMATRIX_SYSTEM_AUTHOR_ID,
+};
+import {
+  SYSTEM_ANNOTATION_AUTHOR,
+  addressesInstance,
+  channelInstanceAddress,
+  computeEditCursorSpan,
+  diffBirthplaceSummonDelta,
+  hasBirthplaceDeclarationCandidates,
+  isChannelResidentInstance,
+  isNonDocumentRuntimeRecord,
+  messagePublicationEvidence,
+  parseConnectorInvocation,
+  parseMessageInteraction,
+  plainRecord,
+  summonMentions,
+} from "@xmatrix/protocol";
+const protocol = {
+  SYSTEM_ANNOTATION_AUTHOR,
+  addressesInstance,
+  channelInstanceAddress,
+  computeEditCursorSpan,
+  diffBirthplaceSummonDelta,
+  hasBirthplaceDeclarationCandidates,
+  isChannelResidentInstance,
+  isNonDocumentRuntimeRecord,
+  messagePublicationEvidence,
+  parseConnectorInvocation,
+  parseMessageInteraction,
+  plainRecord,
+  summonMentions,
+};
 import * as connectorDelivery from "../../src/connector-message-delivery.ts";
 import * as frame from "../../src/runtime-transport/channel-message-frame.ts";
 import { loadCommonJsSourceModule } from "./commonjs-source-module.mjs";

@@ -258,6 +258,8 @@ test("check-hub-db-write-ports blocks unauthorized write escapes and allows sing
       const program = ts.createProgram(fileNames, {
         target: ts.ScriptTarget.ES2022,
         module: ts.ModuleKind.ESNext,
+        lib: ["lib.es2022.d.ts"],
+        types: [],
         strict: true,
         noEmit: true,
         skipLibCheck: true,
