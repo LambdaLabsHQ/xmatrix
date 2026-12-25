@@ -620,3 +620,85 @@ test("error-noise, server-error-reporting, error-sign-in, user-facing-error, nor
   writeStarPromptRecord(store, afterOpeningRepository(rec));
   assert.equal(afterAgentAnswer(readStarPromptRecord(store), Number.MAX_SAFE_INTEGER).ask, false);
 });
+
+test("startup-timing drops reports when the page starts hidden, backgrounds mid-startup, or fires pagehide", async (t) => {
+  const modPath = require.resolve("./startup-timing.ts");
+  const sent = capturedDiagnosticPosts(t);
+  async function runScenario({ initialHidden = false, visibilityEntries = [], action }) {
+    const startIdx = sent.length;
+    const doc = Object.assign(createFakeTarget(), { hidden: initialHidden });
+    const win = createFakeTarget();
+    const prevPerf = globalThis.performance;
+    const restore = patchGlobals({
+      document: doc,
+      window: win,
+      performance: {
+        now: () => prevPerf.now(),
+        mark: () => undefined,
+        getEntriesByType: (type) => (type === "visibility-state" ? visibilityEntries : []),
+      },
+    });
+    delete require.cache[modPath];
+    try {
+      const fresh = require(modPath);
+      action(fresh, { doc, win });
+      await flush();
+      return sent.slice(startIdx);
+    } finally {
+      delete require.cache[modPath];
+      restore();
+    }
+  }
+
+  const markAndReport = (mod) => {
+    mod.markStartup("entry");
+    mod.markStartup("list");
+    mod.markStartup("visible");
+    mod.reportStartupTiming("tok", "warm");
+  };
+
+  const hiddenMidStart = await runScenario({
+    action: (mod, { doc }) => {
+      mod.markStartup("entry");
+      mod.markStartup("list");
+      doc.hidden = true;
+      doc.emit("visibilitychange", {});
+      doc.hidden = false;
+      doc.emit("visibilitychange", {});
+      mod.markStartup("visible");
+      mod.reportStartupTiming("tok", "warm");
+    },
+  });
+  assert.equal(hiddenMidStart.length, 0);
+
+  const startedHidden = await runScenario({
+    initialHidden: true,
+    action: (mod, { doc }) => {
+      doc.hidden = false;
+      doc.emit("visibilitychange", {});
+      markAndReport(mod);
+    },
+  });
+  assert.equal(startedHidden.length, 0);
+
+  const priorHiddenEntry = await runScenario({
+    visibilityEntries: [{ name: "hidden", startTime: 0 }, { name: "visible", startTime: 9_000 }],
+    action: markAndReport,
+  });
+  assert.equal(priorHiddenEntry.length, 0);
+
+  const onPageHide = await runScenario({
+    action: (mod, { win }) => {
+      mod.markStartup("list");
+      win.emit("pagehide", {});
+      mod.reportStartupTiming("tok", "warm");
+    },
+  });
+  assert.equal(onPageHide.length, 0);
+
+  const visibleForeground = await runScenario({
+    visibilityEntries: [{ name: "visible", startTime: 0 }],
+    action: markAndReport,
+  });
+  assert.equal(visibleForeground.length, 1);
+});

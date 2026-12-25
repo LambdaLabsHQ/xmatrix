@@ -1243,7 +1243,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       const plan = ss.ssPlanPointerRowIntent({
         eventKind: "over", channelId, pointerType: event.pointerType,
         button: event.button, metaKey: event.metaKey, ctrlKey: event.ctrlKey, shiftKey: event.shiftKey, altKey: event.altKey,
-        switchTimingIsHitForChannel: false,
+        isRowAction: false, switchTimingIsHitForChannel: false,
       });
       if (plan.clearDwell) clearTimeout(dwell);
       if (plan.scheduleDwellPreload) dwell = setTimeout(() => preloadChannelHistory(channelId, "auto"), CHANNEL_ROW_INTENT_DWELL_MS);
@@ -1251,10 +1251,11 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     const onPointerDown = (event: PointerEvent) => {
       const channelId = rowChannelId(event.target);
       if (!channelId) return;
+      const isRowAction = event.target instanceof Element && Boolean(event.target.closest("[data-channel-row-action='true']"));
       const prePlan = ss.ssPlanPointerRowIntent({
         eventKind: "down", channelId, pointerType: event.pointerType,
         button: event.button, metaKey: event.metaKey, ctrlKey: event.ctrlKey, shiftKey: event.shiftKey, altKey: event.altKey,
-        switchTimingIsHitForChannel: false,
+        isRowAction, switchTimingIsHitForChannel: false,
       });
       const intentCache = prePlan.noteSwitchIntent ? noteChannelSwitchIntent(channelId, true) : undefined;
       const isHit = intentCache === "hit"
@@ -1262,7 +1263,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       const postPlan = ss.ssPlanPointerRowIntent({
         eventKind: "down", channelId, pointerType: event.pointerType,
         button: event.button, metaKey: event.metaKey, ctrlKey: event.ctrlKey, shiftKey: event.shiftKey, altKey: event.altKey,
-        switchTimingIsHitForChannel: isHit,
+        isRowAction, switchTimingIsHitForChannel: isHit,
       });
       if (postPlan.preloadImmediately) preloadChannelHistory(channelId);
     };

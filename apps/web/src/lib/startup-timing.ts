@@ -24,10 +24,53 @@ function currentReportedAppVersion(): string | undefined {
 export const STARTUP_REPORT_SETTLE_MS = 5_000;
 
 const reached: Partial<Record<StartupTimingStage, number>> = {};
-let reported = false;
+let startupState: "open" | "reported" | "invalidated" = wasHiddenDuringStartup() ? "invalidated" : "open";
+
+function wasHiddenDuringStartup(): boolean {
+  if (typeof document !== "undefined" && document.hidden) return true;
+  if (typeof performance !== "undefined" && typeof performance.getEntriesByType === "function") {
+    try {
+      return performance.getEntriesByType("visibility-state").some((entry) => entry.name === "hidden");
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+function onStartupVisibilityChange(): void {
+  if (typeof document !== "undefined" && document.hidden) invalidateStartupTiming();
+}
+
+function detachStartupLifecycleListeners(): void {
+  if (typeof document !== "undefined" && typeof document.removeEventListener === "function") {
+    document.removeEventListener("visibilitychange", onStartupVisibilityChange);
+  }
+  if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
+    window.removeEventListener("pagehide", invalidateStartupTiming);
+  }
+}
+
+function invalidateStartupTiming(): void {
+  startupState = "invalidated";
+  detachStartupLifecycleListeners();
+}
+
+if (startupState === "open") {
+  if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+    document.addEventListener("visibilitychange", onStartupVisibilityChange);
+  }
+  if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    window.addEventListener("pagehide", invalidateStartupTiming);
+  }
+}
 
 export function markStartup(stage: StartupTimingStage): void {
-  if (reached[stage] !== undefined || typeof performance === "undefined") return;
+  if (startupState !== "open" || reached[stage] !== undefined || typeof performance === "undefined") return;
+  if (typeof document !== "undefined" && document.hidden) {
+    invalidateStartupTiming();
+    return;
+  }
   const ms = performance.now();
   if (ms <= STARTUP_TIMING_MAX_MS) {
     reached[stage] = ms;
@@ -41,7 +84,11 @@ export function markStartup(stage: StartupTimingStage): void {
  * on screen.
  */
 export function reportStartupTiming(token: string | null | undefined, cache: StartupCache): void {
-  if (reported || !token) return;
+  if (startupState !== "open" || !token) return;
+  if (typeof document !== "undefined" && document.hidden) {
+    invalidateStartupTiming();
+    return;
+  }
   const appVersion = currentReportedAppVersion();
   const report = parseStartupTimingReport({
     device: onboardingDevice(),
@@ -50,9 +97,10 @@ export function reportStartupTiming(token: string | null | undefined, cache: Sta
     ...reached,
   });
   if (!report) return;
-  reported = true;
+  startupState = "reported";
+  detachStartupLifecycleListeners();
   void diagnosticsMaySendNow().then(async (send) => {
-    if (!send) return;
+    if (!send || startupState !== "reported") return;
     const native = await getDesktopBridge()?.getLaunchTiming?.().catch(() => null);
     const body = native && parseStartupTimingReport({
       ...report, processToNavigation: native.processToNavigation, windowShown: native.windowShown,
