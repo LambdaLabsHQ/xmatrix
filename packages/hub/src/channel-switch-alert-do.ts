@@ -1,6 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
 import { sha256Hex } from "@xmatrix/protocol";
-import { appendChannelMessage } from "./channel-messages";
 import {
   createChannelSwitchAlertState,
   evaluateChannelSwitchAlertAlarm,
@@ -13,6 +12,7 @@ import {
 import { diagnosticsDataPoint } from "./diagnostics";
 import { occurNornEvent } from "./norn-events";
 import { eventsStream } from "./norn-host";
+import { dispatchProductMessageAppend } from "./product-message-append";
 import { getLocatedDurableObjectStub } from "./relay-authority-locator";
 import type { Env } from "./types";
 import type { Value } from "./vendor/norn/runtime/value";
@@ -54,7 +54,7 @@ export async function dispatchChannelSwitchAlert(
   alert: ChannelSwitchAlertTransition,
   dependencies: {
     readonly occurEvent?: typeof occurNornEvent;
-    readonly appendMessage?: typeof appendChannelMessage;
+    readonly appendMessage?: typeof dispatchProductMessageAppend;
   } = {},
 ): Promise<void> {
   const mention = env.PERFORMANCE_ALERT_MENTION?.trim() || undefined;
@@ -108,31 +108,36 @@ export async function dispatchChannelSwitchAlert(
   const alertAuthorUserId = env.PERFORMANCE_ALERT_AUTHOR_USER_ID?.trim();
   if (alertChannelId && alertAuthorUserId) {
     const digest = await sha256Hex(alert.eventId);
-    const append = dependencies.appendMessage ?? appendChannelMessage;
-    await append(env, alertChannelId, {
-      commandId: `perf-switch-alert:${digest}`.slice(0, 200),
-      messageId: `system:perf-switch-alert:${digest}`.slice(0, 200),
-      body: summary,
-      messageKind: "xmatrix.system.performance-alert",
-      author: { kind: "user", id: alertAuthorUserId, label: "xMatrix Performance Monitor" },
-      residual: {
-        appMetadata: {
-          xmatrixProvenance: "system_fact",
-          xmatrixSystemNotice: true,
-          kind: "channel_switch_alert",
-          alertKind: alert.kind,
-          incidentId: alert.incidentId,
-          device: alert.device,
-          cache: alert.cache,
-          reason: alert.reason,
+    const append = dependencies.appendMessage ?? dispatchProductMessageAppend;
+    try {
+      const response = await append(env, alertChannelId, {
+        commandId: `perf-switch-alert:${digest}`.slice(0, 200),
+        messageId: `system:perf-switch-alert:${digest}`.slice(0, 200),
+        channelId: alertChannelId,
+        body: summary,
+        messageKind: "xmatrix.system.performance-alert",
+        principal: { kind: "user", id: alertAuthorUserId },
+        xmatrixAuthor: true,
+        residual: {
+          appMetadata: {
+            xmatrixProvenance: "system_fact",
+            xmatrixSystemNotice: true,
+            kind: "channel_switch_alert",
+            alertKind: alert.kind,
+            incidentId: alert.incidentId,
+            device: alert.device,
+            cache: alert.cache,
+            reason: alert.reason,
+          },
         },
-      },
-    }).catch((error) => {
+      });
+      if (!response.ok) throw new Error(`status ${response.status}`);
+    } catch (error) {
       console.warn("Channel switch alert message post failed", {
         eventId: alert.eventId,
         error: error instanceof Error ? error.message : String(error),
       });
-    });
+    }
   }
 }
 
