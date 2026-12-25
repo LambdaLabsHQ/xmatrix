@@ -1038,14 +1038,18 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     if (plan.adoptSettledPreload && settledPreload) {
       applyChannelHistory(requireSnapshot(settledPreload), "merge", historyBook.baseAtRead(channelId, catalogVersion));
     }
-    channelSwitchTimingRef.current = {
-      userId: authenticatedUserId ?? null,
-      channelId,
-      cache: plan.cache as ChannelSwitchCache,
-      startedAt: now,
-      checkpointClosed: plan.checkpointClosed,
-      ...(plan.hasMessagesMsZero ? { messagesMs: 0 } : {}),
-    };
+    if (plan.recordTiming) {
+      channelSwitchTimingRef.current = {
+        userId: authenticatedUserId ?? null,
+        channelId,
+        cache: plan.cache as ChannelSwitchCache,
+        startedAt: now,
+        checkpointClosed: plan.checkpointClosed,
+        ...(plan.hasMessagesMsZero ? { messagesMs: 0 } : {}),
+      };
+    } else {
+      channelSwitchTimingRef.current = null;
+    }
     return plan.cache as ChannelSwitchCache;
   }, [applyChannelHistory, authenticatedUserId, channelsRef, historyBook, historyPreloadKey, holdProductTailCachePersistForSwitch, mergeChannelHighWater, openingContextForChannel, preloadChannelHistory, queryClient, realtimeChannels, token]);
 
@@ -1252,8 +1256,9 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
         button: event.button, metaKey: event.metaKey, ctrlKey: event.ctrlKey, shiftKey: event.shiftKey, altKey: event.altKey,
         switchTimingIsHitForChannel: false,
       });
-      if (prePlan.noteSwitchIntent) noteChannelSwitchIntent(channelId, true);
-      const isHit = channelSwitchTimingRef.current?.channelId === channelId && channelSwitchTimingRef.current.cache === "hit";
+      const intentCache = prePlan.noteSwitchIntent ? noteChannelSwitchIntent(channelId, true) : undefined;
+      const isHit = intentCache === "hit"
+        || (channelSwitchTimingRef.current?.channelId === channelId && channelSwitchTimingRef.current.cache === "hit");
       const postPlan = ss.ssPlanPointerRowIntent({
         eventKind: "down", channelId, pointerType: event.pointerType,
         button: event.button, metaKey: event.metaKey, ctrlKey: event.ctrlKey, shiftKey: event.shiftKey, altKey: event.altKey,
@@ -1699,6 +1704,29 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     return channelSwitchScaleOf(approxCount);
   }, [channelsRef, historyBook]);
 
+  const cancelActiveChannelSwitchTiming = useCallback(() => {
+    const active = channelSwitchTimingRef.current;
+    if (!active) return;
+    active.checkpointClosed = true;
+    channelSwitchTimingRef.current = null;
+  }, []);
+
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      if (document.hidden) cancelActiveChannelSwitchTiming();
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("pagehide", cancelActiveChannelSwitchTiming);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("pagehide", cancelActiveChannelSwitchTiming);
+    };
+  }, [cancelActiveChannelSwitchTiming]);
+
+  useEffect(() => {
+    if (view !== "messages") cancelActiveChannelSwitchTiming();
+  }, [cancelActiveChannelSwitchTiming, view]);
+
   useEffect(() => {
     const active = channelSwitchTimingRef.current;
     const plan = ss.ssPlanSwitchCheckpointArm({
@@ -1710,7 +1738,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     });
     if (plan.action === "skip" || !active || !token || !authenticatedUserId) return;
     const close = () => { active.checkpointClosed = true; };
-    if (plan.action === "close_immediately") { close(); return; }
+    if (plan.action === "close_immediately") { cancelActiveChannelSwitchTiming(); return; }
     const timer = setTimeout(() => {
       if (active !== channelSwitchTimingRef.current || active.checkpointClosed || document.hidden) return;
       close();
@@ -1734,19 +1762,30 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
         messagesMs: active.messagesMs, waitingMs: stalled.waitingMs,
       });
     }, plan.waitMs);
-    document.addEventListener("visibilitychange", close, { once: true });
-    return () => { clearTimeout(timer); document.removeEventListener("visibilitychange", close); };
-  }, [authenticatedUserId, channelsRef, currentVisitId, hasToken, historyBook, openingContextForChannel, queryClient, selectedChannelId, switchScale, token, view]);
+    return () => { clearTimeout(timer); };
+  }, [authenticatedUserId, cancelActiveChannelSwitchTiming, channelsRef, currentVisitId, hasToken, historyBook, openingContextForChannel, queryClient, selectedChannelId, switchScale, token, view]);
 
   const completeChannelSwitchTiming = useCallback((channelId: string) => {
     const active = channelSwitchTimingRef.current;
-    if (!active || active.channelId !== channelId || typeof performance === "undefined") return;
+    const hasPerf = typeof performance !== "undefined";
+    const plan = ss.ssPlanChannelSwitchComplete({
+      hasActive: Boolean(active),
+      activeChannelId: active?.channelId ?? "",
+      targetChannelId: channelId,
+      hasPerf,
+      documentHidden: typeof document !== "undefined" && document.hidden,
+      view: viewRef.current,
+      nowMs: hasPerf ? performance.now() : 0,
+      startedAtMs: active?.startedAt ?? 0,
+    });
+    if (!plan.shouldClear || !active) return;
     channelSwitchTimingRef.current = null;
+    if (!plan.shouldReport) return;
     reportChannelSwitchTiming(token, {
-      cache: active.cache, visibleMs: Math.max(0, performance.now() - active.startedAt),
+      cache: active.cache, visibleMs: plan.visibleMs,
       messagesMs: active.messagesMs, scale: switchScale(channelId),
     });
-  }, [switchScale, token]);
+  }, [switchScale, token, viewRef]);
 
   const openingFrameVersion = useMemo(() => {
     if (!selectedChannelId || mobileListFixture) return undefined;
