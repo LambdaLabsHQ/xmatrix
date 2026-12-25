@@ -2,7 +2,8 @@
 import { evaluateHubSuiteGuardrails, loadCiBudgets } from "../../../scripts/ci-budget.mjs";
 import { positiveIntegerFlag as sharedPositiveIntegerFlag } from "../../../scripts/test-telemetry/cli-flags.mjs";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
@@ -168,9 +169,18 @@ if (!includeCampaign && HUB_SUITE_DEFAULT_EXCLUDES.length > 0) {
 }
 const artifactDirectory = path.join(repositoryDir, "artifacts", "test-telemetry");
 const generatedHistoryFile = path.join(artifactDirectory, "hub-timing-history.json");
+const rawContentCacheDir = process.env.XMATRIX_TEST_CONTENT_CACHE_DIR?.trim() || "";
+const resolvedContentCacheDir = rawContentCacheDir.startsWith("~/")
+  ? path.join(os.homedir(), rawContentCacheDir.slice(2))
+  : rawContentCacheDir;
+const cachedHistoryFile = resolvedContentCacheDir
+  ? path.join(resolvedContentCacheDir, "hub-timing-history.json")
+  : "";
 const historyFile = existsSync(generatedHistoryFile)
   ? generatedHistoryFile
-  : path.join(testDir, "timing-history.json");
+  : cachedHistoryFile && existsSync(cachedHistoryFile)
+    ? cachedHistoryFile
+    : path.join(testDir, "timing-history.json");
 const requestedFileArgs = process.argv
   .slice(2)
   .filter((argument) => argument !== "--" && !argument.startsWith("--"));
@@ -238,7 +248,13 @@ const prebundle = needsWorkerdPrebundle || needsInprocPrebundle || needsSourcePr
       includeInproc: needsInprocPrebundle,
     })
   : null;
-const prebundleEnv = prebundle?.env ?? {};
+const ownedCompileCacheDir = !process.env.NODE_COMPILE_CACHE?.trim() && !process.env.NODE_V8_COVERAGE
+  ? mkdtempSync(path.join(os.tmpdir(), "xmatrix-hub-compile-cache-"))
+  : "";
+const prebundleEnv = {
+  ...(ownedCompileCacheDir ? { NODE_COMPILE_CACHE: ownedCompileCacheDir } : {}),
+  ...(prebundle?.env ?? {}),
+};
 const hasPretranspiledSources = Boolean(
   prebundleEnv.XMATRIX_HUB_PRETRANSPILED_SRC || process.env.XMATRIX_HUB_PRETRANSPILED_SRC,
 );
@@ -552,12 +568,13 @@ function buildHubPoolTasks(files, workerFloor, history) {
   if (pure.length > 0) {
     // Avoid paying 3x ~12-14s cold Hub ESM graph boots on 4-vCPU VMs: small
     // cache-miss subsets run in 1 lane, standard (~98-file) runs pack into 2
-    // balanced lanes (~30s each, matching http-inproc/e2e-shared), and only
-    // heavier runs fan out to 3 lanes.
+    // balanced Wave-1 lanes even when contended CI timing history inflates
+    // per-file weights above 55s (freeing a Wave-2 slot so `pg-error-batch`
+    // does not spill into Wave 3), and only much larger suites fan out to 3.
     const totalPureWeightMs = pure.reduce((sum, file) => sum + knownDuration(file, 150), 0);
     const maxPureBatches = pure.length <= 15 && totalPureWeightMs <= 12_000
       ? 1
-      : pure.length <= 110 && totalPureWeightMs <= 55_000
+      : pure.length <= 115 && totalPureWeightMs <= 110_000
         ? 2
         : 3;
     const batchCount = Math.max(1, Math.min(pure.length, maxPureBatches));
@@ -649,6 +666,16 @@ function finish(results) {
   const evidence = telemetry.finish();
   console.log(`[hub-tests] telemetry: ${path.relative(repositoryDir, evidence.artifactFile)} sha256=${evidence.artifactSha256}`);
   console.log(`[hub-tests] next timing history: ${path.relative(repositoryDir, evidence.historyFile)} sha256=${evidence.historySha256}`);
+  if (cachedHistoryFile && !shard && existsSync(evidence.historyFile)) {
+    try {
+      mkdirSync(path.dirname(cachedHistoryFile), { recursive: true });
+      const tmpHistory = `${cachedHistoryFile}.${process.pid}.tmp`;
+      copyFileSync(evidence.historyFile, tmpHistory);
+      renameSync(tmpHistory, cachedHistoryFile);
+    } catch {
+      // Best-effort mirror into test-pass-cache; never fail a passing run.
+    }
+  }
   try {
     const budgets = loadCiBudgets();
     const guardrails = evaluateHubSuiteGuardrails(
@@ -712,5 +739,6 @@ try {
   });
 } finally {
   await prebundle?.cleanup();
+  if (ownedCompileCacheDir) rmSync(ownedCompileCacheDir, { recursive: true, force: true });
 }
 finish(poolResults);
