@@ -263,10 +263,10 @@ pub fn ss_derive_opening_frame_state(
   let awaitingOpeningMemory = input.awaitingBundle &&
     input.hasUserId &&
     input.hasAuthoritativeChannel &&
-    input.heldMessageCount > 0 &&
     !input.heldIsProvisional &&
     !input.hasLocalChanges &&
     !input.hasOpeningContext
+  let _ = input.heldMessageCount
   {
     selectedChannelProvisional,
     selectedChannelKnown,

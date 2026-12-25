@@ -70005,7 +70005,7 @@ function _M0FP37xmatrix8web__mbt12shell__state33ss__derive__opening__frame__stat
   }
   const enteringStaleCachedChannel = input.hasSelectedChannelId && (!selectedChannelProvisional && (!enteredSame && input.cachedWindowStale));
   const historyRenderAuthorized = input.hasMobileFixture || input.hasUserId && (input.hasSelectedChannelId && !enteringStaleCachedChannel);
-  const awaitingOpeningMemory = input.awaitingBundle && (input.hasUserId && (input.hasAuthoritativeChannel && (input.heldMessageCount > 0 && (!input.heldIsProvisional && (!input.hasLocalChanges && !input.hasOpeningContext)))));
+  const awaitingOpeningMemory = input.awaitingBundle && (input.hasUserId && (input.hasAuthoritativeChannel && (!input.heldIsProvisional && (!input.hasLocalChanges && !input.hasOpeningContext))));
   return new _M0TP37xmatrix8web__mbt12shell__state20MbtOpeningFrameState(selectedChannelProvisional, selectedChannelKnown, enteringStaleCachedChannel, historyRenderAuthorized, awaitingOpeningMemory);
 }
 function _M0FP37xmatrix8web__mbt12shell__state30ss__plan__pointer__row__intent(input) {
