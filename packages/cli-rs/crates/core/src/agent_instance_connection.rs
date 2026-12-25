@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use tokio::sync::{Notify, mpsc, oneshot};
+use tokio::sync::{Notify, mpsc, oneshot, watch};
 
 use crate::agent_instance_delivery::{
     PROMPT_CARRIED_HISTORY, join_after_sequence, join_edit_watermark, registered_author_from,
@@ -558,6 +558,7 @@ struct PendingInlineJoin {
 pub struct AgentInstanceConnectionClient {
     relay_url: String,
     token: Arc<RwLock<String>>,
+    token_updated_tx: watch::Sender<u64>,
     auth_refresh_notify: Arc<Notify>,
     agent_id: RwLock<Option<String>>,
     agent_name: RwLock<String>,
@@ -592,9 +593,11 @@ impl AgentInstanceConnectionClient {
             &agent_type,
             metadata.as_ref(),
         );
+        let (token_updated_tx, _) = watch::channel(0_u64);
         Self {
             relay_url,
             token: Arc::new(RwLock::new(token)),
+            token_updated_tx,
             auth_refresh_notify: Arc::new(Notify::new()),
             agent_id: RwLock::new(agent_id),
             agent_name: RwLock::new(agent_name),
@@ -839,6 +842,7 @@ impl AgentInstanceConnectionClient {
 
         let relay_url = self.relay_url.clone();
         let token = self.token.clone();
+        let mut token_updated_rx = self.token_updated_tx.subscribe();
         let auth_refresh_notify = self.auth_refresh_notify.clone();
         let (mut agent_id, mut agent_name, mut metadata) = self.current_registration_identity();
         let agent_type = self.agent_type.clone();
@@ -905,16 +909,32 @@ impl AgentInstanceConnectionClient {
                     backoff.reset_if_healthy(at.elapsed());
                 }
                 let mut reconnect_attempt: u32 = 0;
+                let mut skip_next_backoff = false;
+                let mut used_immediate_auth_retry = false;
                 let reconnect_started_ms = now_ms();
 
                 loop {
                     if io.intentional_close.load(Ordering::Acquire) {
                         return;
                     }
+                    if let Some(refused) = refused_token.as_deref() {
+                        if !wait_for_fresh_token(&token, &mut token_updated_rx, &io, refused).await
+                        {
+                            return;
+                        }
+                        refused_token = None;
+                        backoff = Backoff::new(RECONNECT_BASE, RECONNECT_MAX);
+                        if !used_immediate_auth_retry {
+                            used_immediate_auth_retry = true;
+                            skip_next_backoff = true;
+                        }
+                    }
                     reconnect_attempt = reconnect_attempt.saturating_add(1);
-                    backoff.wait().await;
-                    if io.intentional_close.load(Ordering::Acquire) {
-                        return;
+                    if !std::mem::take(&mut skip_next_backoff) {
+                        backoff.wait().await;
+                        if io.intentional_close.load(Ordering::Acquire) {
+                            return;
+                        }
                     }
 
                     let new_gen = io.generation.fetch_add(1, Ordering::AcqRel) + 1;
@@ -1000,16 +1020,29 @@ impl AgentInstanceConnectionClient {
                             return;
                         }
                         rejected => {
-                            if matches!(
+                            let is_credential_invalid = matches!(
                                 &rejected,
                                 AgentInstanceServerMessage::Error {
                                     failure: Some(failure),
                                     ..
                                 } if failure.code == "agent_run_credential_invalid"
-                            ) && refused_token.as_deref() != Some(token_value.as_str())
-                            {
-                                refused_token = Some(token_value);
-                                auth_refresh_notify.notify_one();
+                            );
+                            if is_credential_invalid {
+                                let current = token.read().ok().map(|guard| guard.clone());
+                                if current.as_deref() == Some(token_value.as_str()) {
+                                    if refused_token.as_deref() != Some(token_value.as_str()) {
+                                        refused_token = Some(token_value);
+                                        auth_refresh_notify.notify_one();
+                                    }
+                                } else {
+                                    // A fresher token was already installed while this dial was in flight.
+                                    refused_token = None;
+                                    backoff = Backoff::new(RECONNECT_BASE, RECONNECT_MAX);
+                                    if !used_immediate_auth_retry {
+                                        used_immediate_auth_retry = true;
+                                        skip_next_backoff = true;
+                                    }
+                                }
                             }
                             emit_reconnect(
                                 "reconnecting",
@@ -1067,6 +1100,7 @@ impl AgentInstanceConnectionClient {
                         "reconnected",
                     );
 
+                    refused_token = None;
                     connected_at = Some(Instant::now());
                     break;
                 }
@@ -1139,6 +1173,8 @@ impl AgentInstanceConnectionClient {
             .token
             .write()
             .map_err(|_| CliError::Relay("Auth token state poisoned".into()))? = token;
+        self.token_updated_tx
+            .send_modify(|generation| *generation = generation.wrapping_add(1));
         Ok(())
     }
 
@@ -1797,6 +1833,35 @@ const TERMINAL_RECONNECT_FAILURE_CODES: &[&str] = &[
     "agent_connection_superseded",
     "run_not_found",
 ];
+
+async fn wait_for_fresh_token(
+    token: &RwLock<String>,
+    token_updated_rx: &mut watch::Receiver<u64>,
+    io: &SessionIo,
+    refused: &str,
+) -> bool {
+    loop {
+        if io.intentional_close.load(Ordering::Acquire) {
+            return false;
+        }
+        let _ = token_updated_rx.borrow_and_update();
+        let still_refused = token
+            .read()
+            .ok()
+            .is_some_and(|guard| guard.as_str() == refused);
+        if !still_refused {
+            return true;
+        }
+        tokio::select! {
+            changed = token_updated_rx.changed() => {
+                if changed.is_err() {
+                    return false;
+                }
+            }
+            _ = io.disconnect_notify.notified() => {}
+        }
+    }
+}
 
 fn terminal_reconnect_rejection(message: &AgentInstanceServerMessage) -> Option<String> {
     let AgentInstanceServerMessage::Error {
