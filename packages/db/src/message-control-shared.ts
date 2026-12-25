@@ -186,6 +186,8 @@ export interface AppendPostgresMessage {
   awaitsResponse?: boolean;
   /** The sender asks that the Agents this message summons start; kept with the message for every later dispatch. */
   launch?: boolean;
+  /** Human authority on whose behalf durable summon dispatches run when `senderKind` is `system` (e.g. first-message summon or Norn delivery). */
+  launchActorUserId?: string;
   /** People a card waits on though it mentions nobody. Set by the Hub for its own cards, never by a caller. */
   waitsOnUserIds?: string[];
   /** Untrusted picker intent, validated against the canonical body and current grants. */

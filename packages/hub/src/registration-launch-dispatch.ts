@@ -569,7 +569,8 @@ export interface PreparedMessageLaunch { readonly launchId: string; readonly res
 interface MessageLaunchResult { selectionCount?: number; shardId?: string; prepared?: PreparedMessageLaunch[]; reused?: ReusableMessageSelection[]; rejected?: MessageLaunchRejection[]; }
 export interface MessageLaunchRejection { code: string; sourceMention?: string; tooOld?: HarnessTooOld; offline?: OfflineMachine[]; machineAgents?: MachineAgents; quotaExhausted?: QuotaExhausted; quotaRetryId?: string; selectionIndex?: number; }
 const MAX_STALE_SOURCE_LAUNCH_RETRIES = 2;
-const isStaleSourceCode = (code: string): boolean => code === "invocation_selection_stale" || code === "registration_source_changed";
+export const isStaleSourceLaunchCode = (code: string): boolean => code === "invocation_selection_stale" || code === "registration_source_changed";
+const isStaleSourceCode = isStaleSourceLaunchCode;
 
 type MessageLaunchDependencies = {
   launch?: (input: MessageLaunch) => Promise<MessageLaunchResult>; refreshQuota?: (input: { env: Env; channelId: string; actorUserId: string }) => Promise<unknown>;
@@ -578,7 +579,7 @@ type MessageLaunchDependencies = {
   readLatestMessage?: (env: Env, input: { channelId: string; messageId: string; actorUserId: string }) => Promise<{ body: string; entityVersion: number } | null>;
 };
 
-async function readLatestCommittedMessage(
+export async function readLatestCommittedMessage(
   env: Env, input: { channelId: string; messageId: string; actorUserId: string },
 ): Promise<{ body: string; entityVersion: number } | null> {
   try {
@@ -755,6 +756,46 @@ export async function dispatchRegistrationLaunchesAfterMessage(
     scheduleAgentRoutingQuotaRefresh(() => (dependencies.refreshQuota ?? (({ env, ...ch }) => refreshChannelRoutingQuota(env, ch)))({ env: input.env, channelId: input.channelId, actorUserId: input.actorUserId }), input.scheduleBackground);
   }
   return { selectionCount, prepared, rejected };
+}
+
+export async function dispatchRegistrationLaunchForSummon(
+  input: {
+    env: Env;
+    channelId: string;
+    messageId: string;
+    body: string;
+    actorUserId: string;
+    summonId: string;
+    selectionIndex: number;
+    sourceRevision: number;
+    scheduleBackground?: (task: Promise<unknown>) => void;
+  },
+  dependencies: MessageLaunchDependencies = {},
+): Promise<{
+  selectionCount: number;
+  prepared: PreparedMessageLaunch[];
+  reused: Array<ReusableMessageSelection & { mode: "live" | "resting" }>;
+  rejected: MessageLaunchRejection[];
+}> {
+  const commandId = await boundedMessageCommandId("registration-launch-summon", `${input.summonId}:v${input.sourceRevision}`);
+  const result = await dispatchFromMessage({
+    env: input.env,
+    channelId: input.channelId,
+    messageId: input.messageId,
+    body: input.body,
+    actorUserId: input.actorUserId,
+    onlySelectionIndex: input.selectionIndex,
+    commandId,
+  }, dependencies);
+  if (result.selectionCount > 0) {
+    scheduleAgentRoutingQuotaRefresh(
+      () => (dependencies.refreshQuota ?? (({ env, ...ch }) => refreshChannelRoutingQuota(env, ch)))({
+        env: input.env, channelId: input.channelId, actorUserId: input.actorUserId,
+      }),
+      input.scheduleBackground,
+    );
+  }
+  return result;
 }
 
 export async function dispatchRegistrationLaunchAnyway(

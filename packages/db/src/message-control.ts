@@ -36,6 +36,10 @@ import { editMutationPayload } from "./message-edited-since.js";
 import { SYNC_PROFILE_BLOCK_VERSION, type PostgresDocumentPatchBatchInput, type PostgresDocumentPatchBatchResult } from "./message-document-patch.js";
 import { prepareEditInvocationTargetsJson } from "./message-invocation-selections.js";
 import {
+  maybeAbortMessageSummonDispatchesOnTombstoneInTx,
+  maybeSyncMessageSummonDispatchesOnEditInTx,
+} from "./message-summon-dispatches.js";
+import {
   IDEMPOTENCY_TTL_MS, MAX_HISTORY_PAGE, MAX_OUTLINE_CANDIDATE_SCAN, MAX_SEARCH_CANDIDATE_PAGE,
   MESSAGE_MUTATION_ACCESS, activeMessagePlacement, applyMessageEditRowUpdate, applyMessageRestoreRowUpdate,
   applyMessageTombstoneRowUpdate, assertRecallUndoAuthor, attachmentNamesOf, bounded, channelRequest,
@@ -146,12 +150,21 @@ export class PostgresMessageRepository extends PostgresMessageMutationRepository
         if (op.kind === "edit") {
           const agentInvocationTargetsJson = await prepareEditInvocationTargetsJson(transaction, {
             spaceId, channelId, principal, entityVersion, bodyHash, nextBodyText: typeof op.nextBody === "string" ? op.nextBody : "",
+            existingTargetsJson: candidate.agent_invocation_targets_json,
             ...(op.launch !== undefined ? { launch: op.launch } : {}),
             ...(op.invocationSelections !== undefined ? { invocationSelections: op.invocationSelections } : {}),
           });
           await applyMessageEditRowUpdate(transaction, { spaceId, channelId, messageId: op.messageId, expectedVersion, entityVersion,
             bodyHash, senderSnapshotDigest, recordDigest, now, prepared: op.prepared, nextBody: op.nextBody,
             ...(agentInvocationTargetsJson !== undefined ? { agentInvocationTargetsJson } : {}) });
+          await maybeSyncMessageSummonDispatchesOnEditInTx(transaction, {
+            spaceId, channelId, messageId: op.messageId, principal, entityVersion, bodyHash,
+            previousBody: op.previousBody, nextBody: op.nextBody,
+            ...(op.launch !== undefined ? { launch: op.launch } : {}),
+            existingTargetsJson: candidate.agent_invocation_targets_json,
+            ...(agentInvocationTargetsJson !== undefined ? { nextTargetsJson: agentInvocationTargetsJson } : {}),
+            now,
+          });
         } else {
           await applyMessageRestoreRowUpdate(transaction, { spaceId, channelId, messageId: op.messageId, expectedVersion, entityVersion,
             bodyHash, senderSnapshotDigest, recordDigest, now, prepared: op.prepared, nextBody: op.nextBody });
@@ -171,6 +184,10 @@ export class PostgresMessageRepository extends PostgresMessageMutationRepository
         const redactedContentHash = digest(op.redactedContentHash, "redactedContentHash");
         await applyMessageTombstoneRowUpdate(transaction, { spaceId, channelId, messageId: op.messageId, expectedVersion, entityVersion,
           kind: "recall", now, redactedContentHash, clearAttachments: op.clearAttachments === true });
+        await maybeAbortMessageSummonDispatchesOnTombstoneInTx(transaction, {
+          channelId, messageId: op.messageId, existingTargetsJson: candidate.agent_invocation_targets_json,
+          previousBody: op.previousBody, now,
+        });
         nextContentHash = redactedContentHash;
         mutationPayload = { redacted: true };
         result = { kind: "recall", messageId: op.messageId, channelId, spaceId,
