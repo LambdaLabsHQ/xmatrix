@@ -310,6 +310,21 @@ test("ci-cache-warm.yml shares cache actions and exact keys with ci.yml, stays r
   );
   assert.equal(findStep(hubRestore, "id", "turbo-cache").uses, "./.github/actions/scoped-turbo-cache-restore");
   assert.equal(findStep(hubRestore, "id", "turbo-cache").with.scope, "hub");
+  assert.match(
+    findStep(hubRestore, "id", "turbo-cache").if,
+    /inputs\.partition == 'hub-typecheck' \|\| inputs\.partition == 'hub'/u,
+    "hub-files and hub-packages pretranspile workspace packages via esbuild and must skip turbo-Linux-hub restore",
+  );
+  assert.equal(
+    hubRestore.some((step) => step.id === "timing-history-cache"),
+    false,
+    "hub-timing-history rides inside test-pass-cache instead of a separate Actions cache round-trip",
+  );
+  assert.equal(
+    hubSave.some((step) => step.name === "Save the measured Hub test timing history"),
+    false,
+    "hub-timing-history rides inside test-pass-cache instead of a separate Actions cache save",
+  );
   assert.equal(findStep(hubRestore, "id", "test-pass-cache").with["lookup-only"], "${{ inputs.test-pass-lookup-only == 'true' }}");
   assert.equal(findStep(hubRestore, "id", "hub-typecheck-cache").with["lookup-only"], "${{ inputs.hub-typecheck-lookup-only == 'true' }}");
   assert.match(findStep(hubSave, "name", "Save Hub content-addressed test pass cache").if, /inputs\.test-pass-cache-hit != 'true'/u);

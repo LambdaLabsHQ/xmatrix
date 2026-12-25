@@ -536,7 +536,6 @@ jobs:
           partition: ${{ matrix.partition }}
           save-test-pass-cache: ${{ (needs.changes.outputs.tier == 'fast' || (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && inputs.ref == '')) && matrix.postgres }}
           test-pass-cache-hit: ${{ steps.hub-caches.outputs.test-pass-cache-hit }}
-          timing-history-cache-hit: ${{ steps.hub-caches.outputs.timing-history-cache-hit }}
           save-pg-seed: ${{ matrix.partition == 'hub-files' }}
           pg-seed-cache-hit: ${{ steps.hub-caches.outputs.pg-seed-cache-hit }}
           save-turbo: ${{ matrix.partition == 'hub-typecheck' }}
