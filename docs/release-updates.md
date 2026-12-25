@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Dismiss Machine load hover cards reliably when leaving the tag
+
+Hovering a Machine tag (such as `MachineLoadTag` in the expanded Collaborators rail) no longer leaves its load detail card stuck open after the pointer leaves, scrolls, blurs the window, cancels a pointer gesture, or exits the viewport. `useAnchoredTip` (`apps/web/src/components/dashboard/workspace-shell-recovered.tsx`) now validates live pointer containment against the anchor, interactive card, and narrow connecting bridge (`apps/web/src/components/dashboard/anchored-tip-geometry.ts`) while open, dismisses immediately on window blur, visibility change, scroll, resize, Escape, document leave, `pointercancel`, or outside pointer movement/press, ignores touch `pointerenter` and non-`:focus-visible` focus, and renders portaled cards as Fragment siblings so React portal event bubbling no longer conflicts with anchor hover or click handlers. `UsageMeterChip` (`apps/web/src/components/dashboard/workspace-composer-dialogs.tsx`) now shares `useAnchoredTip` instead of maintaining a separate unguarded portal tooltip.
+
+Ship beta Web. Verify bridge geometry in `apps/web/src/components/dashboard/machine-and-harness-contract.test.cjs` and browser dismissal across tag-to-card-to-tag hover, window blur, `pointercancel`, document leave, missed `pointerleave`, non-keyboard focus, and touch input in `apps/web/e2e/machine-hover-tip-dismissal.spec.ts`. No migration is needed. Recover with a CI-validated Web revert.
+
 ## Unreleased — Run OpenCode sign-in, auth status, and model probes with `--standalone`
 
 Remote OpenCode sign-in (`Sign in with OpenCode` and `Sign in with ChatGPT`), sign-in status checks (`Could not check`), and inventory model probes no longer hang when OpenCode 2.x's shared background service (`opencode serve --service`) is stale or unresponsive. The OpenCode login and status recipes in `packages/protocol/src/agent-presets.json` and the OpenCode 2.x `models` inventory probe in `packages/cli-rs/crates/runtime/src/runtime_daemon_harness_inventory.rs` now pass trailing `--standalone` (supported from OpenCode 2.0.0 through 2.6.7, writing to the same on-disk credential store) and disable OpenCode filewatchers (`OPENCODE_FILEWATCHER_DISABLE=1`, `OPENCODE_DISABLE_FILEWATCHER=1`) during short-lived auth/inventory probes.
