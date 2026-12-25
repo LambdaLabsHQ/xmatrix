@@ -530,11 +530,11 @@ function buildHubPoolTasks(files, workerFloor, history) {
   }
   const errorReportingBatches = [];
   if (errorReportingBatched.length > 0) {
-    // Only split captureErrorReports files into 2 batches when total test
-    // weight exceeds 10s; splitting ~3-5s of tests across 2 workers pays an
-    // extra ~11s cold Hub ESM graph boot for 2-4 tiny files.
+    // Only split captureErrorReports files into 2 batches when enough real test
+    // weight exists to beat an extra ~11s cold Hub ESM graph boot (13 files take
+    // ~2.5s of actual tests, so splitting them paid two ~12.5s lanes on CI).
     const totalErrorWeightMs = errorReportingBatched.reduce((sum, file) => sum + knownDuration(file, 500), 0);
-    const maxErrorBatches = errorReportingBatched.length >= 6 && totalErrorWeightMs >= 10_000 ? 2 : 1;
+    const maxErrorBatches = errorReportingBatched.length >= 16 && totalErrorWeightMs >= 20_000 ? 2 : 1;
     const batchCount = Math.max(1, Math.min(errorReportingBatched.length, maxErrorBatches));
     const bins = packBatchesByWeight(errorReportingBatched, batchCount, (file) => knownDuration(file, 500));
     bins.forEach((bin, index) => {
@@ -551,13 +551,13 @@ function buildHubPoolTasks(files, workerFloor, history) {
   const pureBatches = [];
   if (pure.length > 0) {
     // Avoid paying 3x ~12-14s cold Hub ESM graph boots on 4-vCPU VMs: small
-    // cache-miss subsets run in 1 lane, standard (~83-file) runs pack into 2
-    // balanced lanes (~26-28s each, matching http-inproc/e2e-shared), and only
+    // cache-miss subsets run in 1 lane, standard (~98-file) runs pack into 2
+    // balanced lanes (~30s each, matching http-inproc/e2e-shared), and only
     // heavier runs fan out to 3 lanes.
     const totalPureWeightMs = pure.reduce((sum, file) => sum + knownDuration(file, 150), 0);
     const maxPureBatches = pure.length <= 15 && totalPureWeightMs <= 12_000
       ? 1
-      : pure.length <= 95 && totalPureWeightMs <= 45_000
+      : pure.length <= 110 && totalPureWeightMs <= 55_000
         ? 2
         : 3;
     const batchCount = Math.max(1, Math.min(pure.length, maxPureBatches));
