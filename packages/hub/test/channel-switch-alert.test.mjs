@@ -275,3 +275,76 @@ test("coalesces waiting+visible slow reports from one switch, blocks fast-sample
   assert.equal(recStep.alert?.recoverySampleCount, 5);
   assert.equal(recStep.state.incident, null);
 });
+
+test("coalesces out-of-order waiting arriving after visible from one switch without suppressing a real third stall", () => {
+  // Reproduces the 2026-12-25 05:41 UTC phone/miss false stall_burst:
+  // Switch #1 delivered waiting(1238) -> visible(1581) in order;
+  // Switch #2 fired waiting(1003, keepalive) 2 ms before visible(1005),
+  // so visible(1005) reached Hub first and waiting(1003) arrived 1 s later.
+  let state = createChannelSwitchAlertState("phone", "miss");
+  let step = recordChannelSwitchAlertSample(state, baseSample({
+    device: "phone", cache: "miss", appVersion: "5.1.58-beta.2",
+    nowMs: 10_000, elapsedMs: 1_238, waiting: true, userHash: "u-phone",
+  }));
+  assert.equal(step.alert, undefined);
+  state = step.state;
+
+  step = recordChannelSwitchAlertSample(state, baseSample({
+    device: "phone", cache: "miss", appVersion: "5.1.58-beta.2",
+    nowMs: 10_343, elapsedMs: 1_581, waiting: false, userHash: "u-phone",
+  }));
+  assert.equal(step.alert, undefined);
+  state = step.state;
+
+  // Switch #2: visible arrives first, late keepalive waiting arrives 1 s later.
+  step = recordChannelSwitchAlertSample(state, baseSample({
+    device: "phone", cache: "miss", appVersion: "5.1.58-beta.2",
+    nowMs: 37_000, elapsedMs: 1_005, waiting: false, userHash: "u-phone",
+  }));
+  assert.equal(step.alert, undefined);
+  state = step.state;
+
+  step = recordChannelSwitchAlertSample(state, baseSample({
+    device: "phone", cache: "miss", appVersion: "5.1.58-beta.2",
+    nowMs: 38_000, elapsedMs: 1_003, waiting: true, userHash: "u-phone",
+  }));
+  assert.equal(step.alert, undefined);
+  assert.equal(step.state.incident, null);
+  assert.equal(step.state.samples.length, 2);
+  state = step.state;
+
+  // A genuinely distinct third slow switch arriving 2 s later must NOT coalesce
+  // into Switch #2 (which already paired its waiting checkpoint) and MUST open.
+  step = recordChannelSwitchAlertSample(state, baseSample({
+    device: "phone", cache: "miss", appVersion: "5.1.58-beta.2",
+    nowMs: 40_000, elapsedMs: 1_002, waiting: true, userHash: "u-phone",
+  }));
+  assert.equal(step.alert?.kind, "opened");
+  assert.equal(step.alert?.reason, "stall_burst");
+  assert.equal(step.alert?.slowCount, 3);
+  state = step.state;
+
+  step = recordChannelSwitchAlertSample(state, baseSample({
+    device: "phone", cache: "miss", appVersion: "5.1.58-beta.2",
+    nowMs: 40_500, elapsedMs: 1_500, waiting: false, userHash: "u-phone",
+  }));
+  assert.equal(step.alert, undefined);
+  assert.equal(step.state.incident?.slowCount, 3);
+  state = step.state;
+
+  // During an open incident, an out-of-order waiting for a fourth slow switch
+  // must NOT double-increment slowCount or reset fastSinceLastSlow.
+  step = recordChannelSwitchAlertSample(state, baseSample({
+    device: "phone", cache: "miss", appVersion: "5.1.58-beta.2",
+    nowMs: 60_000, elapsedMs: 1_400, waiting: false, userHash: "u-phone",
+  }));
+  assert.equal(step.state.incident?.slowCount, 4);
+  state = step.state;
+
+  step = recordChannelSwitchAlertSample(state, baseSample({
+    device: "phone", cache: "miss", appVersion: "5.1.58-beta.2",
+    nowMs: 61_000, elapsedMs: 1_010, waiting: true, userHash: "u-phone",
+  }));
+  assert.equal(step.alert, undefined);
+  assert.equal(step.state.incident?.slowCount, 4);
+});
