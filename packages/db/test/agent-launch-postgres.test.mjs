@@ -144,6 +144,12 @@ integration("runtime grant migration and convergeRuntimeAccess protect existing 
       await client.query("CREATE TABLE data.runtime_access_future_table_probe (id TEXT); CREATE SEQUENCE data.runtime_access_future_sequence_probe");
       assert.deepEqual((await client.query(`SELECT has_table_privilege($1,'data.runtime_access_future_table_probe','SELECT,INSERT,UPDATE,DELETE') AS t,
         has_sequence_privilege($1,'data.runtime_access_future_sequence_probe','USAGE,SELECT') AS s`, [explicitRole])).rows[0], { t: true, s: true });
+      await client.query(`REVOKE DELETE ON TABLE data.runtime_access_future_table_probe FROM ${explicitRole}; REVOKE SELECT ON SEQUENCE data.runtime_access_future_sequence_probe FROM ${explicitRole}`);
+      await client.query("BEGIN");
+      await convergeRuntimeAccess(client, explicitRole);
+      await client.query("COMMIT");
+      assert.deepEqual((await client.query(`SELECT has_table_privilege($1,'data.runtime_access_future_table_probe','SELECT,INSERT,UPDATE,DELETE') AS t,
+        has_sequence_privilege($1,'data.runtime_access_future_sequence_probe','USAGE,SELECT') AS s`, [explicitRole])).rows[0], { t: true, s: true });
       await client.query("DROP TABLE data.runtime_access_future_table_probe; DROP SEQUENCE data.runtime_access_future_sequence_probe");
       await client.query("BEGIN; CREATE TABLE data.runtime_access_rollback_probe (id TEXT)");
       await assert.rejects(convergeRuntimeAccess(client, "xmatrix_missing_runtime_role"), /runtime role does not exist/u);
