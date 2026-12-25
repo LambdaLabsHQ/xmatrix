@@ -2,12 +2,11 @@ import * as mbt from "#mbt/connectors_and_product_core";
 import { connectorEditShouldReplay, hasNornRunLine } from "@xmatrix/core-mbt";
 import { ControlError, firstMessageSummonId, lostBeforeCommit, PostgresPageRepository } from "@xmatrix/db";
 import {
-  AGENT_QUOTA_RETRY_NOTICE_KIND, createInstanceMentions, extractCollaboratorDeclarationBlocks,
+  createInstanceMentions, extractCollaboratorDeclarationBlocks,
   filterOperationalMentions, hasBirthplaceDeclarationCandidates, hasRetiredAgentLaunchMention,
-  isAutoLaunchSummonText, isAutoSummonCandidateBody, isMentionOnlyRejection, isXDurableAction,
-  LAUNCH_REJECTION_NOTICE_KIND, MACHINE_OFFLINE_NOTICE_KIND, pageReferencesIn, pageShortIdReferencesIn,
+  isAutoLaunchSummonText, isAutoSummonCandidateBody, isXDurableAction,
+  pageReferencesIn, pageShortIdReferencesIn,
   parseAutoLaunchMentions, parseConnectorActionCommand, parseHarnessCapabilityMentions, parseMessageInteraction,
-  PREPARATION_REJECTION_MESSAGES, preparationRejectionMessage, REGISTRATION_PREPARATION_REJECTION_CODES,
   RETIRED_AGENT_CONTROL_NOTICE, RETIRED_AGENT_LAUNCH_NOTICE, summonMentions, type ChannelAttachment,
 } from "@xmatrix/protocol";
 import { issueAgentInstruction } from "./agent-inbox";
@@ -25,7 +24,7 @@ import { REQUESTER_INSTANCE_KEY } from "./connector-message-delivery";
 import { connectorForCommand } from "./connectors/registry";
 import { shareLinkOrigins } from "./deployment-origins";
 import { guideAgentlessMessage, isOwnWelcomeConversation } from "./index-routes-welcome";
-import { shieldJson, shieldText, unshieldValue } from "./mbt-json";
+import { shieldText, unshieldValue } from "./mbt-json";
 import { startNornProgram, syncChannelMessageNornPrograms } from "./norn-programs";
 import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
 import { recordAgentLaunchStage } from "./postgres-observability";
@@ -42,13 +41,18 @@ import {
   wakeRestingInstances, type MessageLaunchRejection,
 } from "./registration-launch-dispatch";
 import { reconcileMessageSummonsAfterAppend } from "./message-summon-reconcile";
+import {
+  publishLaunchRejectionNotices,
+  unconfirmedLaunchNoticeBody,
+  type LaunchDatabaseFailure,
+} from "./launch-rejection-notices";
+export { publishLaunchRejectionNotices, unconfirmedLaunchNoticeBody, type LaunchDatabaseFailure };
 import { recordAgentLaunchFirstReply } from "./runtime-repository";
 import { captureServerErrorDiagnostic } from "./server-error-diagnostic";
 import type { Env } from "./types";
 
 export const LAUNCH_DATABASE_RETRY_DELAYS_MS = [1_000, 3_000] as const;
 export type ProductMessagePostCommitEnv = ProductAgentMentionAuthorityEnv & Env;
-export interface LaunchDatabaseFailure { attempts: number; definite: boolean }
 export interface ProductMessagePostCommitResult { refusals: string[] }
 export interface ProductMessagePostCommitInput {
   env: ProductMessagePostCommitEnv; channelId: string; messageId: string; body: string; messageKind?: string;
@@ -106,14 +110,6 @@ export async function dispatchRestingInstanceWake(input: ProductMessagePostCommi
   });
 }
 
-export function unconfirmedLaunchNoticeBody(error: unknown, diagnosticId: string, database?: LaunchDatabaseFailure): string {
-  const rawCode = error && typeof error === "object" && typeof (error as { code?: unknown }).code === "string" ? (error as { code: string }).code : "";
-  const code = mbt.postCommitPublicErrorCode(rawCode);
-  const refusal = error instanceof ControlError && error.status < 500 && code && REGISTRATION_PREPARATION_REJECTION_CODES.includes(code)
-    ? PREPARATION_REJECTION_MESSAGES[code] : undefined;
-  return mbt.postCommitUnconfirmedLaunchNotice(diagnosticId, Boolean(database), database?.attempts ?? 0, Boolean(database?.definite), Boolean(refusal), refusal ?? "", rawCode);
-}
-
 async function recordNornStartRefusal(input: ProductMessagePostCommitInput, refusal: string): Promise<void> {
   await recordCommandResult(input.env as Env, { channelId: input.channelId, messageId: input.messageId, key: "norn-start", entry: { note: { text: refusal, code: "norn_start_refused" } } });
   const plan = JSON.parse(mbt.postCommitBuildNornRefusalWakeJson(input.messageId, input.committedAt ?? "", input.senderKind, input.senderInstanceId ?? "", REQUESTER_INSTANCE_KEY)) as { wake: boolean; key?: string; metadata?: Record<string, unknown> };
@@ -144,30 +140,6 @@ export async function summonFirstMessageHarness(
   if (!response.ok) throw new Error(`First message summon append failed (${response.status})`);
   await dependencies.postCommit({ env: input.env, channelId: input.channelId, messageId, body: built.body, actorUserId: input.actorUserId, senderKind: "user", senderId: input.actorUserId, committedAt: new Date().toISOString(), ...(input.scheduleBackground ? { scheduleBackground: input.scheduleBackground } : {}) });
   await dependencies.summoned(input.env, { channelId: input.channelId, messageId: input.messageId });
-}
-
-export async function publishLaunchRejectionNotices(
-  input: Pick<ProductMessagePostCommitInput, "env" | "channelId" | "messageId" | "body" | "actorUserId" | "senderKind">,
-  rejected: readonly MessageLaunchRejection[] | undefined,
-  agentlessGuide: typeof guideAgentlessMessage = guideAgentlessMessage, notice = dispatchProductAgentSystemNotice,
-): Promise<void> {
-  if (!rejected?.length) return;
-  const agentless = input.senderKind === "user" && rejected.some(i => i.code === "registration_not_found") &&
-    await agentlessGuide(input.env, { channelId: input.channelId, messageId: input.messageId, body: input.body, actorUserId: input.actorUserId, summon: true });
-  const normalized = rejected.map(item => {
-    const known = REGISTRATION_PREPARATION_REJECTION_CODES.includes(item.code), code = known ? item.code : "registration_launch_rejected";
-    const offline = code === "registration_daemon_offline" && item.offline?.length ? item.offline : undefined;
-    const detail = offline ?? (code === "registration_machine_unavailable" ? item.machineAgents : undefined) ?? (code === "registration_quota_exhausted" ? item.quotaExhausted : undefined) ?? item.tooOld;
-    const reason = known ? (preparationRejectionMessage(code, detail) ?? PREPARATION_REJECTION_MESSAGES[code]) : PREPARATION_REJECTION_MESSAGES.registration_launch_rejected;
-    return { mentionOnly: isMentionOnlyRejection(item.code), origCode: item.code, resolvedCode: code, reason: reason ?? "", sourceMention: item.sourceMention ?? "", quotaRetryId: item.quotaRetryId ?? "", selectionIndex: item.selectionIndex ?? 0, ...(offline ? { offline } : {}) };
-  });
-  const sNorm = shieldJson(normalized);
-  const planned = unshieldValue(JSON.parse(mbt.postCommitPlanRejectionNoticesJson(
-    sNorm.json, Boolean(agentless), input.senderKind, input.messageId, AGENT_QUOTA_RETRY_NOTICE_KIND, MACHINE_OFFLINE_NOTICE_KIND, LAUNCH_REJECTION_NOTICE_KIND,
-  )) as Array<{ sourceMessageId: string; body: string; receiptTarget?: string; replyToMessageId?: string; metadata?: Record<string, unknown> }>, sNorm.shielded);
-  for (const item of planned) {
-    await notice({ ...input, ...item }).catch(error => { logFail("post_commit.launch_rejection_notice", input, error); throw new AgentLaunchHandoverUnavailable(); });
-  }
 }
 
 export async function dispatchProductMessageLaunches(

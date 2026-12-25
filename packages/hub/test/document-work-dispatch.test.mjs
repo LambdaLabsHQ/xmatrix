@@ -187,6 +187,7 @@ test("document patch delivery pushes every edit to existing Agents, launches new
       "./runtime-transport/channel-message-frame": frames, "./channel-about-policy": { isSubstantiveChannelEdit },
       "./channel-about": { syncAutomaticNameByFirstMessageEdit: async (_e, i) => { firstMessageNameSyncs.push(i); } },
       "./registration-launch-dispatch": { dispatchRegistrationLaunchesAfterMessage: async (i) => { launchCalls.push(i); return { selectionCount: 1, rejected: [] }; } },
+      "./message-summon-reconcile": { reconcileMessageSummonsAfterEdit: async () => null },
       "./unified-block-wake": { blockWorkFields: () => ({}), wakeRestingAgentsForBlockChange: async (_e, i) => { restingWakes.push(i); return ["inst-resting"]; } },
       "./runtime-transport/runtime-principal-delivery": {
         RUNTIME_CHANNEL_MESSAGE_URL: "https://runtime/channel-message", RUNTIME_CHANNEL_OBSERVABLE_EVENT_URL: "https://runtime/observable",

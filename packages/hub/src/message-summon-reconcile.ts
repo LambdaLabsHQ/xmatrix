@@ -11,8 +11,8 @@ import {
 } from "@xmatrix/db";
 
 import { wakeAgentLaunchCoordinator } from "./agent-launch-coordinator-wake";
+import { publishLaunchRejectionNotices, unconfirmedLaunchNoticeBody } from "./launch-rejection-notices";
 import { dispatchProductAgentSystemNotice } from "./product-agent-mention-authority-adapter";
-import { publishLaunchRejectionNotices, unconfirmedLaunchNoticeBody } from "./product-message-post-commit";
 import {
   dispatchRegistrationLaunchForSummon,
   isStaleSourceLaunchCode,
