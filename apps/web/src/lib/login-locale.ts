@@ -1,6 +1,7 @@
 "use client";
 
 import { useSyncExternalStore } from "react";
+import { readBrowserLanguage, subscribeBrowserLanguage } from "./onboarding-locale";
 
 export type LoginLocale = "en" | "zh-Hans" | "zh-Hant" | "ja" | "ko" | "de";
 
@@ -219,16 +220,7 @@ export function resolveLoginLocale(language: string | null | undefined): LoginLo
   return "en";
 }
 
-function subscribe(onChange: () => void): () => void {
-  window.addEventListener("languagechange", onChange);
-  return () => window.removeEventListener("languagechange", onChange);
-}
-
-function browserLanguage(): string {
-  return navigator.languages?.[0] ?? navigator.language ?? "";
-}
-
 export function useLoginCopy(): LoginCopy {
-  const lang = useSyncExternalStore(subscribe, browserLanguage, () => "");
+  const lang = useSyncExternalStore(subscribeBrowserLanguage, readBrowserLanguage, () => "");
   return LOGIN_COPY[resolveLoginLocale(lang)];
 }
