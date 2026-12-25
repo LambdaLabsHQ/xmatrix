@@ -386,11 +386,14 @@ test "channel_switch_planner: intent, checkpoint, opening state, pointer, fast s
   })
   assert_true(openStateColdPending.awaitingOpeningMemory)
 
-  let over = ss_plan_pointer_row_intent({ eventKind: "over", channelId: "c1", pointerType: "mouse", button: 0, metaKey: false, ctrlKey: false, shiftKey: false, altKey: false, switchTimingIsHitForChannel: false })
+  let over = ss_plan_pointer_row_intent({ eventKind: "over", channelId: "c1", pointerType: "mouse", button: 0, metaKey: false, ctrlKey: false, shiftKey: false, altKey: false, isRowAction: false, switchTimingIsHitForChannel: false })
   assert_true(over.scheduleDwellPreload)
-  let downEmpty = ss_plan_pointer_row_intent({ eventKind: "down", channelId: "", pointerType: "mouse", button: 0, metaKey: false, ctrlKey: false, shiftKey: false, altKey: false, switchTimingIsHitForChannel: false })
+  let downEmpty = ss_plan_pointer_row_intent({ eventKind: "down", channelId: "", pointerType: "mouse", button: 0, metaKey: false, ctrlKey: false, shiftKey: false, altKey: false, isRowAction: false, switchTimingIsHitForChannel: false })
   assert_false(downEmpty.preloadImmediately)
-  let downHit = ss_plan_pointer_row_intent({ eventKind: "down", channelId: "c1", pointerType: "mouse", button: 0, metaKey: false, ctrlKey: false, shiftKey: false, altKey: false, switchTimingIsHitForChannel: true })
+  let downRowAction = ss_plan_pointer_row_intent({ eventKind: "down", channelId: "c1", pointerType: "mouse", button: 0, metaKey: false, ctrlKey: false, shiftKey: false, altKey: false, isRowAction: true, switchTimingIsHitForChannel: false })
+  assert_false(downRowAction.noteSwitchIntent)
+  assert_false(downRowAction.preloadImmediately)
+  let downHit = ss_plan_pointer_row_intent({ eventKind: "down", channelId: "c1", pointerType: "mouse", button: 0, metaKey: false, ctrlKey: false, shiftKey: false, altKey: false, isRowAction: false, switchTimingIsHitForChannel: true })
   assert_true(downHit.noteSwitchIntent)
   assert_false(downHit.preloadImmediately)
 

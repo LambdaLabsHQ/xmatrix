@@ -324,6 +324,7 @@ pub(all) struct MbtPointerRowIntentInput {
   ctrlKey : Bool
   shiftKey : Bool
   altKey : Bool
+  isRowAction : Bool
   switchTimingIsHitForChannel : Bool
 }
 
@@ -348,7 +349,7 @@ pub fn ss_plan_pointer_row_intent(
       preloadImmediately: false,
     }
   }
-  if input.channelId.length() == 0 {
+  if input.channelId.length() == 0 || input.isRowAction {
     return {
       clearDwell: false,
       scheduleDwellPreload: false,

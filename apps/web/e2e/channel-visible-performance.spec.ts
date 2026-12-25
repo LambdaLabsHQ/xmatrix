@@ -774,3 +774,26 @@ test("a mobile 20-row warmed tail with older history paints a cache hit without 
   ]);
   await assertNoReplacementOpen(page, id);
 });
+
+test("pressing a sidebar row action button does not preload /open or arm switch timing", async ({ page }) => {
+  const id = "channel-row-action-target";
+  const base = buildChannelRow(E2E_CHANNEL.id, "general", 0, 0, 1);
+  const target = buildChannelRow(id, "row-action-target", 30_000, 2, 1);
+  await routeHumanSocket(page);
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [base, target] });
+  await recordSwitchTiming(page);
+  await fixtureRule(page, { id: "row-action-tails", pattern: "**/api/xmatrix/channels/tails", responder: { kind: "static", json: { tails: [] } } });
+  await stubEmptyBaseOpen(page, "row-action-base-open", base);
+  await fixtureRule(page, {
+    id: "row-action-target-open", pattern: "**/api/xmatrix/channels/open",
+    responder: { kind: "static", forChannelId: id, json: { history: tail({ id }) } },
+  });
+
+  await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
+  await expect(page.getByText("No messages yet.", { exact: true })).toBeVisible();
+  const actionButton = page.locator(`[data-channel-row-id="${id}"] [data-channel-row-action="true"]`).first();
+  await actionButton.dispatchEvent("pointerdown", { pointerType: "mouse", button: 0, bubbles: true });
+  await page.waitForTimeout(150);
+  expect(await fixtureRequests(page, "row-action-target-open")).toEqual([]);
+  expect(await fixtureRequestBodies(page, "sample-timing")).toEqual([]);
+});
