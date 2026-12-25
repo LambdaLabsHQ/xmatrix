@@ -3,6 +3,7 @@ import Link from "@/web/link";
 import type { ComponentProps, ReactNode } from "react";
 import { BrandMark } from "@/components/shared/brand-mark";
 import { WoodPanel } from "@/components/ui/material-surfaces";
+import { useLoginCopy } from "@/lib/login-locale";
 import { cn } from "@/lib/utils";
 
 export const AUTH_STACK_CLASS = "auth-stack flex flex-col gap-[0.6rem]";
@@ -28,9 +29,10 @@ export const AUTH_COMMAND_CLASS =
    approval) is drawn in: the homepage's wood-and-glass art beside a sheet of
    paper, so arriving from "Start Free" still looks like the same product. */
 export function AuthShell({ children, legal = true }: { children: ReactNode; legal?: boolean }) {
+  const copy = useLoginCopy();
   return (
     <main className="site-page auth-page grid grid-rows-[auto_1fr] bg-[var(--site-paper)]! lg:grid-cols-[minmax(0,1.15fr)_minmax(30rem,1fr)] lg:grid-rows-1">
-      <aside className="auth-art relative h-[calc(env(safe-area-inset-top)+17rem)] overflow-hidden bg-[#f0ecec] lg:sticky lg:top-4 lg:my-4 lg:ml-4 lg:h-[calc(100dvh-2rem)] lg:rounded-[var(--site-surface-radius,1.25rem)]" aria-hidden="true">
+      <aside className="auth-art relative h-[calc(var(--android-safe-area-top,env(safe-area-inset-top,0px))+17rem)] overflow-hidden bg-[#f0ecec] lg:sticky lg:top-4 lg:my-4 lg:ml-4 lg:h-[calc(100dvh-2rem)] lg:rounded-[var(--site-surface-radius,1.25rem)]" aria-hidden="true">
         <Image
           src="/brand/xmatrix-hero-wood-liquid-glass-ai-logos-compact.png"
           alt=""
@@ -40,7 +42,7 @@ export function AuthShell({ children, legal = true }: { children: ReactNode; leg
           className="object-cover object-[right_center] lg:object-[88%_50%]"
         />
       </aside>
-      <div className="auth-column mx-auto flex w-full max-w-[26rem] flex-col gap-5 px-6 pt-6 pb-[calc(env(safe-area-inset-bottom)+0.5rem)] lg:gap-8 lg:px-8 lg:py-10">
+      <div className="auth-column mx-auto flex w-full max-w-[26rem] flex-col gap-5 px-6 pt-6 pb-[calc(var(--android-safe-area-bottom,env(safe-area-inset-bottom,0px))+0.5rem)] lg:gap-8 lg:px-8 lg:py-10">
         <BrandMark
           href="/"
           className="auth-brand hidden lg:inline-flex"
@@ -51,8 +53,7 @@ export function AuthShell({ children, legal = true }: { children: ReactNode; leg
         <div className="auth-body flex flex-1 flex-col lg:justify-center [&>.auth-hint]:mt-4 [&_.auth-error+.auth-stack]:mt-5 [&_.auth-heading+.auth-error]:mt-5 [&_.auth-heading+.auth-stack]:mt-5 [&_.auth-request+.auth-error]:mt-5 [&_.auth-request+.auth-stack]:mt-5 [&_.auth-stack_.auth-stack]:mt-0">{children}</div>
         {legal ? (
           <p className="auth-legal text-center text-[11.5px] leading-[1.6] text-[var(--site-ink-muted)] [&_a]:font-semibold [&_a]:text-[var(--site-ink)] [&_a]:underline [&_a]:decoration-[oklch(0.43_0.065_58/35%)] [&_a]:underline-offset-4">
-            By continuing, you agree to the xMatrix <Link href="/terms">Terms of Service</Link> and
-            acknowledge the <Link href="/privacy">Privacy Policy</Link>.
+            {copy.legalPrefix}<Link href="/terms">{copy.termsLabel}</Link>{copy.legalMid}<Link href="/privacy">{copy.privacyLabel}</Link>{copy.legalSuffix}
           </p>
         ) : null}
       </div>

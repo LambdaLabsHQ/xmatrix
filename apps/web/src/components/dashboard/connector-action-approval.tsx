@@ -7,6 +7,7 @@ import { APP_CONNECTOR_PROVIDER_MANIFESTS, HUB_ROUTES, WEB_PROXY_ROUTES } from "
 import { actionClass } from "@/components/ui/action-tone";
 import { xmatrixApiRequest } from "@/lib/query/api-client";
 import { xmatrixHubRead } from "@/lib/query/hub-read";
+import { getDesktopBridge } from "@/lib/desktop/bridge";
 import { userErrorMessage } from "@/lib/user-facing-error";
 import { AskCard, HandleInSidePanelButton } from "./ask-card";
 import { CalendarEventPreview, calendarApprovalQuestion, calendarEventDraft, type CalendarEventDraft } from "./calendar-event-preview";
@@ -61,7 +62,14 @@ export function ConnectorActionApproval({ request, token, userId, onHandleInSide
       url: WEB_PROXY_ROUTES.channel_connector_action_request(request.channelId, request.requestId),
       token: token!, method: "POST", body: { decision: answer },
     }),
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: queryKey(userId, request.channelId) }),
+    onSuccess: (_data, answer) => {
+      void queryClient.invalidateQueries({ queryKey: queryKey(userId, request.channelId) });
+      if (answer === "allow") {
+        window.setTimeout(() => {
+          void getDesktopBridge()?.requestStoreReview?.().catch(() => undefined);
+        }, 1_500);
+      }
+    },
   });
   const busy = decision.isPending;
   const error = decision.error ? userErrorMessage(decision.error, "Couldn't record your decision") : null;
