@@ -253,7 +253,7 @@ const ownedCompileCacheDir = !process.env.NODE_COMPILE_CACHE?.trim() && !process
   : "";
 const prebundleEnv = {
   ...(ownedCompileCacheDir ? { NODE_COMPILE_CACHE: ownedCompileCacheDir } : {}),
-  ...(prebundle?.env ?? {}),
+  ...prebundle?.env,
 };
 const hasPretranspiledSources = Boolean(
   prebundleEnv.XMATRIX_HUB_PRETRANSPILED_SRC || process.env.XMATRIX_HUB_PRETRANSPILED_SRC,
@@ -520,7 +520,7 @@ function buildHubPoolTasks(files, workerFloor, history) {
     const totalPgWeightMs = pgBatched.reduce((sum, file) => sum + knownDuration(file, 1_800), 0);
     const maxPgBatches = totalPgWeightMs <= 20_000 ? 2 : 4;
     const batchCount = Math.max(1, Math.min(pgBatched.length, maxPgBatches));
-    const bins = packBatchesByWeight(pgBatched, batchCount, (file) => knownDuration(file, 1_800));
+    const bins = packBatchesByWeight(pgBatched, batchCount, (file) => 400 + knownDuration(file, 1_800));
     bins.forEach((bin, index) => {
       pgBatches.push({
         kind: "pg-batch",
@@ -578,7 +578,7 @@ function buildHubPoolTasks(files, workerFloor, history) {
         ? 2
         : 3;
     const batchCount = Math.max(1, Math.min(pure.length, maxPureBatches));
-    const bins = packBatchesByWeight(pure, batchCount, (file) => knownDuration(file, 150));
+    const bins = packBatchesByWeight(pure, batchCount, (file) => 200 + knownDuration(file, 150));
     bins.forEach((bin, index) => {
       pureBatches.push({
         kind: "pure-batch",
