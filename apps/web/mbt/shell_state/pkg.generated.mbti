@@ -100,6 +100,8 @@ pub fn ss_plan_channel_navigation(MbtChannelNavigationPlanInput) -> MbtChannelNa
 
 pub fn ss_plan_channel_summary_sync(MbtChannelSummarySyncInput) -> MbtChannelSummarySyncPlan
 
+pub fn ss_plan_channel_switch_complete(MbtSwitchCompleteInput) -> MbtSwitchCompletePlan
+
 pub fn ss_plan_channel_switch_intent(MbtSwitchIntentInput) -> MbtSwitchIntentPlan
 
 pub fn ss_plan_create_new_conversation(MbtCreateNewConversationInput) -> MbtCreateNewConversationPlan
@@ -1764,6 +1766,23 @@ pub(all) struct MbtSwitchCheckpointPlan {
   waitMs : Int32
 }
 
+pub(all) struct MbtSwitchCompleteInput {
+  hasActive : Bool
+  activeChannelId : String
+  targetChannelId : String
+  hasPerf : Bool
+  documentHidden : Bool
+  view : String
+  nowMs : Double
+  startedAtMs : Double
+}
+
+pub(all) struct MbtSwitchCompletePlan {
+  shouldClear : Bool
+  shouldReport : Bool
+  visibleMs : Double
+}
+
 pub(all) struct MbtSwitchIntentInput {
   channelId : String
   hasPerf : Bool
@@ -1796,6 +1815,7 @@ pub(all) struct MbtSwitchIntentPlan {
   triggerPreload : Bool
   adoptSettledPreload : Bool
   cache : String
+  recordTiming : Bool
   checkpointClosed : Bool
   hasMessagesMsZero : Bool
 }

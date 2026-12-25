@@ -36,6 +36,7 @@ pub(all) struct MbtSwitchIntentPlan {
   adoptSettledPreload : Bool
   /// "hit" | "preload" | "miss"
   cache : String
+  recordTiming : Bool
   checkpointClosed : Bool
   hasMessagesMsZero : Bool
 }
@@ -50,6 +51,7 @@ pub fn ss_plan_channel_switch_intent(
     triggerPreload: false,
     adoptSettledPreload: false,
     cache: "miss",
+    recordTiming: false,
     checkpointClosed: false,
     hasMessagesMsZero: false,
   }
@@ -111,6 +113,7 @@ pub fn ss_plan_channel_switch_intent(
     triggerPreload,
     adoptSettledPreload,
     cache,
+    recordTiming: !input.documentHidden,
     checkpointClosed: input.documentHidden,
     hasMessagesMsZero,
   }
@@ -191,6 +194,40 @@ pub fn ss_plan_switch_stalled_stage(
   let elapsed = input.nowMs - input.startedAtMs
   let clamped = if elapsed > 0.0 { elapsed } else { 0.0 }
   { stage, waitingMs: clamped.round().to_int() }
+}
+
+///|
+pub(all) struct MbtSwitchCompleteInput {
+  hasActive : Bool
+  activeChannelId : String
+  targetChannelId : String
+  hasPerf : Bool
+  documentHidden : Bool
+  view : String
+  nowMs : Double
+  startedAtMs : Double
+}
+
+///|
+pub(all) struct MbtSwitchCompletePlan {
+  shouldClear : Bool
+  shouldReport : Bool
+  visibleMs : Double
+}
+
+///|
+pub fn ss_plan_channel_switch_complete(
+  input : MbtSwitchCompleteInput,
+) -> MbtSwitchCompletePlan {
+  if !input.hasActive || input.activeChannelId != input.targetChannelId {
+    return { shouldClear: false, shouldReport: false, visibleMs: 0.0 }
+  }
+  if !input.hasPerf || input.documentHidden || input.view != "messages" {
+    return { shouldClear: true, shouldReport: false, visibleMs: 0.0 }
+  }
+  let elapsed = input.nowMs - input.startedAtMs
+  let visibleMs = if elapsed > 0.0 { elapsed } else { 0.0 }
+  { shouldClear: true, shouldReport: true, visibleMs }
 }
 
 ///|

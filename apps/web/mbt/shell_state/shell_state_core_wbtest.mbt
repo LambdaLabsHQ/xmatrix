@@ -289,6 +289,7 @@ test "channel_switch_planner: intent, checkpoint, opening state, pointer, fast s
   })
   assert_true(hit.shouldAct)
   assert_eq(hit.cache, "hit")
+  assert_true(hit.recordTiming)
   assert_true(hit.hasMessagesMsZero)
   let warming : MbtSwitchIntentInput = {
     channelId: "c2", hasPerf: true, currentSelectedId: Some("c1"), rowPress: true, nowMs: 1000.0,
@@ -317,6 +318,8 @@ test "channel_switch_planner: intent, checkpoint, opening state, pointer, fast s
   assert_eq(preload.cache, "preload")
   assert_true(preload.triggerPreload)
   assert_true(preload.adoptSettledPreload)
+  assert_false(preload.recordTiming)
+  assert_true(preload.checkpointClosed)
   let miss = ss_plan_channel_switch_intent({
     channelId: "c2", hasPerf: true, currentSelectedId: Some("c1"), rowPress: true, nowMs: 1000.0,
     hasExistingTiming: false, existingChannelId: "", existingStartedAtMs: 0.0,
@@ -326,6 +329,7 @@ test "channel_switch_planner: intent, checkpoint, opening state, pointer, fast s
     hasSettledRevision: false, settledRevision: 0.0, documentHidden: false,
   })
   assert_eq(miss.cache, "miss")
+  assert_true(miss.recordTiming)
 
   assert_eq(ss_plan_switch_checkpoint_arm({ hasActive: false, activeChannelId: "c1", selectedChannelId: Some("c1"), checkpointClosed: false, view: "messages", hasToken: true, hasUserId: true, documentHidden: false, nowMs: 100.0, startedAtMs: 50.0, switchWaitMs: 3000.0 }).action, "skip")
   assert_eq(ss_plan_switch_checkpoint_arm({ hasActive: true, activeChannelId: "c1", selectedChannelId: None, checkpointClosed: false, view: "messages", hasToken: true, hasUserId: true, documentHidden: false, nowMs: 100.0, startedAtMs: 50.0, switchWaitMs: 3000.0 }).action, "skip")
@@ -339,6 +343,23 @@ test "channel_switch_planner: intent, checkpoint, opening state, pointer, fast s
   assert_eq(ss_plan_switch_stalled_stage({ hasMessagesMs: false, hasOpeningContext: false, nowMs: 400.0, startedAtMs: 100.0 }).stage, "messages")
   assert_eq(ss_plan_switch_stalled_stage({ hasMessagesMs: true, hasOpeningContext: true, nowMs: 400.0, startedAtMs: 100.0 }).stage, "frame")
   assert_eq(ss_plan_switch_stalled_stage({ hasMessagesMs: true, hasOpeningContext: false, nowMs: 50.0, startedAtMs: 100.0 }).stage, "context")
+
+  let compMismatch = ss_plan_channel_switch_complete({ hasActive: true, activeChannelId: "c1", targetChannelId: "c2", hasPerf: true, documentHidden: false, view: "messages", nowMs: 250.0, startedAtMs: 100.0 })
+  assert_false(compMismatch.shouldClear)
+  assert_false(compMismatch.shouldReport)
+  let compHidden = ss_plan_channel_switch_complete({ hasActive: true, activeChannelId: "c1", targetChannelId: "c1", hasPerf: true, documentHidden: true, view: "messages", nowMs: 250.0, startedAtMs: 100.0 })
+  assert_true(compHidden.shouldClear)
+  assert_false(compHidden.shouldReport)
+  let compOffView = ss_plan_channel_switch_complete({ hasActive: true, activeChannelId: "c1", targetChannelId: "c1", hasPerf: true, documentHidden: false, view: "pages", nowMs: 250.0, startedAtMs: 100.0 })
+  assert_true(compOffView.shouldClear)
+  assert_false(compOffView.shouldReport)
+  let compOk = ss_plan_channel_switch_complete({ hasActive: true, activeChannelId: "c1", targetChannelId: "c1", hasPerf: true, documentHidden: false, view: "messages", nowMs: 250.0, startedAtMs: 100.0 })
+  assert_true(compOk.shouldClear)
+  assert_true(compOk.shouldReport)
+  assert_eq(compOk.visibleMs, 150.0)
+  let compClamped = ss_plan_channel_switch_complete({ hasActive: true, activeChannelId: "c1", targetChannelId: "c1", hasPerf: true, documentHidden: false, view: "messages", nowMs: 80.0, startedAtMs: 100.0 })
+  assert_true(compClamped.shouldReport)
+  assert_eq(compClamped.visibleMs, 0.0)
 
   assert_eq(ss_compute_switch_approx_count({ hasCatalogMessageCount: true, catalogMessageCount: 4.0, hasCatalogHead: true, catalogHead: 9.0, hasHeldHead: false, heldHead: 0.0, hasHeldWindow: true, heldMessageCount: 6.0 }), 9.0)
   assert_eq(ss_compute_switch_approx_count({ hasCatalogMessageCount: false, catalogMessageCount: 0.0, hasCatalogHead: false, catalogHead: 0.0, hasHeldHead: true, heldHead: 2.0, hasHeldWindow: false, heldMessageCount: 0.0 }), 2.0)

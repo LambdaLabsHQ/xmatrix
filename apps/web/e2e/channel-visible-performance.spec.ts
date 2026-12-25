@@ -139,9 +139,10 @@ for (const [scenario, description] of [
   ["touch", "a batch arriving between touch down and activation records message arrival before the frame"],
   ["stall", "a stalled switch reports its wait before a visible frame, exactly once"],
   ["leave", "a first selection from the list retains wait evidence when abandoned without a frame"],
+  ["background", "backgrounding a stalled switch drops its post-resume visible timing while keeping the pre-background wait"],
 ] as const) {
   test(description, async ({ page }) => {
-    const stalled = scenario === "stall" || scenario === "leave";
+    const stalled = scenario === "stall" || scenario === "leave" || scenario === "background";
     const target = { ...E2E_CHANNEL, id: "channel-racing", name: "racing", messageCount: 1,
       historyHeadSequence: 1, lastMessageSequence: 1, contentAuthority: tail({ id: "channel-racing" }).contentAuthority };
     await routeHumanSocket(page);
@@ -192,6 +193,23 @@ for (const [scenario, description] of [
       await releaseFixture(page, "racing-batch");
       await releaseFixture(page, "held-open");
       await expect(page.locator(`[id="message:${target.id}"]`)).toHaveCount(0);
+      expect(await fixtureRequestBodies(page, "sample-timing")).toHaveLength(1);
+      return;
+    }
+    if (scenario === "background") {
+      await page.evaluate(() => {
+        let hidden = true;
+        Object.defineProperty(document, "hidden", { configurable: true, get: () => hidden });
+        document.dispatchEvent(new Event("visibilitychange"));
+        hidden = false;
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      await releaseFixture(page, "racing-batch");
+      await releaseFixture(page, "held-open");
+      const message = page.locator(`[id="message:${target.id}"]`);
+      await expect(message).toBeVisible({ timeout: 3000 });
+      await expect(message).toBeInViewport();
+      await page.waitForTimeout(250);
       expect(await fixtureRequestBodies(page, "sample-timing")).toHaveLength(1);
       return;
     }
