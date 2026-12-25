@@ -30,6 +30,8 @@ pub fn shell_state__ss_plan_channel_switch_intent(input : @shell_state.MbtSwitch
 pub fn shell_state__ss_plan_switch_checkpoint_arm(input : @shell_state.MbtSwitchCheckpointInput) -> @shell_state.MbtSwitchCheckpointPlan { @shell_state.ss_plan_switch_checkpoint_arm(input) }
 #export_name("ssPlanSwitchStalledStage")
 pub fn shell_state__ss_plan_switch_stalled_stage(input : @shell_state.MbtSwitchStalledStageInput) -> @shell_state.MbtSwitchStalledStageResult { @shell_state.ss_plan_switch_stalled_stage(input) }
+#export_name("ssPlanChannelSwitchComplete")
+pub fn shell_state__ss_plan_channel_switch_complete(input : @shell_state.MbtSwitchCompleteInput) -> @shell_state.MbtSwitchCompletePlan { @shell_state.ss_plan_channel_switch_complete(input) }
 #export_name("ssComputeSwitchApproxCount")
 pub fn shell_state__ss_compute_switch_approx_count(input : @shell_state.MbtSwitchApproxCountInput) -> Double { @shell_state.ss_compute_switch_approx_count(input) }
 #export_name("ssDeriveOpeningFrameState")
