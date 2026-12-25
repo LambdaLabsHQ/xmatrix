@@ -1,7 +1,44 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import * as coreMbt from "@xmatrix/core-mbt";
-import * as protocol from "@xmatrix/protocol";
+import {
+  SYSTEM_ANNOTATION_AUTHOR,
+  addressesInstance,
+  channelInstanceAddress,
+  classifyCrystallizeTarget,
+  computeEditCursorSpan,
+  diffBirthplaceSummonDelta,
+  hasBirthplaceDeclarationCandidates,
+  isAddressableAgentInstance,
+  isChannelResidentInstance,
+  isNonDocumentRuntimeRecord,
+  messagePublicationEvidence,
+  parseAutoLaunchMentions,
+  parseConnectorInvocation,
+  parseMessageInteraction,
+  plainRecord,
+  selectCommentResolverAgent,
+  summonMentions,
+} from "@xmatrix/protocol";
+const protocol = {
+  SYSTEM_ANNOTATION_AUTHOR,
+  addressesInstance,
+  channelInstanceAddress,
+  classifyCrystallizeTarget,
+  computeEditCursorSpan,
+  diffBirthplaceSummonDelta,
+  hasBirthplaceDeclarationCandidates,
+  isAddressableAgentInstance,
+  isChannelResidentInstance,
+  isNonDocumentRuntimeRecord,
+  messagePublicationEvidence,
+  parseAutoLaunchMentions,
+  parseConnectorInvocation,
+  parseMessageInteraction,
+  plainRecord,
+  selectCommentResolverAgent,
+  summonMentions,
+};
 import * as inline from "../src/channel-inline-comments.ts";
 import * as frames from "../src/runtime-transport/channel-message-frame.ts";
 import { isSubstantiveChannelEdit } from "../src/channel-about-policy.ts";

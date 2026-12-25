@@ -4,7 +4,46 @@ import test from "node:test";
 import { Hono } from "hono";
 import * as core from "@xmatrix/core-mbt";
 import { ControlError } from "@xmatrix/db";
-import * as protocol from "@xmatrix/protocol";
+import {
+  AGENT_RUN_PERMISSION_CHANNEL_ATTACHMENTS_WRITE,
+  BLOCK_FOLD_METADATA_KEY,
+  CHANNEL_BLOCK_YJS_FRAGMENT,
+  CHANNEL_BLOCK_YJS_HEARTBEAT_PING,
+  CHANNEL_BLOCK_YJS_SUBPROTOCOL_PREFIX,
+  ChannelActivityInvalid,
+  SPACE_CONNECTOR,
+  agentSendSubmissionCanonical,
+  callerMessageMetadata,
+  channelBlockYjsSocketPath,
+  isQuestionnaireAnswerMetadata,
+  isVoiceTranscriptBlock,
+  messagePublicationEvidence,
+  normalizeBlockFold,
+  plainRecord,
+  sha256Hex,
+  summonMentions,
+  voiceBlockOf,
+} from "@xmatrix/protocol";
+const protocol = {
+  AGENT_RUN_PERMISSION_CHANNEL_ATTACHMENTS_WRITE,
+  BLOCK_FOLD_METADATA_KEY,
+  CHANNEL_BLOCK_YJS_FRAGMENT,
+  CHANNEL_BLOCK_YJS_HEARTBEAT_PING,
+  CHANNEL_BLOCK_YJS_SUBPROTOCOL_PREFIX,
+  ChannelActivityInvalid,
+  SPACE_CONNECTOR,
+  agentSendSubmissionCanonical,
+  callerMessageMetadata,
+  channelBlockYjsSocketPath,
+  isQuestionnaireAnswerMetadata,
+  isVoiceTranscriptBlock,
+  messagePublicationEvidence,
+  normalizeBlockFold,
+  plainRecord,
+  sha256Hex,
+  summonMentions,
+  voiceBlockOf,
+};
 import { PostgresPushDeviceRepository, createAuthorityDatabase } from "../../db/src/index.ts";
 import { integration, isolatedPostgres, seedMessageSpace } from "../../db/test/postgres-database.fixture.mjs";
 import { renderLaunchContext } from "../src/agent-launch-context.ts";

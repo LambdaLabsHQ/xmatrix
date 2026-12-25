@@ -441,21 +441,26 @@ test("compatibility, stale-build-reload, legacy-migration, desktop-start, and pu
 
   // desktop-start bundle budget + <head> bootstrap cascade
   const webRoot = path.resolve(__dirname, "../..");
-  const built = await esbuild.build({
-    entryPoints: [path.join(webRoot, "src/web/desktop-start.ts")],
-    bundle: true,
-    format: "iife",
-    target: "es2022",
-    minify: true,
-    write: false,
-    tsconfig: path.join(webRoot, "tsconfig.json"),
-    define: {
-      "process.env.NEXT_PUBLIC_AUTH_BASE_URL": JSON.stringify("https://auth.xmatrix.page"),
-      "process.env.NEXT_PUBLIC_APP_URL": JSON.stringify("https://beta.xmatrix.page"),
-      "process.env.NEXT_PUBLIC_SITE_URL": JSON.stringify("https://xmatrix.page"),
-      "process.env": "{}",
-    },
-  });
+  let built;
+  try {
+    built = await esbuild.build({
+      entryPoints: [path.join(webRoot, "src/web/desktop-start.ts")],
+      bundle: true,
+      format: "iife",
+      target: "es2022",
+      minify: true,
+      write: false,
+      tsconfig: path.join(webRoot, "tsconfig.json"),
+      define: {
+        "process.env.NEXT_PUBLIC_AUTH_BASE_URL": JSON.stringify("https://auth.xmatrix.page"),
+        "process.env.NEXT_PUBLIC_APP_URL": JSON.stringify("https://beta.xmatrix.page"),
+        "process.env.NEXT_PUBLIC_SITE_URL": JSON.stringify("https://xmatrix.page"),
+        "process.env": "{}",
+      },
+    });
+  } finally {
+    await esbuild.stop();
+  }
   assert.ok(Buffer.byteLength(built.outputFiles[0].text, "utf8") <= 4_500);
 
   const channelId = "11111111-2222-4333-8444-555555555555";

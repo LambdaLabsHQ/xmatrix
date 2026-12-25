@@ -2,7 +2,20 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
 import { Hono } from "hono";
-import * as db from "@xmatrix/db";
+import {
+  AppControlError,
+  ControlError,
+  PostgresAppRepository,
+  SLACK_WORKSPACE_TAKEN,
+  SpaceControlError,
+} from "@xmatrix/db";
+const db = {
+  AppControlError,
+  ControlError,
+  PostgresAppRepository,
+  SLACK_WORKSPACE_TAKEN,
+  SpaceControlError,
+};
 import {
   HUB_ROUTES,
   parseSecretAccessRequestCard,

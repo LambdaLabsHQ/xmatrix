@@ -30,6 +30,11 @@ const HEAVY_TEST_RANK = new Map(HEAVY_TEST_ORDER.map((file, index) => [file, ind
 const compileCacheDir = process.env.NODE_COMPILE_CACHE
   || path.join(webDir, "node_modules/.cache/xmatrix-node-compile-cache-v1");
 const childEnv = { ...process.env, NODE_COMPILE_CACHE: compileCacheDir };
+const testTimeoutMs = Math.max(5_000, Number(process.env.XMATRIX_WEB_UNIT_TEST_TIMEOUT_MS || 60_000));
+const subprocessTimeoutMs = Math.max(
+  testTimeoutMs + 15_000,
+  Number(process.env.XMATRIX_WEB_UNIT_SUBPROCESS_TIMEOUT_MS || 120_000),
+);
 
 function compareHeavyFirst(a, b) {
   const rankA = HEAVY_TEST_RANK.get(a) ?? Number.MAX_SAFE_INTEGER;
@@ -48,7 +53,7 @@ function discoverTests(dir, out = []) {
   return out;
 }
 
-function execSubprocess(args) {
+function execSubprocess(args, { label = "worker", files = [] } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, args, {
       cwd: webDir,
@@ -57,15 +62,50 @@ function execSubprocess(args) {
     });
     const out = [];
     const err = [];
+    let timedOut = false;
+    let killTimer = null;
+    const watchdog = setTimeout(() => {
+      timedOut = true;
+      err.push(
+        Buffer.from(
+          `\n[web-unit] ${label} timed out after ${subprocessTimeoutMs}ms (${files.length} files: ${files.join(", ")})\n`,
+          "utf8",
+        ),
+      );
+      try {
+        child.kill("SIGTERM");
+      } catch {
+        // Ignore already-exited child.
+      }
+      killTimer = setTimeout(() => {
+        try {
+          child.kill("SIGKILL");
+        } catch {
+          // Ignore already-exited child.
+        }
+      }, 2_000);
+      killTimer.unref();
+    }, subprocessTimeoutMs);
+    watchdog.unref();
     child.stdout.on("data", (chunk) => out.push(chunk));
     child.stderr.on("data", (chunk) => err.push(chunk));
-    child.on("error", reject);
-    child.on("close", (code, signal) => resolve({
-      code: code ?? 1,
-      signal,
-      stdout: Buffer.concat(out).toString("utf8"),
-      stderr: Buffer.concat(err).toString("utf8"),
-    }));
+    child.on("error", (error) => {
+      clearTimeout(watchdog);
+      if (killTimer) clearTimeout(killTimer);
+      reject(error);
+    });
+    child.on("close", (code, signal) => {
+      clearTimeout(watchdog);
+      if (killTimer) clearTimeout(killTimer);
+      resolve({
+        code: timedOut ? 1 : (code ?? 1),
+        signal,
+        timedOut,
+        label,
+        stdout: Buffer.concat(out).toString("utf8"),
+        stderr: Buffer.concat(err).toString("utf8"),
+      });
+    });
   });
 }
 
@@ -73,16 +113,38 @@ async function runPooledWorker(relativeFiles) {
   const absFiles = relativeFiles.map((file) => path.resolve(webDir, file));
   let passCount = 0;
   let failCount = 0;
-  for await (const event of runNodeTestStream({ files: absFiles, isolation: "none", concurrency: false })) {
-    if (event.type === "test:pass") {
+  let lastStarted = "(startup)";
+  let completedFiles = 0;
+  const onSigTerm = () => {
+    process.stderr.write(
+      `[web-unit] pooled worker interrupted at ${lastStarted} (pass=${passCount} fail=${failCount} completedFiles=${completedFiles}/${relativeFiles.length})\n`,
+    );
+    process.exit(143);
+  };
+  process.on("SIGTERM", onSigTerm);
+  for await (
+    const event of runNodeTestStream({
+      files: absFiles,
+      isolation: "none",
+      concurrency: false,
+      timeout: testTimeoutMs,
+    })
+  ) {
+    if (event.type === "test:start" || event.type === "test:dequeue") {
+      const where = event.data.file ? path.relative(webDir, event.data.file) : "unknown";
+      lastStarted = `${where} > ${event.data.name}`;
+    } else if (event.type === "test:pass") {
       if (!event.data.skip) passCount += 1;
+      if (event.data.nesting === 0) completedFiles += 1;
     } else if (event.type === "test:fail") {
       failCount += 1;
+      if (event.data.nesting === 0) completedFiles += 1;
       const err = event.data.details?.error;
       const where = event.data.file ? path.relative(webDir, event.data.file) : "unknown";
       process.stderr.write(`✖ ${where} > ${event.data.name}\n${err?.stack ?? err?.message ?? String(err)}\n`);
     }
   }
+  process.off("SIGTERM", onSigTerm);
   process.stdout.write(`WEB_POOL_SUMMARY pass=${passCount} fail=${failCount}\n`);
   process.exit(failCount > 0 ? 1 : 0);
 }
@@ -142,15 +204,24 @@ if (cliArgs[0] === "--pooled-worker") {
   const poolCap = isolated.length > 0 ? Math.max(1, Math.min(4, Math.ceil(cpuCount / 2))) : Math.max(1, Math.min(4, cpuCount));
   const poolWorkers = pooled.length > 0 ? Math.max(1, Math.min(poolCap, pooled.length)) : 0;
   const isoConcurrency = isolated.length > 0
-    ? Math.max(1, Math.min(isolated.length, pooled.length > 0 ? Math.max(1, cpuCount - poolWorkers + 1) : cpuCount))
+    ? Math.max(1, Math.min(isolated.length, pooled.length > 0 ? Math.max(1, cpuCount - poolWorkers) : cpuCount))
     : 0;
   const buckets = Array.from({ length: poolWorkers }, () => []);
   pooled.forEach((file, index) => buckets[index % poolWorkers].push(file));
 
   const startedAt = Date.now();
   const results = await Promise.all([
-    ...buckets.filter((b) => b.length > 0).map((files) => execSubprocess([runnerFile, "--pooled-worker", ...files])),
-    ...(isolated.length > 0 ? [execSubprocess(["--test", `--test-concurrency=${isoConcurrency}`, ...isolated])] : []),
+    ...buckets
+      .filter((b) => b.length > 0)
+      .map((files, index) => execSubprocess([runnerFile, "--pooled-worker", ...files], { label: `pooled#${index + 1}`, files })),
+    ...(isolated.length > 0
+      ? [
+          execSubprocess(
+            ["--test", `--test-concurrency=${isoConcurrency}`, `--test-timeout=${testTimeoutMs}`, ...isolated],
+            { label: "isolated", files: isolated },
+          ),
+        ]
+      : []),
   ]);
 
   let totalPass = 0;

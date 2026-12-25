@@ -1,5 +1,22 @@
 import assert from "node:assert/strict";
-import * as db from "@xmatrix/db";
+import {
+  DatabaseCircuitOpenError,
+  PageControlError,
+  PostgresPageRepository,
+  capacityRejectedAtStart,
+  databaseReplayExhausted,
+  dueBriefingReaders,
+  lostBeforeCommit,
+} from "@xmatrix/db";
+const db = {
+  DatabaseCircuitOpenError,
+  PageControlError,
+  PostgresPageRepository,
+  capacityRejectedAtStart,
+  databaseReplayExhausted,
+  dueBriefingReaders,
+  lostBeforeCommit,
+};
 import { pageBriefingWindow } from "@xmatrix/protocol";
 
 import { connectionString, integration, savepointDatabase } from "../../db/test/postgres-database.fixture.mjs";

@@ -1,7 +1,21 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { Hono } from "hono";
-import * as protocol from "@xmatrix/protocol";
+import {
+  CHANNEL_DOC_YJS_FRAGMENT, CHANNEL_DOC_YJS_HEARTBEAT_PING, CHANNEL_DOC_YJS_SUBPROTOCOL_PREFIX,
+  channelDocumentSessionSocketPath, classifyCrystallizeTarget, formatChannelCommentResolveMessage,
+  messagePublicationEvidence, parseChannelDocumentCommentCreateRequest, parseChannelDocumentCommentPayload,
+  parseChannelDocumentCommentUpdateRequest, parseChannelDocumentCursorRequest, parseChannelDocumentPatchRequest,
+  parseChannelDocumentYjsTicketRequest, parseChannelInlineCommentCreateRequest, parseChannelInlineCommentCrystallizeRequest,
+  parseChannelInlineCommentReplyRequest, parseChannelInlineCommentUpdateRequest, parseDocumentTransactionRequest,
+  parseDocumentTransactionUndoRequest, selectCommentResolverAgent, summonMentions, withInlineCommentStatus,
+} from "@xmatrix/protocol";
+const protocol = {
+  CHANNEL_DOC_YJS_FRAGMENT, CHANNEL_DOC_YJS_HEARTBEAT_PING, CHANNEL_DOC_YJS_SUBPROTOCOL_PREFIX, channelDocumentSessionSocketPath, classifyCrystallizeTarget, formatChannelCommentResolveMessage,
+  messagePublicationEvidence, parseChannelDocumentCommentCreateRequest, parseChannelDocumentCommentPayload, parseChannelDocumentCommentUpdateRequest, parseChannelDocumentCursorRequest, parseChannelDocumentPatchRequest,
+  parseChannelDocumentYjsTicketRequest, parseChannelInlineCommentCreateRequest, parseChannelInlineCommentCrystallizeRequest, parseChannelInlineCommentReplyRequest, parseChannelInlineCommentUpdateRequest,
+  parseDocumentTransactionRequest, parseDocumentTransactionUndoRequest, selectCommentResolverAgent, summonMentions, withInlineCommentStatus,
+};
 import * as shared from "../../src/index-shared.ts";
 import * as messages from "../../src/channel-messages.ts";
 import * as adapter from "../../src/channel-document-adapter.ts";

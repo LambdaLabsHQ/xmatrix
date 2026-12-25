@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import { test } from "node:test";
-import * as db from "@xmatrix/db";
+import {
+  ControlError,
+} from "@xmatrix/db";
+const db = {
+  ControlError,
+};
 
 import * as accountList from "../src/connectors/account-list.ts";
 import { X_ACTIONS } from "../src/connectors/actions/x.ts";

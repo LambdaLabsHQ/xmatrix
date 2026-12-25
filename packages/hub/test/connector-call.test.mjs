@@ -1,7 +1,38 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Hono } from "hono";
-import * as protocol from "@xmatrix/protocol";
+import {
+  APP_CONNECTOR_PROVIDER_MANIFESTS,
+  CONNECTOR_RECEIPT_FIXES_KEY,
+  HUB_ROUTES,
+  PRIVATE_CONNECTOR_RESULT,
+  appResultRetentionNotice as __proto_appResultRetentionNotice,
+  connectorActionPolicy,
+  connectorPermission,
+  connectorReceiptBody,
+  connectorReceiptFixesOf,
+  connectorReceiptMessageId,
+  isXDurableAction,
+  plainRecord,
+  sha256Hex,
+  utf8ByteLength,
+} from "@xmatrix/protocol";
+const protocol = {
+  APP_CONNECTOR_PROVIDER_MANIFESTS,
+  CONNECTOR_RECEIPT_FIXES_KEY,
+  HUB_ROUTES,
+  PRIVATE_CONNECTOR_RESULT,
+  appResultRetentionNotice: __proto_appResultRetentionNotice,
+  connectorActionPolicy,
+  connectorPermission,
+  connectorReceiptBody,
+  connectorReceiptFixesOf,
+  connectorReceiptMessageId,
+  isXDurableAction,
+  plainRecord,
+  sha256Hex,
+  utf8ByteLength,
+};
 import { appResultRetentionNotice, COMMAND_RESULT_ANNOTATION_NAMESPACE } from "@xmatrix/protocol";
 import { ControlError } from "@xmatrix/db";
 import { AppControlError, appRequestFields } from "../../db/src/app-control-shared.ts";

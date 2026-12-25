@@ -3,7 +3,48 @@ import { createCipheriv, createHash, createHmac } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 import * as coreMbt from "@xmatrix/core-mbt";
-import * as protocol from "@xmatrix/protocol";
+import {
+  RETIRED_AGENT_CONTROL_NOTICE,
+  RETIRED_AGENT_LAUNCH_NOTICE,
+  createInstanceMentions,
+  extractCollaboratorDeclarationBlocks,
+  filterOperationalMentions,
+  hasBirthplaceDeclarationCandidates,
+  hasRetiredAgentLaunchMention,
+  isAutoLaunchSummonText,
+  isAutoSummonCandidateBody,
+  isNonDocumentRuntimeRecord,
+  isXDurableAction,
+  messagePublicationEvidence,
+  pageReferencesIn,
+  pageShortIdReferencesIn,
+  parseAutoLaunchMentions,
+  parseConnectorActionCommand,
+  parseHarnessCapabilityMentions,
+  parseMessageInteraction,
+  summonMentions,
+} from "@xmatrix/protocol";
+const protocol = {
+  RETIRED_AGENT_CONTROL_NOTICE,
+  RETIRED_AGENT_LAUNCH_NOTICE,
+  createInstanceMentions,
+  extractCollaboratorDeclarationBlocks,
+  filterOperationalMentions,
+  hasBirthplaceDeclarationCandidates,
+  hasRetiredAgentLaunchMention,
+  isAutoLaunchSummonText,
+  isAutoSummonCandidateBody,
+  isNonDocumentRuntimeRecord,
+  isXDurableAction,
+  messagePublicationEvidence,
+  pageReferencesIn,
+  pageShortIdReferencesIn,
+  parseAutoLaunchMentions,
+  parseConnectorActionCommand,
+  parseHarnessCapabilityMentions,
+  parseMessageInteraction,
+  summonMentions,
+};
 import { EVENT_CARD_METADATA_KEY } from "@xmatrix/protocol";
 import { APP_CONNECTOR_PROVIDER_MANIFESTS } from "../../protocol/src/app-connector-manifests.ts";
 import * as connectorDelivery from "../src/connector-message-delivery.ts";
