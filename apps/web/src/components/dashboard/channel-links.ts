@@ -12,6 +12,7 @@ import {
 } from "#mbt/voice_workspace_models";
 import {
   formatChannelDocumentHash,
+  loneMessageReference,
   parseChannelDocumentHash,
   parseShareShortLink,
   unifiedSharePath,
@@ -231,6 +232,11 @@ export function parseInternalChannelLink(
   currentHref: string,
   allowedOrigins?: readonly string[],
 ): InternalChannelLink | null {
+  const bareReference = loneMessageReference(href);
+  if (bareReference?.kind === "channel") {
+    return { spaceKey: null, channelKey: bareReference.channelId };
+  }
+
   let url: URL;
   let currentUrl: URL;
   try {

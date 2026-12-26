@@ -61,10 +61,33 @@ const {
 } = require("./task-list-model.ts");
 const { codeLanguageLabel } = require("../dashboard/code-highlight.ts");
 const {
+  isExternalDocumentLinkProtocol,
+  isInternalDocumentLinkProtocol,
+  isOpenableDocumentLinkProtocol,
+} = require("./document-link.ts");
+const {
   editableMarkdownOf,
   markdownCursorOffsetsOf,
   proseMirrorPosOfMarkdownOffset,
 } = require("../dashboard/live-block-editor-helpers.ts");
+
+test("document link protocols follow browser links or internal app schemes", () => {
+  for (const protocol of ["http:", "https:", "mailto:", "tel:"]) {
+    assert.equal(isExternalDocumentLinkProtocol(protocol), true);
+    assert.equal(isInternalDocumentLinkProtocol(protocol), false);
+    assert.equal(isOpenableDocumentLinkProtocol(protocol), true);
+  }
+  for (const protocol of ["channel:", "page:", "xmatrix:"]) {
+    assert.equal(isExternalDocumentLinkProtocol(protocol), false);
+    assert.equal(isInternalDocumentLinkProtocol(protocol), true);
+    assert.equal(isOpenableDocumentLinkProtocol(protocol), true);
+  }
+  for (const protocol of ["javascript:", "data:", "file:", ""]) {
+    assert.equal(isExternalDocumentLinkProtocol(protocol), false);
+    assert.equal(isInternalDocumentLinkProtocol(protocol), false);
+    assert.equal(isOpenableDocumentLinkProtocol(protocol), false);
+  }
+});
 
 test("attributed-quote-model and callout-model: parsing, href safety, classification, and HAST", () => {
   for (const [line, ok] of [
