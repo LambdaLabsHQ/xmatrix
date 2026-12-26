@@ -3016,6 +3016,45 @@ test "channel_load_cost algebra enforces union-bound P95, correlation-free races
   assert_eq(pin_after_reveal.head, 140L)
   assert_eq(pin_after_reveal.revision, 500L)
 
+  // Opening-context readiness trichotomy
+  assert_eq(@core.opening_context_readiness(true, 0, 0, 0, 0, 0), 0)
+  assert_eq(@core.opening_context_readiness(false, 0, 0, 0, 0, 0), 2)
+  assert_eq(@core.opening_context_readiness(true, 2, 0, 0, 0, 0), 2)
+  assert_eq(@core.opening_context_readiness(true, 0, 1, 0, 0, 0), 2)
+  assert_eq(@core.opening_context_readiness(true, 0, 0, 0, 1, 0), 2)
+  assert_eq(@core.opening_context_readiness(true, 1, 0, 0, 0, 0), 1)
+  assert_eq(@core.opening_context_readiness(true, 0, 0, 2, 0, 0), 1)
+  assert_eq(@core.opening_context_readiness(true, 0, 0, 0, 0, 3), 1)
+  assert_eq(@core.opening_context_readiness(true, 1, 1, 1, 0, 1), 2)
+
+  // Priority-ordered opening bundle doc budget conservation
+  let b_all = @core.opening_bundle_doc_budget(2, 3, 4, 12)
+  assert_eq(b_all.take_edited, 2)
+  assert_eq(b_all.take_embeds, 3)
+  assert_eq(b_all.take_inline_reqs, 4)
+  assert_eq(b_all.total, 9)
+  let b_cap_edited = @core.opening_bundle_doc_budget(10, 4, 4, 6)
+  assert_eq(b_cap_edited.take_edited, 6)
+  assert_eq(b_cap_edited.take_embeds, 0)
+  assert_eq(b_cap_edited.take_inline_reqs, 0)
+  assert_eq(b_cap_edited.total, 6)
+  let b_cap_embed = @core.opening_bundle_doc_budget(2, 5, 4, 5)
+  assert_eq(b_cap_embed.take_edited, 2)
+  assert_eq(b_cap_embed.take_embeds, 3)
+  assert_eq(b_cap_embed.take_inline_reqs, 0)
+  assert_eq(b_cap_embed.total, 5)
+  let b_cap_inline = @core.opening_bundle_doc_budget(2, 2, 6, 7)
+  assert_eq(b_cap_inline.take_edited, 2)
+  assert_eq(b_cap_inline.take_embeds, 2)
+  assert_eq(b_cap_inline.take_inline_reqs, 3)
+  assert_eq(b_cap_inline.total, 7)
+
+  // Shared-read ownership across background lane exit vs active foreground readers
+  assert_eq(@core.opening_shared_read_continue(false, true, 1), 1)
+  assert_eq(@core.opening_shared_read_continue(false, false, 0), 0)
+  assert_eq(@core.opening_shared_read_continue(true, true, 1), 0)
+  assert_eq(@core.opening_shared_read_continue(true, false, 0), 2)
+
   // Counterexample #204: 3x pre-paint React commit amplification + unpooled portal listeners + sync EditorView.destroy + MessageChannel preempt
   let single_commit = @core.load_stage_frame0_commit_bound(2000L, 14600L, 1, 0L, 25L, 0L, 0L, 150)
   assert_eq(single_commit.lower_us, 2000L)

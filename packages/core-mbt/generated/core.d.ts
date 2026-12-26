@@ -453,6 +453,22 @@ export function channel_edit_stream_surface_mode(edit_requested: MoonBit.Bool,
                                                  is_smooth_draining: MoonBit.Bool,
                                                  was_already_editing: MoonBit.Bool): MoonBit.Int;
 
+export function opening_shared_read_continue(lane_aborted: MoonBit.Bool,
+                                             continue_lane: MoonBit.Bool,
+                                             active_readers: MoonBit.Int): MoonBit.Int;
+
+export function opening_bundle_doc_budget(edited_docs: MoonBit.Int,
+                                          embed_docs: MoonBit.Int,
+                                          inline_req_docs: MoonBit.Int,
+                                          max_docs: MoonBit.Int): any;
+
+export function opening_context_readiness(has_memory: MoonBit.Bool,
+                                          edits_state: MoonBit.Int,
+                                          missing_docs: MoonBit.Int,
+                                          fetching_docs: MoonBit.Int,
+                                          missing_revs: MoonBit.Int,
+                                          fetching_revs: MoonBit.Int): MoonBit.Int;
+
 export function pin_opening_required_version(same_visit: MoonBit.Bool,
                                              already_revealed: MoonBit.Bool,
                                              pinned_head: MoonBit.Int64,

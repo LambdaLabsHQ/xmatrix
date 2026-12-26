@@ -15,7 +15,7 @@ import {
   cobcPlanReadBundledPageEdits,
   cobcShouldRecordSidecarRevision,
 } from "#mbt/cache_history_models";
-import { coldStartOpenBundleAdmission } from "@xmatrix/core-mbt";
+import { coldStartOpenBundleAdmission, openingSharedReadContinue } from "@xmatrix/core-mbt";
 import {
   initialPageEditsFromWiderScope,
   pageEditsQueryKey,
@@ -34,8 +34,10 @@ import { pageRecentDiffBaselinePrefetchOptions, pageRevisionQuery } from "@/lib/
 import type { PersistedChannelOpenBundle } from "@/lib/relay-v2/product-tail-cache";
 import type { QueryClient } from "@tanstack/react-query";
 import {
+  deriveOpeningInlineMemoryRequirements,
   isLiveOverviewTimeline,
   isSpaceLiveSourceMetadata,
+  MAX_CONVERSATION_LINKED_PAGES,
   MAX_FOLD_EXPANDED_HISTORY_LIMIT,
   messageReferenceSpans,
   pageEditRevisionNumbers,
@@ -690,6 +692,33 @@ export function hasVerifiedOpeningPageEdits(...args: Parameters<typeof verifiedO
 const MAX_PREFETCHED_EDIT_REVISIONS = 12;
 
 /**
+ * Runs a list of shared-read prefetch items either in parallel (foreground/explicit
+ * callers) or sequentially under a speculative background lane (`continueLane`),
+ * delegating stop/continue admission to the Z3-proved `openingSharedReadContinue`.
+ */
+async function runOpeningPrefetchItems<T>(
+  items: readonly T[],
+  runItem: (item: T) => Promise<unknown>,
+  signal?: AbortSignal,
+  continueLane?: () => boolean,
+): Promise<void> {
+  if (items.length === 0) return;
+  if (!continueLane) {
+    await Promise.all(items.map(runItem));
+    return;
+  }
+  for (const item of items) {
+    const policy = openingSharedReadContinue({
+      laneAborted: Boolean(signal?.aborted),
+      continueLane: continueLane(),
+      activeReaders: 1,
+    });
+    if (!policy.startNextInLane) return;
+    await runItem(item);
+  }
+}
+
+/**
  * Background-prefetches immutable historical PageDocument snapshots referenced by newly
  * verified `PageMessageEdit`s so switching back to a Flow renders diff cards without Wave-2 waits.
  */
@@ -723,7 +752,7 @@ export async function prefetchMissingPageEditSnapshots(
   const refs = cobcPlanPrefetchEditSnapshots(candidatePageIds, candidateRevs, cachedKeys, MAX_PREFETCHED_EDIT_REVISIONS);
   // The lane signal stops subsequent reads. Only QueryClient can cancel a
   // shared read already joined by a card or another Flow.
-  const fetchRevision = ({ pageId, revision }: typeof refs[number]) => {
+  await runOpeningPrefetchItems(refs, ({ pageId, revision }) => {
     const snapshot = pageRevisionQuery(userId, spaceId, pageId, token, revision);
     return queryClient.prefetchQuery({
       ...snapshot,
@@ -735,15 +764,7 @@ export async function prefetchMissingPageEditSnapshots(
         return page;
       },
     });
-  };
-  if (!continueLane) {
-    await Promise.all(refs.map(fetchRevision));
-    return;
-  }
-  for (const ref of refs) {
-    if (signal?.aborted || !continueLane()) return;
-    await fetchRevision(ref);
-  }
+  }, signal, continueLane);
 }
 
 /**
@@ -777,8 +798,7 @@ export async function prefetchMissingLinkedPageDocuments(
     if (state?.status === "error" && state.fetchStatus !== "fetching") continue;
     missing.push(pageId);
   }
-  if (!missing.length) return;
-  const fetchDocument = (pageId: string) => {
+  await runOpeningPrefetchItems(missing, (pageId) => {
     const query = currentPageDocumentQuery(identity, spaceId, pageId, token);
     return queryClient.prefetchQuery<PageDocument>({
       ...query,
@@ -802,15 +822,7 @@ export async function prefetchMissingLinkedPageDocuments(
         return page;
       },
     });
-  };
-  if (!continueLane) {
-    await Promise.all(missing.map(fetchDocument));
-    return;
-  }
-  for (const pageId of missing) {
-    if (signal?.aborted || !continueLane()) return;
-    await fetchDocument(pageId);
-  }
+  }, signal, continueLane);
 }
 
 /**
@@ -851,18 +863,56 @@ export async function prefetchMissingInlineDiffBaselines(
     if (bodyState?.status === "error" && bodyState.fetchStatus !== "fetching") continue;
     missing.push(baseline);
   }
-  if (!missing.length) return;
-  const fetchBaseline = ({ pageId, revision }: typeof missing[number]) => queryClient.prefetchQuery(
-    pageRecentDiffBaselinePrefetchOptions(userId, spaceId, pageId, token, revision),
+  await runOpeningPrefetchItems(
+    missing,
+    ({ pageId, revision }) => queryClient.prefetchQuery(
+      pageRecentDiffBaselinePrefetchOptions(userId, spaceId, pageId, token, revision),
+    ),
+    signal,
+    continueLane,
   );
-  if (!continueLane) {
-    await Promise.all(missing.map(fetchBaseline));
+}
+
+/**
+ * Single canonical orchestrator for completing any missing opening-context
+ * dependencies after `/open` or from a held window (used by foreground opens,
+ * hover preloads, and background sidebar warmup lanes):
+ * 1. Starts edit-card revision snapshots FIRST so `page-document-revision` is
+ *    already in flight before diff baselines inspect it (zero duplicate reads).
+ * 2. Prefetches missing linked / editing-trail full `PageDocument`s.
+ * 3. Recomputes and prefetches any missing `headRevision - 1` inline diff baselines.
+ */
+export async function completeOpeningContextDependencies(input: {
+  readonly queryClient: QueryClient;
+  readonly userId: string | null | undefined;
+  readonly spaceId: string | null | undefined;
+  readonly token: string | null | undefined;
+  readonly edits?: readonly PageMessageEdit[];
+  readonly linkedPageIds: readonly string[];
+  readonly getDiffBaselines: () => ReadonlyArray<{ readonly pageId: string; readonly revision: number }>;
+  readonly signal?: AbortSignal;
+  readonly continueLane?: () => boolean;
+}): Promise<void> {
+  const { queryClient, userId, spaceId, token, edits, linkedPageIds, getDiffBaselines, signal, continueLane } = input;
+  if (!userId || !spaceId || !token || signal?.aborted) return;
+  const editsPromise = edits?.length
+    ? prefetchMissingPageEditSnapshots(queryClient, userId, spaceId, token, edits, signal, continueLane)
+    : Promise.resolve();
+  const linkedAndBaselines = async () => {
+    if (linkedPageIds.length > 0) {
+      await prefetchMissingLinkedPageDocuments(queryClient, userId, spaceId, token, linkedPageIds, signal, continueLane);
+    }
+    const baselines = getDiffBaselines();
+    if (baselines.length > 0) {
+      await prefetchMissingInlineDiffBaselines(queryClient, userId, spaceId, token, baselines, signal, continueLane);
+    }
+  };
+  if (continueLane) {
+    await editsPromise;
+    await linkedAndBaselines();
     return;
   }
-  for (const baseline of missing) {
-    if (signal?.aborted || !continueLane()) return;
-    await fetchBaseline(baseline);
-  }
+  await Promise.all([editsPromise, linkedAndBaselines()]);
 }
 
 /** True when a `page-message-edits` React Query key for `channelId` is unversioned or strictly behind `staleBelowRevision`. */
@@ -1143,11 +1193,19 @@ export function snapshotPersistedOpenBundleFromCaches(input: {
     }
   }
 
+  const inlineReqs = deriveOpeningInlineMemoryRequirements({
+    channelId,
+    isLiveOverview: false,
+    links: linkedPages,
+    trail: memoryCursorTrail,
+    maxLinkedPages: MAX_CONVERSATION_LINKED_PAGES,
+  });
+  const inlineReqIds = new Set(inlineReqs.map((r) => r.pageId));
   const refPlan = cobcPlanPersistedBundleRefs(
     (linkedPages ?? []).map((l) => l.pageId),
-    (linkedPages ?? []).map((l) => l.source !== "read" || Boolean(l.anchor?.quote)),
+    (linkedPages ?? []).map((l) => inlineReqIds.has(l.pageId)),
     (memoryCursorTrail ?? []).map((e) => e.pageId),
-    (memoryCursorTrail ?? []).map((e) => Boolean(e.blockId?.trim())),
+    (memoryCursorTrail ?? []).map((e) => e.verb === "editing" && Boolean(e.blockId?.trim())),
     (pageEdits?.edits ?? []).map((e) => e.pageId),
     editRevPageIds,
     editRevs,

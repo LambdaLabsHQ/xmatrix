@@ -26,6 +26,7 @@ const {
   canApplyChannelOpenBundleSidecars,
   channelEvaluationTracesQueryKey,
   channelOutlineQueryKey,
+  completeOpeningContextDependencies,
   hasBundledAgentLaunches,
   hasMissingWindowLayoutDeps,
   hasVerifiedOpeningPageEdits,
@@ -53,6 +54,7 @@ const {
   openingEditIds,
   openingInlineDiffBaselines,
   openingInlineLinkedPageIds,
+  openingTailEdits,
 } = require("./channel-opening-context.ts");
 const { pageReferenceSnapshot } = require("./page-reference-snapshot.ts");
 const {
@@ -1380,4 +1382,72 @@ test("leaving the sidebar stops the next linked page without aborting a visible 
   await warming;
   assert.deepEqual(page.getCurrentResult().data, doc);
   assert.deepEqual(read.mock.calls.map(call => call.arguments[1]), ["visible"]);
+});
+
+test("protocol SSOT parity: >12 links rank edit/manual above read/resolved noise and completeOpeningContextDependencies deduplicates shared revisions", async (t) => {
+  const client = makeClient();
+  t.after(() => client.clear());
+  const userId = "u-ssot";
+  const spaceId = "sp-1";
+  const channelId = "ch-ssot";
+  const ts = "2026-12-26T00:00:00.000Z";
+  const noiseLinks = Array.from({ length: 12 }, (_, idx) => ({
+    linkId: `lnk-noise-${idx}`,
+    conversationId: channelId,
+    pageId: `pg-noise-${idx}`,
+    blockId: idx % 2 === 0 ? "sec-1" : "",
+    source: idx < 6 ? "read" : idx < 10 ? "reference" : "read",
+    createdAt: ts,
+    lastSeenAt: ts,
+    ...(idx >= 10 ? { anchor: { quote: "resolved", from: 0, to: 8 }, resolvedAt: ts } : {}),
+  }));
+  const editPageId = "pg-edit-ssot";
+  const manualPageId = "pg-manual-ssot";
+  applyChannelOpenBundleToCaches(client, userId, {
+    channelId,
+    spaceId,
+    memoryCursorTrail: [],
+    linkedPages: [
+      ...noiseLinks,
+      { linkId: "lnk-edit", conversationId: channelId, pageId: editPageId, blockId: "sec-e", source: "edit", createdAt: ts, lastSeenAt: ts },
+      { linkId: "lnk-manual", conversationId: channelId, pageId: manualPageId, blockId: "", source: "manual", createdAt: ts, lastSeenAt: ts },
+    ],
+    pageEdits: {
+      spaceId,
+      messageIds: ["m-agent"],
+      edits: [{ messageId: "m-agent", pageId: editPageId, title: "Edited", revisions: [{ revision: 3, basedOnRevision: 2 }] }],
+    },
+    pageDocuments: {
+      [editPageId]: makeDoc(editPageId, 3),
+    },
+  }, 5);
+  const held = {
+    messages: [{ id: "m-agent", messageId: "m-agent", sequence: 1, from: { kind: "agent", label: "a" }, body: "updated" }],
+    contentRevision: 5,
+    hasOlderMessages: false,
+  };
+  assert.deepEqual(openingInlineLinkedPageIds(client, userId, spaceId, channelId, held), [editPageId, manualPageId]);
+  assert.equal(openingContextStatus(client, userId, spaceId, channelId, held), "missing");
+
+  const read = t.mock.method(pageApi, "read", async (_sp, pageId, _tok, revision) => ({
+    page: makeDoc(pageId, revision ?? 2),
+  }));
+  await completeOpeningContextDependencies({
+    queryClient: client,
+    userId,
+    spaceId,
+    token: "tok",
+    edits: openingTailEdits(client, userId, channelId, held),
+    linkedPageIds: openingInlineLinkedPageIds(client, userId, spaceId, channelId, held),
+    getDiffBaselines: () => openingInlineDiffBaselines(client, userId, spaceId, channelId, held),
+  });
+  assert.equal(openingContextStatus(client, userId, spaceId, channelId, held), "ready");
+  // Revision 2 of editPageId is shared by both PageEditCard and MemoryLiveBlockWindow auto-diff: must fetch ONCE.
+  const rev2Calls = read.mock.calls.filter((c) => c.arguments[1] === editPageId && c.arguments[3] === 2);
+  assert.equal(rev2Calls.length, 1);
+  // Manual page fetched once; none of the 12 read/reference/resolved links fetched.
+  assert.deepEqual(
+    read.mock.calls.map((c) => `${c.arguments[1]}@${c.arguments[3] ?? "head"}`).sort(),
+    [`${editPageId}@2`, `${manualPageId}@head`],
+  );
 });

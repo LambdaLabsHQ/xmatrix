@@ -560,6 +560,12 @@ pub fn norn_split_next_token(FixedArray[Int32], Int32, Bool, Bool) -> TokenScanS
 
 pub fn norn_strip_trailing_recommended_end(FixedArray[Int32]) -> TrailingBadgeMatch
 
+pub fn opening_bundle_doc_budget(Int32, Int32, Int32, Int32) -> OpeningDocBudget
+
+pub fn opening_context_readiness(Bool, Int32, Int32, Int32, Int32, Int32) -> Int32
+
+pub fn opening_shared_read_continue(Bool, Bool, Int32) -> Int32
+
 pub fn ordinal_mention_conflict_immunity_holds(Int32, Bool, Bool) -> Bool
 
 pub fn page_cache_admitted(Bool, Bool, Bool, Bool, Int32, Int32) -> Bool
@@ -1254,6 +1260,13 @@ pub(all) struct NornMultiBlockPartition {
 pub(all) struct OneLevelPlacementPlan {
   resolved_parent_kind : Int32
   subtree_parent_kind : Int32
+}
+
+pub(all) struct OpeningDocBudget {
+  take_edited : Int32
+  take_embeds : Int32
+  take_inline_reqs : Int32
+  total : Int32
 }
 
 pub(all) struct PageCommentTransition {
