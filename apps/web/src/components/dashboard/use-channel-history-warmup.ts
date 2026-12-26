@@ -18,11 +18,9 @@ import {
 } from "./channel-history-warmup";
 import {
   applyChannelOpenBundleToCaches,
+  completeOpeningContextDependencies,
   hydrateMissingWindowLayoutDeps,
   needsMoreOpeningRows,
-  prefetchMissingInlineDiffBaselines,
-  prefetchMissingLinkedPageDocuments,
-  prefetchMissingPageEditSnapshots,
   seedEmptyConversationMemory,
   seedBundledPageEdits,
   seedBundledPageSummaries,
@@ -316,31 +314,19 @@ export function useChannelHistoryWarmup(input: Pick<ChannelHistoryReadContext, "
                 && !historyBook.hasLocalChanges(task.id) && !isCachedHistoryStaleForChannel(held, getCatalogChannel(task.id));
               if (held && !held.provisional && held.contentRevision !== undefined && held.contentRevision === bundlePage.contentRevision) {
                 const targetSpaceId = bundlePage.openBundle?.spaceId ?? task.spaceId;
-                const linkedPageIds = openingInlineLinkedPageIds(
-                  queryClient, userId, targetSpaceId, task.id, held, openingContext,
-                );
-                if (linkedPageIds.length > 0) {
-                  await prefetchMissingLinkedPageDocuments(
-                    queryClient, userId, targetSpaceId, queue.token,
-                    linkedPageIds, signal, keepWarmingHeld,
-                  );
-                }
-                if (bundlePage.openBundle?.pageEdits?.spaceId === task.spaceId) {
-                  await prefetchMissingPageEditSnapshots(
-                    queryClient, userId, task.spaceId, queue.token,
-                    openingTailEdits(queryClient, userId, task.id, held, openingContext), signal,
-                    keepWarmingHeld,
-                  );
-                }
-                const diffBaselines = openingInlineDiffBaselines(
-                  queryClient, userId, targetSpaceId, task.id, held, openingContext,
-                );
-                if (diffBaselines.length > 0) {
-                  await prefetchMissingInlineDiffBaselines(
-                    queryClient, userId, targetSpaceId, queue.token,
-                    diffBaselines, signal, keepWarmingHeld,
-                  );
-                }
+                await completeOpeningContextDependencies({
+                  queryClient,
+                  userId,
+                  spaceId: targetSpaceId,
+                  token: queue.token,
+                  edits: bundlePage.openBundle?.pageEdits?.spaceId === task.spaceId
+                    ? openingTailEdits(queryClient, userId, task.id, held, openingContext)
+                    : undefined,
+                  linkedPageIds: openingInlineLinkedPageIds(queryClient, userId, targetSpaceId, task.id, held, openingContext),
+                  getDiffBaselines: () => openingInlineDiffBaselines(queryClient, userId, targetSpaceId, task.id, held, openingContext),
+                  signal,
+                  continueLane: keepWarmingHeld,
+                });
               }
               if (signal.aborted) return;
             }

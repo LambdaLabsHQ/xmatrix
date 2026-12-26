@@ -127,7 +127,7 @@ pub fn plan_document_patch_batch_order(
         error_code: Some("invalid_command"),
         error_status: 400,
         error_message: Some(
-          "Document patch operations must target distinct messages",
+          "Document patch operations must target distinct blocks",
         ),
       }
     }
@@ -162,7 +162,7 @@ pub fn check_locked_patch_candidate(
       needs_clear_proof: false,
       error_code: Some("message_version_conflict"),
       error_status: 409,
-      error_message: Some("Message version changed"),
+      error_message: Some("Block version changed"),
     }
   }
   if op_kind == "edit" && (has_recalled_at || !has_payload_bundle) {
@@ -171,7 +171,7 @@ pub fn check_locked_patch_candidate(
       needs_clear_proof: false,
       error_code: Some("message_not_editable"),
       error_status: 409,
-      error_message: Some("Message cannot be edited"),
+      error_message: Some("Block cannot be edited"),
     }
   }
   if op_kind == "restore" {
@@ -812,7 +812,7 @@ pub fn validate_attachment_authority_row(
       version: 0.0,
       error_code: Some("message_attachment_not_found"),
       error_status: 404,
-      error_message: Some("Message attachment is not available"),
+      error_message: Some("Block attachment is not available"),
     }
   }
   if src_ch != channel_id {
@@ -826,7 +826,7 @@ pub fn validate_attachment_authority_row(
         version: 0.0,
         error_code: Some("message_attachment_not_found"),
         error_status: 404,
-        error_message: Some("Message attachment is not available"),
+        error_message: Some("Block attachment is not available"),
       }
     }
   }
@@ -844,7 +844,7 @@ pub fn validate_attachment_authority_row(
       version: 0.0,
       error_code: Some("postgres_fact_invalid"),
       error_status: 500,
-      error_message: Some("Message attachment authority is corrupt"),
+      error_message: Some("Block attachment authority is corrupt"),
     }
   }
   {

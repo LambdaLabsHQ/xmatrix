@@ -60,7 +60,7 @@ pub fn evaluate_block_access_json(input_json : String) -> MbtAuthorityDecision {
       return err_decision(
         "message_payload_not_local",
         409,
-        "Archived message payload must be restored before access",
+        "Archived block content must be restored before access",
       )
     }
   }
@@ -819,7 +819,7 @@ pub fn plan_work_activity_update_json(
     return err_decision(
       "message_not_editable",
       409,
-      "Message is not an editable work activity",
+      "Block is not an editable work activity",
     )
   }
   let existing = match parse_json_obj(existing_activity_json) {
@@ -828,14 +828,14 @@ pub fn plan_work_activity_update_json(
       return err_decision(
         "message_not_editable",
         409,
-        "Message is not a work activity",
+        "Block is not a work activity",
       )
   }
   if obj_get_str(existing, "kind") != Some("work") {
     return err_decision(
       "message_not_editable",
       409,
-      "Message is not a work activity",
+      "Block is not a work activity",
     )
   }
   let next_act = match parse_json_obj(next_activity_json) {
@@ -896,7 +896,7 @@ pub fn plan_system_notice_update_json(
     return err_decision(
       "message_not_editable",
       409,
-      "Message is not an editable system notice",
+      "Block is not an editable system notice",
     )
   }
   let bundle_res = parse_json_obj(bundle_residual_json)
@@ -970,7 +970,7 @@ pub fn validate_app_fact_candidate(
       return err_decision(
         "message_not_editable",
         409,
-        "Message is not an editable xMatrix fact block",
+        "Block is not an editable xMatrix fact block",
       )
     }
     return ok_decision("{\"ok\":true}")
@@ -981,7 +981,7 @@ pub fn validate_app_fact_candidate(
     return err_decision(
       "message_not_editable",
       409,
-      "Message is not an editable " + expected_app_author_id + " fact block",
+      "Block is not an editable " + expected_app_author_id + " fact block",
     )
   }
   ok_decision("{\"ok\":true}")
@@ -1139,7 +1139,7 @@ pub fn plan_sender_repair_request_json(
       return err_decision(
         "invalid_command",
         400,
-        "Repair message ids must be unique",
+        "Repair block IDs must be unique",
       )
     }
     seen.set(msg_id, true)
@@ -1177,7 +1177,7 @@ fn repair_field_compatible(
 }
 
 ///|
-/// Validates one sender-repair candidate against canonical message authority
+/// Validates one sender-repair candidate against canonical block authorship
 /// and existing snapshot identity facts, returning the repaired `senderSnapshot`.
 pub fn validate_sender_repair_candidate_json(
   candidate_sender_kind : String,
@@ -1193,7 +1193,7 @@ pub fn validate_sender_repair_candidate_json(
       return err_decision(
         "sender_snapshot_repair_conflict",
         409,
-        "Agent sender repair no longer matches canonical message authority",
+        "Agent sender repair no longer matches canonical block authorship",
       )
   }
   let agent_id = match obj_get_str(exp, "agentId") { Some(s) => s; None => "" }
@@ -1208,7 +1208,7 @@ pub fn validate_sender_repair_candidate_json(
     return err_decision(
       "sender_snapshot_repair_conflict",
       409,
-      "Agent sender repair no longer matches canonical message authority",
+      "Agent sender repair no longer matches canonical block authorship",
     )
   }
   let existing = match parse_json_obj(existing_snapshot_json) {

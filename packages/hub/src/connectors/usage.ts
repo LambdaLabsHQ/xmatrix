@@ -34,7 +34,7 @@ export function usageOf(connected: ReadonlySet<string>): ConnectorUsage[] {
         ? " Run xmatrix call (caller-only; masked in Channel)."
         : callable
           ? ` Run xmatrix call (--private masks Channel output; Human owner in the Web for ${privateDays} days).`
-          : action.effect === "read" ? " It runs only as a Channel message (write it inside `⟦say⟧ … ⟦/say⟧`); xmatrix call cannot run it." : "";
+          : action.effect === "read" ? " It runs only in a Channel document. Write it inside `⟦doc append⟧ … ⟦/doc⟧`." : "";
       return [{
         command: `@${manifest.id}:${action.id}:${action.usage ?? "<target> <text>"}`,
         effect: action.effect,

@@ -267,7 +267,7 @@ export async function executeChannelAutoSummon(input: {
         if (pending.deferred) await input.claimed?.();
         return { claimed: false, refused: error.code };
       }
-      if (outcome === "unavailable") { console.warn("First message auto-summon unavailable", { code: error.code }); return { claimed: false, refused: error.code }; }
+      if (outcome === "unavailable") { console.warn("Opening block auto-summon unavailable", { code: error.code }); return { claimed: false, refused: error.code }; }
     }
     throw error;
   }
@@ -446,7 +446,7 @@ export function decideNewConversationLaunch(
     ...(dependencies?.placement ?? runtimePlacement)(env), env, evaluatorFor, commandId: input.commandId, actorUserId: input.actorUserId,
     channelId: input.channelId, messageId: input.messageId, body: input.body, inputVersion: input.inputVersion,
     ...(input.preferFastReply ? { preferFastReply: true } : {}), ...(input.preferredCollaborator ? { preferredCollaborator: input.preferredCollaborator } : {}),
-    claimed: () => wakeAgentLaunchCoordinator(env, input.channelId, ["firstMessageSummon"]).catch((e) => console.warn("First message summon handover failed", { channelId: input.channelId, messageId: input.messageId, error: e instanceof Error ? e.message : String(e) })),
+    claimed: () => wakeAgentLaunchCoordinator(env, input.channelId, ["firstMessageSummon"]).catch((e) => console.warn("Opening block summon handover failed", { channelId: input.channelId, messageId: input.messageId, error: e instanceof Error ? e.message : String(e) })),
   });
 }
 

@@ -16,6 +16,7 @@ export interface ChannelDocumentHistoryMessage extends StorageChunkInput {
     readonly kind?: string;
     readonly id?: string;
     readonly name?: string;
+    readonly label?: string;
     readonly instanceId?: string;
   } | null;
 }

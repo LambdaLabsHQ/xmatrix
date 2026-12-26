@@ -411,7 +411,7 @@ async function moveChannelSpaceFacts(transaction: DatabaseTransaction, sourceSpa
         WHERE space_id = $1 AND channel_id = ANY($2::text[])
           AND (cross_source OR cardinality(restricted_page_ids) > 0)`, [targetSpaceId, channelIds]);
   } catch (error) {
-    if (uniqueViolation(error)) throw new SpaceControlError("conflict", 409, "Channel message facts collide in the target Space");
+    if (uniqueViolation(error)) throw new SpaceControlError("conflict", 409, "Channel blocks collide in the target Space");
     throw error;
   }
 }

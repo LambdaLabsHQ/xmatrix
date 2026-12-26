@@ -42223,7 +42223,7 @@ function _M0FP37xmatrix8web__mbt22editor__bridge__models30session__plan__commit_
 }
 function _M0FP37xmatrix8web__mbt22editor__bridge__models30session__plan__commit__failure(mode, has_bound_block, append_through_doc, starts_conversation, should_close_after) {
   const is_insert = mode === "insert";
-  return new _M0TP37xmatrix8web__mbt22editor__bridge__models17CommitFailurePlan(is_insert && !has_bound_block, append_through_doc || starts_conversation && (!should_close_after && !has_bound_block), is_insert ? "Couldn't send the message" : "That didn't work");
+  return new _M0TP37xmatrix8web__mbt22editor__bridge__models17CommitFailurePlan(is_insert && !has_bound_block, append_through_doc || starts_conversation && (!should_close_after && !has_bound_block), is_insert ? "Couldn't save the new block" : "That didn't work");
 }
 function _M0FP37xmatrix8web__mbt22editor__bridge__models36session__can__auto__commit__precheck(dismissed, is_destroyed, opening_retry, same_failed_doc, write_in_flight, ime_busy, uploading_count, picker_open, crdt_active, has_pending_flush) {
   return !dismissed && (!is_destroyed && (!opening_retry && (!same_failed_doc && (!write_in_flight && (!ime_busy && (uploading_count === 0 && (!picker_open && !(crdt_active && has_pending_flush))))))));

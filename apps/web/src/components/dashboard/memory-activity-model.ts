@@ -1,4 +1,20 @@
-import type { PageLink, PageRevision } from "@xmatrix/protocol";
+import {
+  isLatestRevisionAuthoredInFlow,
+  linkNeedsInlinePageDocument,
+  MAX_CONVERSATION_LINKED_PAGES,
+  selectPreferredConversationPageLinks,
+  type ConversationPageLinkCandidate,
+  type PageLink,
+  type PageRevision,
+} from "@xmatrix/protocol";
+
+export {
+  isLatestRevisionAuthoredInFlow,
+  linkNeedsInlinePageDocument,
+  MAX_CONVERSATION_LINKED_PAGES,
+  selectPreferredConversationPageLinks,
+  type ConversationPageLinkCandidate,
+};
 
 export type MemoryWindowActivity = "updated" | "read" | "referenced" | "linked" | "auto_linked" | "live";
 
@@ -112,15 +128,6 @@ export function memoryActivityFromLinkSource(
   }
 }
 
-export function isLatestRevisionAuthoredInFlow(
-  revisionInfo: Pick<PageRevision, "kind" | "conversationIds"> | null | undefined,
-  hostContainerId: string,
-): boolean {
-  if (!revisionInfo || !hostContainerId) return false;
-  if (revisionInfo.kind === "suggestion") return false;
-  return revisionInfo.conversationIds.includes(hostContainerId);
-}
-
 /**
  * Resolves the effective reader-facing Memory activity for an inline Flow card:
  * - Inner WYSIWYG slices inside `PageEditCard` display `"live"` (the outer card already
@@ -185,78 +192,4 @@ export function resolveMemoryWindowDefaultDiff(input: {
     return false;
   }
   return true;
-}
-
-export const MAX_CONVERSATION_LINKED_PAGES = 12;
-
-/**
- * Whether a conversation page link renders an inline Memory document slice or
- * discussion quote (and therefore requires the full current `PageDocument` before
- * Frame 0 can settle). Shared by `useConversationPages` and `openingContextStatus`.
- */
-export function linkNeedsInlinePageDocument(
-  link: { readonly quote: string | null; readonly source: PageLink["source"] },
-): boolean {
-  // `page_link_upsert_v4` ranks `manual` above `edit`, so a manually linked page later
-  // edited in this Flow retains `source: "manual"` and relies on `revisionInfo` to render.
-  return Boolean(link.quote) || link.source === "edit" || link.source === "manual";
-}
-
-export interface ConversationPageLinkCandidate {
-  readonly blockId: string;
-  readonly quote: string | null;
-  readonly source: PageLink["source"];
-  readonly createdAt: string;
-  readonly lastSeenAt: string;
-}
-
-function linkPriority(candidate: ConversationPageLinkCandidate): number {
-  if (candidate.quote) return 4;
-  const hasBlock = candidate.blockId.trim().length > 0;
-  if (hasBlock && candidate.source === "edit") return 3;
-  if (hasBlock) return 2;
-  if (candidate.source === "edit") return 1;
-  return 0;
-}
-
-/**
- * Picks one representative `PageLink` per `pageId` for a conversation, preferring open
- * discussion anchors first, then edited section links, then read/referenced section links,
- * then whole-page edits over whole-page reads, without letting a subsequent read overwrite
- * an earlier edit on the same target.
- */
-export function selectPreferredConversationPageLinks(
-  links: readonly PageLink[],
-  excludePageId: string | null,
-  maxCount: number,
-): Array<[string, ConversationPageLinkCandidate]> {
-  const seen = new Map<string, ConversationPageLinkCandidate>();
-  for (const link of links) {
-    if (link.pageId === excludePageId) continue;
-    const candidate: ConversationPageLinkCandidate = {
-      blockId: link.blockId,
-      quote: link.anchor && !link.resolvedAt ? link.anchor.quote : null,
-      source: link.source,
-      createdAt: link.createdAt,
-      lastSeenAt: link.lastSeenAt,
-    };
-    const existing = seen.get(link.pageId);
-    if (!existing) {
-      seen.set(link.pageId, candidate);
-      continue;
-    }
-    const nextRank = linkPriority(candidate);
-    const prevRank = linkPriority(existing);
-    if (nextRank > prevRank || (nextRank === prevRank && candidate.lastSeenAt > existing.lastSeenAt)) {
-      seen.set(link.pageId, {
-        ...candidate,
-        source: existing.source === "edit" && candidate.source !== "edit" && candidate.blockId === existing.blockId
-          ? "edit"
-          : candidate.source,
-      });
-    } else if (candidate.source === "edit" && existing.source !== "edit" && candidate.blockId === existing.blockId) {
-      seen.set(link.pageId, { ...existing, source: "edit" });
-    }
-  }
-  return [...seen.entries()].slice(0, maxCount);
 }

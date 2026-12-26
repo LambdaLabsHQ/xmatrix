@@ -3349,7 +3349,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           rememberBoundTailChannel(committedId, ch.id);
         } else {
           const described = firstSaveError !== undefined
-            ? describeError(firstSaveError, "Couldn't send the message")
+            ? describeError(firstSaveError, "Couldn't save the new block")
             : null;
           const failPlan = wvm.wvmPlanDraftFirstSaveFailure(
             false,

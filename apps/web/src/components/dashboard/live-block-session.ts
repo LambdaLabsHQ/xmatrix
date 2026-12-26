@@ -497,7 +497,7 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
     landBaseline(prevBaseline); session.hasUserDocChange = prevDirty || true; session.dismissed = false;
     if (restoreAttachments && restoreAttachments.length > 0) setAttachedFiles([...restoreAttachments]);
     if (restorePicks) updatePicks(restorePicks);
-    const described = describeError(error, failPlan.failure_action as "Couldn't send the message" | "That didn't work");
+    const described = describeError(error, failPlan.failure_action as "Couldn't save the new block" | "That didn't work");
     setCommitError(described ? {
       text: described.message, retryable: described.retryable, requiresSignIn: Boolean(described.requiresSignIn),
       ...(described.reference ? { reference: described.reference } : {}), ...(described.report ? { report: described.report } : {}),

@@ -1486,7 +1486,7 @@ export class ChannelBlockSession {
       const expectedEntityVersion = options.expectedEntityVersion ?? (this.entityVersion >= 1 ? this.entityVersion : undefined);
       try {
         if (options.expectedEntityVersion !== undefined && this.entityVersion >= 1 && options.expectedEntityVersion !== this.entityVersion) {
-          throw Object.assign(new Error("Message version changed"), { code: "message_version_conflict", status: 409 });
+          throw Object.assign(new Error("Block version changed"), { code: "message_version_conflict", status: 409 });
         }
         await this.ports.tombstoneBlock({ principal: editor, reason: "recalled", ...(options.commandId !== undefined ? { commandId: options.commandId } : {}), ...(expectedEntityVersion !== undefined ? { expectedEntityVersion } : {}) });
         await this.applyExternalTombstone("recalled");

@@ -4,6 +4,7 @@ import {
   isLiveOverviewChannel,
   isPlainRecord,
   normalizeCursorAnchorExcerpt,
+  openingBundleDocBudget,
   pageEditRevisionNumbers,
   pageSectionTitles,
   type ChannelOpenBundlePageSummary,
@@ -818,25 +819,49 @@ export function planOpenBundlePageBatchTargets(
     (messageOrderById.get(b.messageId) ?? -1) - (messageOrderById.get(a.messageId) ?? -1)
   ));
 
-  const fullDocIds = new Set<string>();
-  const addFullDoc = (pageId: string) => {
-    if (fullDocIds.size < input.maxDocuments) fullDocIds.add(pageId);
-  };
+  const editedUnique: string[] = [];
   const editedPageIds = new Set<string>();
   for (const edit of prioritizedEdits) {
+    if (editedPageIds.has(edit.pageId)) continue;
     editedPageIds.add(edit.pageId);
-    addFullDoc(edit.pageId);
+    editedUnique.push(edit.pageId);
   }
-  for (const pageId of input.inlineEmbedPageIds) addFullDoc(pageId);
-  for (const pageId of input.trailBlockPageIds) addFullDoc(pageId);
+  const embedUnique: string[] = [];
+  const seenEmbed = new Set<string>(editedPageIds);
+  for (const pageId of input.inlineEmbedPageIds) {
+    if (seenEmbed.has(pageId)) continue;
+    seenEmbed.add(pageId);
+    embedUnique.push(pageId);
+  }
+  const inlineReqUnique: string[] = [];
+  const seenInline = new Set<string>(seenEmbed);
+  for (const pageId of input.trailBlockPageIds) {
+    if (seenInline.has(pageId)) continue;
+    seenInline.add(pageId);
+    inlineReqUnique.push(pageId);
+  }
   let linkedCount = 0;
   for (const link of input.linkedCandidates) {
     if (linkedCount >= input.maxLinkedPages) break;
     if (link.alwaysInclude || editedPageIds.has(link.pageId)) {
-      addFullDoc(link.pageId);
       linkedCount += 1;
+      if (!seenInline.has(link.pageId)) {
+        seenInline.add(link.pageId);
+        inlineReqUnique.push(link.pageId);
+      }
     }
   }
+  const docBudget = openingBundleDocBudget({
+    editedDocs: editedUnique.length,
+    embedDocs: embedUnique.length,
+    inlineReqDocs: inlineReqUnique.length,
+    maxDocs: input.maxDocuments,
+  });
+  const fullDocIds = new Set<string>([
+    ...editedUnique.slice(0, docBudget.takeEdited),
+    ...embedUnique.slice(0, docBudget.takeEmbeds),
+    ...inlineReqUnique.slice(0, docBudget.takeInlineReqs),
+  ]);
 
   const revisions: Array<{ pageId: string; revision: number }> = [];
   const seenRevs = new Set<string>();

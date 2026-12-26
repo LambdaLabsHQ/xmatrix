@@ -643,7 +643,7 @@ pub fn plan_annotation_create(body_text : String, uuid_fallback : String) -> Rou
     None =>
       return plan_err(
         410,
-        "Channel and message-range annotations retired at Authority cutover; use a message target",
+        "Use a block target for annotations",
         code="legacy_annotation_target_retired",
       )
   }

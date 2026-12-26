@@ -473,7 +473,7 @@ pub fn check_trailing_condition_error(slice : String) -> String? {
   }
   if field == "mode" || field == "oneshot" {
     return Some(
-      "This lifecycle option was removed. A launched Agent stays available for follow-up messages.",
+      "This lifecycle option was removed. A launched Agent stays available for follow-up requests.",
     )
   }
   None

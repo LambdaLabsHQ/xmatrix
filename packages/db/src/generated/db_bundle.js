@@ -1494,7 +1494,7 @@ var _M0FP37xmatrix7db__mbt23content__and__mutations24mbt__json__sentinel__key = 
 var _M0FP37xmatrix7db__mbt23content__and__mutations8gate__okN6recordS4290 = new _M0TP37xmatrix7db__mbt23content__and__mutations9GateError(true, "", 200, "", false);
 var _M0FP37xmatrix7db__mbt23content__and__mutations39decide__mutable__message__authorizationN6recordS5763 = new _M0TP37xmatrix7db__mbt23content__and__mutations26MutableMessageAuthDecision("allow", "", 200, "");
 var _M0FP37xmatrix7db__mbt23content__and__mutations39decide__mutable__message__authorizationN6recordS5764 = new _M0TP37xmatrix7db__mbt23content__and__mutations26MutableMessageAuthDecision("need_admin", "message_not_editable", 409, "System and app blocks cannot be removed collaboratively");
-var _M0FP37xmatrix7db__mbt23content__and__mutations39decide__mutable__message__authorizationN6recordS5765 = new _M0TP37xmatrix7db__mbt23content__and__mutations26MutableMessageAuthDecision("need_admin", "forbidden", 403, "Principal cannot mutate this message");
+var _M0FP37xmatrix7db__mbt23content__and__mutations39decide__mutable__message__authorizationN6recordS5765 = new _M0TP37xmatrix7db__mbt23content__and__mutations26MutableMessageAuthDecision("need_admin", "forbidden", 403, "Principal cannot modify this block");
 var _M0FP37xmatrix7db__mbt15control__models34decide__membership__route__payloadN6recordS7678 = new _M0TP37xmatrix7db__mbt15control__models22MembershipRoutePayload(false, "", 0, 0, "", "");
 var _M0FP37xmatrix7db__mbt15control__models28machine__result__event__typeN6constrS8077 = "machine_spawn_result";
 var _M0FP37xmatrix7db__mbt15control__models28machine__result__event__typeN6constrS8078 = "machine_stop_result";
@@ -1601,10 +1601,10 @@ var _M0FP37xmatrix7db__mbt22page__message__control28validate__page__links__query
 var _M0FP37xmatrix7db__mbt22page__message__control28validate__page__links__queryN6constrS12270 = "name exactly one of pageId or conversationId";
 var _M0FP37xmatrix7db__mbt22page__message__control28validate__page__links__queryN6recordS12271 = new _M0TP37xmatrix7db__mbt22page__message__control24PageLinksQueryValidation(false, _M0FP37xmatrix7db__mbt22page__message__control28validate__page__links__queryN6constrS12269, 400, _M0FP37xmatrix7db__mbt22page__message__control28validate__page__links__queryN6constrS12270);
 var _M0FP37xmatrix7db__mbt22page__message__control31check__locked__patch__candidateN6constrS12432 = "message_version_conflict";
-var _M0FP37xmatrix7db__mbt22page__message__control31check__locked__patch__candidateN6constrS12433 = "Message version changed";
+var _M0FP37xmatrix7db__mbt22page__message__control31check__locked__patch__candidateN6constrS12433 = "Block version changed";
 var _M0FP37xmatrix7db__mbt22page__message__control31check__locked__patch__candidateN6recordS12434 = new _M0TP37xmatrix7db__mbt22page__message__control25LockedPatchCandidateCheck(false, false, _M0FP37xmatrix7db__mbt22page__message__control31check__locked__patch__candidateN6constrS12432, 409, _M0FP37xmatrix7db__mbt22page__message__control31check__locked__patch__candidateN6constrS12433);
 var _M0FP37xmatrix7db__mbt22page__message__control31check__locked__patch__candidateN6constrS12435 = "message_not_editable";
-var _M0FP37xmatrix7db__mbt22page__message__control31check__locked__patch__candidateN6constrS12436 = "Message cannot be edited";
+var _M0FP37xmatrix7db__mbt22page__message__control31check__locked__patch__candidateN6constrS12436 = "Block cannot be edited";
 var _M0FP37xmatrix7db__mbt22page__message__control31check__locked__patch__candidateN6recordS12437 = new _M0TP37xmatrix7db__mbt22page__message__control25LockedPatchCandidateCheck(false, false, _M0FP37xmatrix7db__mbt22page__message__control31check__locked__patch__candidateN6constrS12435, 409, _M0FP37xmatrix7db__mbt22page__message__control31check__locked__patch__candidateN6constrS12436);
 var _M0FP37xmatrix7db__mbt22page__message__control31check__locked__patch__candidateN6constrS12438 = "message_not_editable";
 var _M0FP37xmatrix7db__mbt22page__message__control31check__locked__patch__candidateN6constrS12439 = "Block is not in a cleared state";
@@ -1649,7 +1649,7 @@ var _M0FP37xmatrix7db__mbt22page__message__control34validate__prepare__launch__r
 var _M0FP37xmatrix7db__mbt22page__message__control35plan__document__patch__batch__orderN6constrS12413 = "invalid_command";
 var _M0FP37xmatrix7db__mbt22page__message__control35plan__document__patch__batch__orderN6constrS12414 = "Document patch requires at least one operation";
 var _M0FP37xmatrix7db__mbt22page__message__control35plan__document__patch__batch__orderN6constrS12415 = "invalid_command";
-var _M0FP37xmatrix7db__mbt22page__message__control35plan__document__patch__batch__orderN6constrS12416 = "Document patch operations must target distinct messages";
+var _M0FP37xmatrix7db__mbt22page__message__control35plan__document__patch__batch__orderN6constrS12416 = "Document patch operations must target distinct blocks";
 var _M0FP37xmatrix7db__mbt22page__message__control32plan__annotation__mutation__jsonN6constrS12507 = "forbidden";
 var _M0FP37xmatrix7db__mbt22page__message__control32plan__annotation__mutation__jsonN6constrS12508 = "Annotation belongs to another namespace";
 var _M0FP37xmatrix7db__mbt22page__message__control32plan__annotation__mutation__jsonN6constrS12509 = "revision_conflict";
@@ -1682,13 +1682,13 @@ var _M0FP37xmatrix7db__mbt22page__message__control31plan__sender__snapshot__repa
 var _M0FP37xmatrix7db__mbt22page__message__control31plan__sender__snapshot__repairsN6constrS12617 = "invalid_command";
 var _M0FP37xmatrix7db__mbt22page__message__control31plan__sender__snapshot__repairsN6constrS12618 = "Repair message ids must be unique";
 var _M0FP37xmatrix7db__mbt22page__message__control36validate__attachment__authority__rowN6constrS12705 = "message_attachment_not_found";
-var _M0FP37xmatrix7db__mbt22page__message__control36validate__attachment__authority__rowN6constrS12706 = "Message attachment is not available";
+var _M0FP37xmatrix7db__mbt22page__message__control36validate__attachment__authority__rowN6constrS12706 = "Block attachment is not available";
 var _M0FP37xmatrix7db__mbt22page__message__control36validate__attachment__authority__rowN6recordS12707 = new _M0TP37xmatrix7db__mbt22page__message__control29AttachmentAuthorityValidation(false, 0, 0, _M0FP37xmatrix7db__mbt22page__message__control36validate__attachment__authority__rowN6constrS12705, 404, _M0FP37xmatrix7db__mbt22page__message__control36validate__attachment__authority__rowN6constrS12706);
 var _M0FP37xmatrix7db__mbt22page__message__control36validate__attachment__authority__rowN6constrS12708 = "message_attachment_not_found";
-var _M0FP37xmatrix7db__mbt22page__message__control36validate__attachment__authority__rowN6constrS12709 = "Message attachment is not available";
+var _M0FP37xmatrix7db__mbt22page__message__control36validate__attachment__authority__rowN6constrS12709 = "Block attachment is not available";
 var _M0FP37xmatrix7db__mbt22page__message__control36validate__attachment__authority__rowN6recordS12710 = new _M0TP37xmatrix7db__mbt22page__message__control29AttachmentAuthorityValidation(false, 0, 0, _M0FP37xmatrix7db__mbt22page__message__control36validate__attachment__authority__rowN6constrS12708, 404, _M0FP37xmatrix7db__mbt22page__message__control36validate__attachment__authority__rowN6constrS12709);
 var _M0FP37xmatrix7db__mbt22page__message__control36validate__attachment__authority__rowN6constrS12711 = "postgres_fact_invalid";
-var _M0FP37xmatrix7db__mbt22page__message__control36validate__attachment__authority__rowN6constrS12712 = "Message attachment authority is corrupt";
+var _M0FP37xmatrix7db__mbt22page__message__control36validate__attachment__authority__rowN6constrS12712 = "Block attachment authority is corrupt";
 var _M0FP37xmatrix7db__mbt22page__message__control36validate__attachment__authority__rowN6recordS12713 = new _M0TP37xmatrix7db__mbt22page__message__control29AttachmentAuthorityValidation(false, 0, 0, _M0FP37xmatrix7db__mbt22page__message__control36validate__attachment__authority__rowN6constrS12711, 500, _M0FP37xmatrix7db__mbt22page__message__control36validate__attachment__authority__rowN6constrS12712);
 var _M0FP37xmatrix7db__mbt22page__message__control35validate__search__candidates__inputN6constrS12744 = "invalid_principal";
 var _M0FP37xmatrix7db__mbt22page__message__control35validate__search__candidates__inputN6constrS12745 = "principal is invalid";
@@ -15381,7 +15381,7 @@ function _M0FP37xmatrix7db__mbt23content__and__mutations30decide__placement__tar
   return _M0FP37xmatrix7db__mbt23content__and__mutations8gate__okN6recordS4290;
 }
 function _M0FP37xmatrix7db__mbt23content__and__mutations27check__recall__undo__author(is_recalled, author_kind, author_id, principal_kind, principal_id) {
-  return is_recalled && (!(author_kind === principal_kind) || !(author_id === principal_id)) ? _M0FP37xmatrix7db__mbt23content__and__mutations17gate__err_2einner("forbidden", 403, "Only the original author can undo a recalled block", false) : _M0FP37xmatrix7db__mbt23content__and__mutations8gate__okN6recordS4290;
+  return is_recalled && (!(author_kind === principal_kind) || !(author_id === principal_id)) ? _M0FP37xmatrix7db__mbt23content__and__mutations17gate__err_2einner("forbidden", 403, "Only the original author can restore a removed block", false) : _M0FP37xmatrix7db__mbt23content__and__mutations8gate__okN6recordS4290;
 }
 function _M0FP37xmatrix7db__mbt23content__and__mutations39decide__mutable__message__authorizationN4denyS5762(code, status, message) {
   return new _M0TP37xmatrix7db__mbt23content__and__mutations26MutableMessageAuthDecision("deny", code, status, message);
@@ -15404,7 +15404,7 @@ function _M0FP37xmatrix7db__mbt23content__and__mutations39decide__mutable__messa
       }
       return _M0FP37xmatrix7db__mbt23content__and__mutations39decide__mutable__message__authorizationN4denyS5762("message_not_editable", 409, "System and app blocks cannot be edited collaboratively");
     }
-    return _M0FP37xmatrix7db__mbt23content__and__mutations39decide__mutable__message__authorizationN4denyS5762("forbidden", 403, "Principal cannot mutate this message");
+    return _M0FP37xmatrix7db__mbt23content__and__mutations39decide__mutable__message__authorizationN4denyS5762("forbidden", 403, "Principal cannot modify this block");
   }
   if (access === "coedit_or_admin" && ((principal_kind === "user" || principal_kind === "agent") && is_collaborative_prose || principal_kind === "user" && is_dismissible_problem)) {
     return _M0FP37xmatrix7db__mbt23content__and__mutations39decide__mutable__message__authorizationN6recordS5763;
@@ -15418,7 +15418,7 @@ function _M0FP37xmatrix7db__mbt23content__and__mutations39decide__mutable__messa
   if (access === "coedit_or_admin") {
     return _M0FP37xmatrix7db__mbt23content__and__mutations39decide__mutable__message__authorizationN4denyS5762("message_not_editable", 409, "System and app blocks cannot be removed collaboratively");
   }
-  return _M0FP37xmatrix7db__mbt23content__and__mutations39decide__mutable__message__authorizationN4denyS5762("forbidden", 403, "Principal cannot mutate this message");
+  return _M0FP37xmatrix7db__mbt23content__and__mutations39decide__mutable__message__authorizationN4denyS5762("forbidden", 403, "Principal cannot modify this block");
 }
 function _M0FP37xmatrix7db__mbt23content__and__mutations37build__put__message__annotation__json(has_previous, previous_version, previous_created_at, annotation_id, namespace_str, message_id, author_user_id, author_label, payload_json, now) {
   const _bind = [];
@@ -16102,7 +16102,7 @@ function _M0FP37xmatrix7db__mbt23content__and__mutations34validate__dingtalk__ef
   }
 }
 function _M0FP37xmatrix7db__mbt23content__and__mutations28check__sequence__reservation(channel_id, res_channel_id, res_sequence, expected_sequence, res_state, res_fact_digest, expected_record_digest) {
-  return _M0IP016_24default__implPB2Eq10not__equalGOsE(res_channel_id, channel_id) || (res_sequence !== expected_sequence || _M0IPC16option6OptionPB2Eq5equalGsE(res_state, _M0FP37xmatrix7db__mbt23content__and__mutations28check__sequence__reservationN6constrS6017) && _M0IP016_24default__implPB2Eq10not__equalGOsE(res_fact_digest, expected_record_digest)) ? _M0FP37xmatrix7db__mbt23content__and__mutations17gate__err_2einner("message_sequence_reservation_invalid", 409, "Message sequence reservation is unavailable", false) : _M0FP37xmatrix7db__mbt23content__and__mutations8gate__okN6recordS4290;
+  return _M0IP016_24default__implPB2Eq10not__equalGOsE(res_channel_id, channel_id) || (res_sequence !== expected_sequence || _M0IPC16option6OptionPB2Eq5equalGsE(res_state, _M0FP37xmatrix7db__mbt23content__and__mutations28check__sequence__reservationN6constrS6017) && _M0IP016_24default__implPB2Eq10not__equalGOsE(res_fact_digest, expected_record_digest)) ? _M0FP37xmatrix7db__mbt23content__and__mutations17gate__err_2einner("message_sequence_reservation_invalid", 409, "Block sequence reservation is unavailable", false) : _M0FP37xmatrix7db__mbt23content__and__mutations8gate__okN6recordS4290;
 }
 function _M0FP37xmatrix7db__mbt23content__and__mutations41evaluate__agent__append__membership__json(members_json, owner_user_id, actor_user_id) {
   const members = _M0MPC16option6Option10unwrap__orGRPB3MapGsRPC14json4JsonEE(_M0FP37xmatrix7db__mbt23content__and__mutations16parse__json__arr(members_json), new _M0TPB5ArrayGRPC14json4JsonE([], 0));
@@ -16158,12 +16158,12 @@ function _M0FP37xmatrix7db__mbt23content__and__mutations26can__certify__message_
 }
 function _M0FP37xmatrix7db__mbt23content__and__mutations36project__sender__identity__row__json(kind, row_json, has_row) {
   if (!has_row) {
-    return _M0FP37xmatrix7db__mbt23content__and__mutations18jgate__err_2einner("message_sender_unavailable", 409, "Message sender is unavailable", false);
+    return _M0FP37xmatrix7db__mbt23content__and__mutations18jgate__err_2einner("message_sender_unavailable", 409, "Block author is unavailable", false);
   }
   const _bind = _M0FP37xmatrix7db__mbt23content__and__mutations16parse__json__obj(row_json);
   let row;
   if (_bind === undefined) {
-    return _M0FP37xmatrix7db__mbt23content__and__mutations18jgate__err_2einner("message_sender_unavailable", 409, "Message sender is unavailable", false);
+    return _M0FP37xmatrix7db__mbt23content__and__mutations18jgate__err_2einner("message_sender_unavailable", 409, "Block author is unavailable", false);
   } else {
     const _Some = _bind;
     row = _Some;
@@ -16212,7 +16212,7 @@ function _M0FP37xmatrix7db__mbt23content__and__mutations36project__sender__ident
   return _M0FP37xmatrix7db__mbt23content__and__mutations9jgate__ok(_M0MPC14json4Json17stringify_2einner(_M0FP37xmatrix7db__mbt23content__and__mutations4jobj(out), false, 0, undefined));
 }
 function _M0FP37xmatrix7db__mbt23content__and__mutations32project__thread__root__row__jsonN7unavailS6078() {
-  return _M0FP37xmatrix7db__mbt23content__and__mutations18jgate__err_2einner("thread_root_unavailable", 409, "Thread root is no longer a live supported message in the parent Channel", false);
+  return _M0FP37xmatrix7db__mbt23content__and__mutations18jgate__err_2einner("thread_root_unavailable", 409, "Thread root is no longer a live supported block in the parent Channel", false);
 }
 function _M0FP37xmatrix7db__mbt23content__and__mutations32project__thread__root__row__json(row_json, has_row, sent_at, edited_at) {
   if (!has_row) {
@@ -16344,7 +16344,7 @@ function _M0FP37xmatrix7db__mbt23content__and__mutations37validate__http__append
   const _bind = _M0FP37xmatrix7db__mbt23content__and__mutations16parse__json__obj(row_json);
   let row;
   if (_bind === undefined) {
-    return _M0FP37xmatrix7db__mbt23content__and__mutations18jgate__err_2einner("receipt_unavailable", 503, "Message receipt could not be read", true);
+    return _M0FP37xmatrix7db__mbt23content__and__mutations18jgate__err_2einner("receipt_unavailable", 503, "Block receipt could not be read", true);
   } else {
     const _Some = _bind;
     row = _Some;
@@ -16460,7 +16460,7 @@ function _M0FP37xmatrix7db__mbt23content__and__mutations37validate__http__append
     const _Some = expected_body_hash;
     const _ebh = _Some;
     if (!(_ebh === body_hash)) {
-      return _M0FP37xmatrix7db__mbt23content__and__mutations18jgate__err_2einner("idempotency_conflict", 409, "This message id was committed with different content", false);
+      return _M0FP37xmatrix7db__mbt23content__and__mutations18jgate__err_2einner("idempotency_conflict", 409, "This block ID was committed with different content", false);
     }
   }
   const _bind$4 = [];

@@ -70,7 +70,7 @@ returns a `curl` command; run it on the machine that has the file. The session
 URL accepts only that file and needs no token, so the bytes never pass through
 the Hub. Because that URL is a capability, `api_upload` runs only as
 `xmatrix call`: the result returns to the caller alone, the Channel receipt is
-always masked, and it does not run as a Channel message. It needs the app
+always masked, and it cannot run in a document block. It needs the app
 permission to allow writes without asking. Google answers the PUT with the uploaded bundle and its
 `versionCode`.
 
@@ -210,8 +210,8 @@ A request body too large for a command, such as the data safety form
 the command as one JSON file holding the body, for both steps:
 
 ```text
-xmatrix send <channel> '@googleplay:api_plan:applications.dataSafety {"path":{"packageName":"sh.xmatrix.app"}}' --attachment body.json
-xmatrix send <channel> '@googleplay:api_write:applications.dataSafety {"path":{"packageName":"sh.xmatrix.app"},"digest":"<digest>"}' --attachment body.json
+⟦doc append attach:body.json⟧@googleplay:api_plan:applications.dataSafety {"path":{"packageName":"sh.xmatrix.app"}}⟦/doc⟧
+⟦doc append attach:body.json⟧@googleplay:api_write:applications.dataSafety {"path":{"packageName":"sh.xmatrix.app"},"digest":"<digest>"}⟦/doc⟧
 ```
 
 The Hub reads the file as the person the command runs for (at most 1 MiB),

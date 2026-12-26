@@ -49,7 +49,7 @@ pub fn plan_document_patch_recall_op(
     return err_decision(
       "message_version_conflict",
       409,
-      "Message version changed",
+      "Block version changed",
     )
   }
   let out : Map[String, Json] = Map([])

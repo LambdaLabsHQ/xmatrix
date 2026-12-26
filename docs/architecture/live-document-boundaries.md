@@ -11,6 +11,16 @@ A Channel in xMatrix is a **Live Document**, never a chat-room message stream. E
    - Structurally excluded from human live WebSocket fanout, push notifications, blockless `/api/channels/:id/doc` projection, fold-aware pagination, sidebar previews, unread counts, and Web/Voice timelines via `@xmatrix/protocol`'s `isDocumentBlockRecord` / `isNonDocumentRuntimeRecord`.
 3. **Block Execution Activity (`"execution_activity"`)** — Work and pull-request execution traces (`xmatrix.activity` / `data.block_evaluation_traces`) attached to their owning work block rather than standing as chat prose.
 
+## Excerpts for tools and support
+
+Built-in Document AI, Memory organization and the support document view call
+`readDocumentExcerpt` with an authorized principal. The reader uses the same
+storage cutover and position order as the editor and retains only visible
+blocks. Sequence numbers identify blocks and track processing progress.
+They do not determine the order of passages. The support cursor advances
+from the physical window edge even if every block in the window is hidden.
+Each support read still requires the existing scoped grant and is recorded.
+
 ## Flow storage at creation
 
 `PostgresSpaceControlRepository.createChannel` creates an empty `data.channel_documents` head in the same transaction as the Channel. Only the inserted Channel row supplies the identity and timestamp. Open and closed Flows start in `document` mode with both revisions at zero and no placeholder block. A failed grant rolls everything back. Replaying the create command leaves subsequent edits intact.
