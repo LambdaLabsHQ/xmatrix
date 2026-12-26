@@ -36,7 +36,7 @@ export async function loadInvocationPages(input: {
   fetchPage: (request: { sourceMessageIds: string[]; pageSize: 100; cursor: string | null }, signal: AbortSignal) => Promise<AgentInvocationQueryPage>;
 }): Promise<AgentInvocationQueryPage> {
   const sourceIds = [...new Set(input.sourceMessageIds)];
-  if (sourceIds.length > 1_000) throw new Error("Too many visible invocation messages");
+  if (sourceIds.length > 1_000) throw new Error("Too many visible blocks with invocations");
   const controller = new AbortController();
   const cancel = () => controller.abort(input.signal.reason);
   input.signal.addEventListener("abort", cancel, { once: true });
@@ -116,7 +116,7 @@ export async function loadInvocationPages(input: {
         for (const ask of page.asks ?? []) {
           if (ask.channelId !== input.channelId || !selected.has(ask.messageId) ||
               ask.state !== "unaddressed" || typeof ask.canAsk !== "boolean" || asks.some(known => known.messageId === ask.messageId)) {
-            throw new Error("Message ask scope changed");
+            throw new Error("Block ask scope changed");
           }
           asks.push(ask);
         }

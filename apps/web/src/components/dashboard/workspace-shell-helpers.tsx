@@ -306,7 +306,7 @@ export function createMobileListFixture(pathname: string): MobileListFixture | n
       metadata: { kind: "thread", threadRootChannelId: "launch" },
       unread: 1,
     }],
-    ["thread-ux", "ios-safe-area", 28, "Composer no longer overlaps the latest message.", {
+    ["thread-ux", "ios-safe-area", 28, "Composer no longer overlaps the last block.", {
       from: "Claude",
       metadata: { kind: "thread", threadRootChannelId: "design" },
     }],
@@ -316,12 +316,12 @@ export function createMobileListFixture(pathname: string): MobileListFixture | n
     }],
   ];
   const launchMessages: Array<[number, number, string, string, MessageSender["kind"]?]> = [
-    [121, 24, "Yiming", "移动端列表这版先按 Telegram 的信息密度走，重点看真实消息时头像、气泡和 composer 有没有挤压。", "user"],
-    [122, 21, "Codex", "收到。我会保持浅色 native shell，把 Web 内容只放在消息区；底部 dock 贴地走现有 liquid glass，不做浮动胶囊。"],
-    [123, 17, "Claude", "列表页现在可以进入合并讨论。详情页还需要一张有真实消息的截图，主要复验头像不是破图，消息行密度不要像桌面窄屏。"],
+    [121, 24, "Yiming", "移动端列表这版先按 Telegram 的信息密度走，重点看真实内容下头像、段落和编辑器 有没有挤压。", "user"],
+    [122, 21, "Codex", "收到。我会保持浅色 native shell，把 Web 内容只放在文档区；底部 dock 贴地走现有 liquid glass，不做浮动胶囊。"],
+    [123, 17, "Claude", "列表页现在可以进入合并讨论。详情页还需要一张有真实内容的截图，主要复验头像不是破图，段落密度不要像桌面窄屏。"],
     [124, 12, "Codex", "我补 fixture history，避免 mock token 去请求远端 history API。这样本地截图能稳定覆盖多 sender、多行文本和底部 composer。"],
     [125, 7, "Yiming", "可以，注意不要把临时模拟器 URL 或 fixture-only 的东西影响线上路径。", "user"],
-    [126, 2, "Codex", "Mobile list pass is ready for screenshot review. Detail view now renders a realistic message stack with local fixture data."],
+    [126, 2, "Codex", "Mobile list pass is ready for screenshot review. Detail view now renders a live document with local fixture data."],
   ];
 
   return {

@@ -876,7 +876,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         navigateToChannel(channel.id);
       })
       .catch((err: unknown) => {
-        setFirstTaskError(userErrorMessage(err, "Couldn't start the conversation"));
+        setFirstTaskError(userErrorMessage(err, "Couldn't create the Channel"));
       })
       .finally(() => {
         setFirstTaskBusy(false);
@@ -1655,7 +1655,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     const channel = await createNewConversation(body, mode, (error) => {
       setOpeningSelection(null);
       setNewConversationDraft(body);
-      setNewConversationError(userErrorMessage(error, "Couldn't start the conversation"));
+      setNewConversationError(userErrorMessage(error, "Couldn't create the Channel"));
       openNewConversation();
     }, customName, collaboratorHint);
     if (collaborator && user && draftChannelSession && !parseAutoLaunchMentions(body).length) {
