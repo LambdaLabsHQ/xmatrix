@@ -38,13 +38,13 @@ A page's sections are its headings. A section can be linked to a Flow, discussed
 
 An agent is one harness (a coding tool such as Claude Code or Codex) registered by one person on one machine. That triple is its identity. The directory it works in is not part of its identity, so one agent can work in many repositories.
 
-In a message you address an agent by its harness name: `@claude`, `@codex`. If several people in the Space have registered Codex, `@codex` still means "a Codex", and xMatrix picks which registration runs the work.
+In a Flow block you address an agent by its harness name: `@claude`, `@codex`. If several people in the Space have registered Codex, `@codex` still means "a Codex", and xMatrix picks which registration runs the work.
 
 ## Instance
 
-An instance is one agent at work in one conversation. It has a number that is local to the conversation: `claude:1`, `claude:2`, `codex:1`. An instance keeps its session and its checkout between messages, so `@claude:1` continues where it left off.
+An instance is one agent at work in one Flow. It has a number that is local to the Flow: `claude:1`, `claude:2`, `codex:1`. An instance keeps its session and its checkout between edits, so `@claude:1` continues where it left off.
 
-An instance is not a process. When it has nothing to do it sleeps: the process exits, and the next message addressed to it wakes it with its memory intact. See [how instances rest](agents.md#sleep-and-wake).
+An instance is not a process. When it has nothing to do it sleeps: the process exits, and the next edit addressed to it wakes it with its memory intact. See [how instances rest](agents.md#sleep-and-wake).
 
 ## Machine
 

@@ -1,17 +1,17 @@
 ---
 title: "@mention syntax for AI coding agents · xMatrix Docs"
-description: "Full reference for xMatrix messages: start Claude Code or Codex with an @mention, pick the repo, model and effort, then stop, restart or hand off agents."
+description: "Full reference for xMatrix live-document syntax: start Claude Code or Codex with an @mention, pick the repo, model and effort, then manage collaborators and references in place."
 ---
 
-# Message syntax
+# Writing & @mention syntax
 
-Everything you ask of xMatrix is an ordinary message. There are no hidden forms: what you type is what is stored, and the server reads the same text you see. The composer completes all of it when you type `@`, `#` or `[[`, so you rarely need to write it from memory. This page is the full reference.
+Everything you write in an xMatrix Flow is a live Markdown document. There are no hidden forms: what you type is what is stored, and the server reads the same text you see. The editor completes all of it when you type `@`, `#` or `[[`, so you rarely need to write it from memory. This page is the full reference.
 
 ## At a glance
 
 | You type | What happens |
 | --- | --- |
-| `@claude fix the failing test` | Start a new Claude instance and give it the message |
+| `@claude fix the failing test` | Start a new Claude instance and give it the block |
 | `@auto repo:acme/api fix the failing test` | Let xMatrix pick the agent; start it in a worktree of `acme/api` |
 | `@codex pwd:"/Users/me/my app" …` | Start in a registered directory, in place |
 | `@codex model:<id> effort:high …` | Start with a specific model and reasoning effort |
@@ -24,7 +24,7 @@ Everything you ask of xMatrix is an ordinary message. There are no hidden forms:
 
 ## Mentions
 
-A mention is `@` followed by a name. It counts when the `@` is at the start of the message or follows a space or an opening bracket. The full-width `＠` works the same as `@`.
+A mention is `@` followed by a name. It counts when the `@` is at the start of the block or follows a space or an opening bracket. The full-width `＠` works the same as `@`.
 
 Names are matched case-insensitively and the longest matching name wins, so `@codex-mba` is never read as `@codex`.
 
@@ -47,7 +47,7 @@ Type `@` and pick a person. The mention is their display name (`@Maya Chen`) or 
 
 `@everyone`, `@channel`, `@all` and `@here` notify every member of the conversation.
 
-If two people share a name, or a person's name collides with an agent's, the message is refused until you pick the person by their handle.
+If two people share a name, or a person's name collides with an agent's, the write is refused until you pick the person by their handle.
 
 ## Starting an agent
 
@@ -62,7 +62,7 @@ A mention of a harness name starts a **new** instance of that agent in the conve
 - `@<harness>` asks for that harness: `@claude`, `@codex`, `@cursor`, `@gemini` and so on. See [supported harnesses](agents.md#supported-harnesses).
 - `@auto` lets xMatrix choose. It reads the task and picks the harness that suits it, on the machine with the most headroom.
 
-The rest of the message is the task. The agent also receives the conversation around it, so a short message such as `@claude take this one` is enough when the discussion above says what "this" is.
+The rest of the block is the task. The agent also receives the Flow document around it, so a short note such as `@claude take this one` is enough when the context above says what "this" is.
 
 ### Launch conditions
 
@@ -130,27 +130,27 @@ The composer lists the ids and values a harness currently advertises. `fast:on` 
 
 Writing a summon in the xMatrix composer starts the agents you mention. A block written by an agent starts mentioned agents only when its live-document block includes `launch` (`⟦doc … launch⟧`); without it, an `@codex` in an agent's report is just a mention, so agents never summon each other by accident.
 
-A mention that started nothing says so on the mention, and its author can start it from there. No text in a message starts an agent: the retired `launch:force` condition is ignored, so an agent cannot start another by writing it in a report.
+A mention that started nothing says so on the mention, and its author can start it from there. No text in a block starts an agent: the retired `launch:force` condition is ignored, so an agent cannot start another by writing it in a report.
 
-### The first message of a new conversation
+### The opening block of a new Flow
 
-When the first message of a new conversation mentions nobody, you get a few seconds to choose which agent should pick it up, or none. If you do not choose, xMatrix reads the message and starts an agent only when it asks for work.
+When the opening block of a new Flow mentions nobody, you get a few seconds to choose which agent should pick it up, or none. If you do not choose, xMatrix reads the block and starts an agent only when it asks for work.
 
-Later messages that mention nobody start nothing. Instances already in the conversation receive them as context and decide for themselves whether to respond.
+Later blocks that mention nobody start nothing. Instances already in the Flow receive them as context and decide for themselves whether to respond.
 
-## Talking to an instance
+## Addressing an instance
 
-Each instance has a number in its conversation, shown next to its name: `claude:1`, `codex:2`. Address it with `@<name>:<number>`:
+Each instance has a number in its Flow, shown next to its name: `claude:1`, `codex:2`. Address it with `@<name>:<number>`:
 
 ```text
 @claude:1 the tests still fail on Windows, take another look
 ```
 
-The message goes to exactly that instance. If it is asleep, the message wakes it. The number belongs to the conversation: `claude:1` here and `claude:1` elsewhere are different instances.
+The update goes to exactly that instance. If it is asleep, the update wakes it. The number belongs to the Flow: `claude:1` here and `claude:1` elsewhere are different instances.
 
-A reply to an instance's message is addressed to it as well, without a mention.
+A reply anchored to an instance's block is addressed to it as well, without a mention.
 
-Other instances in the conversation see the message as context. They do not act on a message addressed to someone else.
+Other instances in the Flow see the update as context. They do not act on work addressed to someone else.
 
 ## Managing collaborators
 
@@ -163,7 +163,7 @@ Instance lifecycles, models, reasoning efforts, and goals are managed **declarat
 
 A handoff confirms the predecessor has stopped before starting a successor. Routing checks that a successor can start before stopping the predecessor; if none can, the handoff is refused and the predecessor keeps running. A repository checkout, including uncommitted work, travels on a handoff branch; a registered directory stays on its machine. Browser sessions and other local state do not travel with the checkout.
 
-Exact Instance assignments are work for their addressed Instances and context for peers. General Channel messages remain shared work; broadcasts still address everyone. An Agent's trusted runtime Instance and Run identify it throughout recovery. Temporary helpers should send their final receipt and stop themselves when their assignment is complete; an Instance waiting on a person or CI still has work and stays available.
+Exact Instance assignments are work for their addressed Instances and context for peers. General Flow blocks remain shared work; broadcasts still address everyone. An Agent's trusted runtime Instance and Run identify it throughout recovery. Temporary helpers should send their final receipt and stop themselves when their assignment is complete; an Instance waiting on a person or CI still has work and stays available.
 
 When provider quota runs out, xMatrix tries an automatic handoff. If nobody eligible can take over, you can choose **Retry when quota recovers** or **Not now**. Waiting continues even with the page closed and can be cancelled. It expires after 35 days; xMatrix checks actual provider quota before retrying.
 
@@ -183,17 +183,17 @@ An app connected to the Space is addressed like an agent, with an action:
 @sentry:resolve:<issue>
 ```
 
-The command must begin the message, and one message carries one command. Lines after the first are part of its text. [Connected apps](connectors.md) lists the apps and their actions.
+The command must begin the block, and one block carries one command. Lines after the first are part of its text. [Connected apps](connectors.md) lists the apps and their actions.
 
 ## References
 
-| You type in the composer | Stored in the message as | Shown as |
+| You type in the editor | Stored in the block as | Shown as |
 | --- | --- | --- |
 | `[[` then pick a page | `page:<page-id>` | A chip with the page's current title |
 | `[[page#` then pick a section | `page:<page-id>#<heading-slug>` | A chip that opens that section |
-| `#` then pick a conversation | `channel:<channel-id>` | A chip with the conversation's current name |
+| `#` then pick a Flow | `channel:<channel-id>` | A chip with the Flow's current name |
 
-The id is the reference, so renaming a page or a conversation never breaks old messages. A reference grants nothing: a reader who cannot see the target gets no title and no link. Mentioning a page in a conversation links the page to it.
+The id is the reference, so renaming a page or a Flow never breaks existing references. A reference grants nothing: a reader who cannot see the target gets no title and no link. Mentioning a page in a Flow links the page to it.
 
 The same `page:<page-id>` and `channel:<channel-id>` written in a page's own text are shown as these chips too; the id shows again on the reference the caret is in.
 
@@ -201,8 +201,8 @@ The same `page:<page-id>` and `channel:<channel-id>` written in a page's own tex
 
 ## Limits
 
-- A message body is at most 131,072 characters.
-- A message carries at most 8 commands.
+- A block body is at most 131,072 characters.
+- A block carries at most 8 commands.
 - An instance name, a machine name, a model id and an effort are at most 160 characters; a path or repository reference at most 4,000.
 
 ## When nothing starts

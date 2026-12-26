@@ -33,9 +33,10 @@ const msg = (sequence, body, extra = {}) => ({
 });
 
 test("channel-about input, budget truncation, surrogate sanitization, request IDs, answer parsing, mangled text, and language", () => {
-  const reading = channelAboutInput({ name: "Login", summary: "Fixing login" }, [msg(1, "The login test is flaky"), msg(2, "   "), msg(3, "I will look at it", { threadSummary: { replyCount: 2 } })]);
-  assert.equal(reading.throughSequence, 3);
+  const reading = channelAboutInput({ name: "Login", summary: "Fixing login" }, [msg(1, "The login test is flaky"), msg(2, "   "), msg(3, "I will look at it", { threadSummary: { replyCount: 2 } }), msg(4, "Removed draft", { recalledAt: "2026-10-15T10:09:00.000Z" })]);
+  assert.equal(reading.throughSequence, 4);
   assert.match(reading.text, /^Name: Login\nSummary: Fixing login\n\n#1 Daniel \(person\)[\s\S]*#3 Daniel .* \(2 replies\)/u);
+  assert.equal(reading.text.includes("Removed draft"), false);
   assert.equal(channelAboutInput({ name: "Empty" }, [msg(1, "")]), null);
   assert.equal(channelAboutInput({ name: "Login" }, [msg(1, "x"), msg(2, "   ")]).throughSequence, 2);
 

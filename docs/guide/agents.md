@@ -84,7 +84,7 @@ Use this for work that is not in a repository, or that needs the exact local sta
 
 When a mention leaves something open, xMatrix decides in two steps.
 
-First it reads the task: whether work is being asked for, which repository or directory it is about, and how well each available harness suits it. Only the meaning of the message is judged here.
+First it reads the task: whether work is being asked for, which repository or directory it is about, and how well each available harness suits it. Only the meaning of the block is judged here.
 
 Then it places the work. Among the environments that can do it, it weighs fit against headroom: the machine's free CPU and memory, and how much of the provider's quota is left. An environment whose quota is used up is skipped until the quota resets.
 
@@ -141,9 +141,9 @@ A machine with automatic assignment off takes work only when someone names it, w
 
 An instance is not a process. Its memory is the harness session and its working directory, and both are kept.
 
-When an instance finishes a turn and nothing is pending, it sleeps: the process exits and its avatar turns grey. The next message addressed to it wakes it, and it continues with its session and checkout as they were.
+When an instance finishes a turn and nothing is pending, it sleeps: the process exits and its avatar turns grey. The next edit addressed to it wakes it, and it continues with its session and checkout as they were.
 
-| State | Shown as | Woken by a message |
+| State | Shown as | Woken by an edit |
 | --- | --- | --- |
 | Working | Live avatar | — |
 | Sleeping | Grey avatar | Yes |

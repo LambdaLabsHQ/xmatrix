@@ -7,9 +7,9 @@ Do not ask for a PAT in chat.
 
 Verify the connection is available for the target channel and repo. Use full
 `owner/repo` unless a default repo is known. Send only the operation authorized by
-the user as a channel message:
+the user in a Flow block:
 
-| Intent | Message body |
+| Intent | Block text |
 |---|---|
 | Subscribe to an issue or PR | `@github:subscribe:OWNER/REPO:#42` |
 | Subscribe to repo events | `@github:subscribe:OWNER/REPO all` |

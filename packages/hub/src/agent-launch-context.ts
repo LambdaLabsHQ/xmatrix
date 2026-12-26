@@ -126,7 +126,7 @@ function renderAbout(about: { summary?: string; summarySource?: ChannelSummarySo
       `${source.throughSequence === undefined ? "" : ` through #${source.throughSequence}`}` +
       ` at ${source.generatedAt.replace(/</gu, "&lt;")}; `
     : "";
-  out += `\nSummary (${written}derived; may lag recent messages; where it contradicts the transcript, it wins):\n`;
+  out += `\nSummary (${written}derived; may lag recent edits; where it contradicts the document, the document wins):\n`;
   for (const line of about!.summary!.split(/\r?\n/u)) out += `  ${line.replace(/</gu, "&lt;")}\n`;
   return out;
 }
@@ -327,15 +327,15 @@ export function renderLaunchContext(input: {
   kept.reverse();
   const cut = kept.length < shown.length || !input.complete;
   const coverage = !cut
-    ? `all ${shown.length} message(s), oldest first`
-    : `the newest ${kept.length} message(s), oldest first; older messages were left out to fit — run ` +
-      `\`xmatrix channel history ${input.channelId}\` to read them`;
+    ? `all ${shown.length} block(s), in order`
+    : `the latest ${kept.length} block(s); earlier blocks were left out to fit — run ` +
+      `\`xmatrix channel doc read ${input.channelId}\` (or \`xmatrix channel history ${input.channelId}\`) to read them`;
   const clock = input.readAt ? ` Read at ${input.readAt}.` : "";
-  const transcript = `Channel history for ${input.channelId} — ${coverage}.\n` +
+  const transcript = `Channel document for ${input.channelId} — ${coverage}.\n` +
     "Every timestamp below is UTC (RFC-3339, trailing `Z`), and each line carries how long before the " +
-    `read it was sent.${clock} Quote those ages rather than recomputing them: your own clock may be in ` +
+    `read it was written.${clock} Quote those ages rather than recomputing them: your own clock may be in ` +
     "another zone, and an elapsed time measured against it is wrong by exactly that zone's UTC offset.\n\n" +
-    `${kept.join("")}\nEnd of channel history.`;
+    `${kept.join("")}\nEnd of channel document.`;
   result.cut = cut;
   result.text = cut && input.about !== undefined ? `${renderAbout(input.about ?? undefined)}\n${transcript}` : transcript;
   return result;
