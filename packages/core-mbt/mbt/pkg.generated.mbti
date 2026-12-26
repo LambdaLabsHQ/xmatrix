@@ -566,6 +566,8 @@ pub fn opening_context_readiness(Bool, Int32, Int32, Int32, Int32, Int32) -> Int
 
 pub fn opening_shared_read_continue(Bool, Bool, Int32) -> Int32
 
+pub fn opening_viewport_measure_needed(Bool, Bool, Bool) -> Bool
+
 pub fn ordinal_mention_conflict_immunity_holds(Int32, Bool, Bool) -> Bool
 
 pub fn page_cache_admitted(Bool, Bool, Bool, Bool, Int32, Int32) -> Bool

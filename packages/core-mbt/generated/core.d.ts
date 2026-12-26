@@ -453,6 +453,10 @@ export function channel_edit_stream_surface_mode(edit_requested: MoonBit.Bool,
                                                  is_smooth_draining: MoonBit.Bool,
                                                  was_already_editing: MoonBit.Bool): MoonBit.Int;
 
+export function opening_viewport_measure_needed(can_fill_older: MoonBit.Bool,
+                                                has_measured_px: MoonBit.Bool,
+                                                guaranteed_filled: MoonBit.Bool): MoonBit.Bool;
+
 export function opening_shared_read_continue(lane_aborted: MoonBit.Bool,
                                              continue_lane: MoonBit.Bool,
                                              active_readers: MoonBit.Int): MoonBit.Int;
