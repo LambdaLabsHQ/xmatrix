@@ -352,6 +352,12 @@ export async function conversationOpened(page: Page): Promise<void> {
   await expect(page.locator(".app-message-timeline-opening-tail")).toHaveCount(0);
 }
 
+// The copy changed between Web releases. Only the loaded, error-free
+// empty Channel has this marker, unlike the picker and the error state.
+export async function expectEmptyConversation(page: Page): Promise<void> {
+  await expect(page.locator("[data-nothing-said]")).toBeVisible();
+}
+
 /* Keyset history stub shared by every spec that needs more than one page:
    `beforeSequence` is exclusive, so a request for S returns the newest page of
    messages older than S. Each requested cursor is recorded so a spec can assert
