@@ -164,6 +164,9 @@ test("docAiGatewaySigningPayload formats canonical Ed25519 and HMAC strings", ()
   for (const quiet of [
     "今天例会改到三点。",
     "谢谢，已收到。",
+    "GitHub 仓库已连接。",
+    "文档状态已更新。",
+    "Project status update: docs are ready.",
     "Typed in xMatrix",
     "Posted from ChatGPT",
     "Alpha UNIFIED",
@@ -181,6 +184,7 @@ test("docAiGatewaySigningPayload formats canonical Ed25519 and HMAC strings", ()
     "帮我读一下公司定价页",
     "帮我连接 GitHub 顺便读一下定价文档",
     "安装 Claude Code 后帮我读仓",
+    "connect Slack and read the pricing doc",
     "Please read the pricing page",
   ]) {
     assert.equal(shouldAutoAssistOrdinaryFlowMessage(active), true, `expected active for: ${active}`);

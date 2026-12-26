@@ -1140,10 +1140,13 @@ test("zero-Worker ordinary Flow past sequence 5 still routes to front-desk guida
   assert.equal(guided[0].allowStaticFallback, false);
   assert.equal(guided[1].allowStaticFallback, false);
 
-  // 1c. Plain human notes/chatter and skipFirstMessageAutoStart: true must stay completely quiet (0 AI calls, 0 credits).
+  // 1c. Plain human notes/status updates/chatter and skipFirstMessageAutoStart: true must stay completely quiet (0 AI calls, 0 credits).
   for (const [body, skip] of [
     ["今天例会改到三点。", false],
     ["谢谢，已收到。", false],
+    ["GitHub 仓库已连接。", false],
+    ["文档状态已更新。", false],
+    ["Project status update: docs are ready.", false],
     ["帮我读一下定价页", true],
   ]) {
     await dispatchProductMessageLaunches(
@@ -1207,7 +1210,8 @@ test("zero-Worker ordinary Flow past sequence 5 still routes to front-desk guida
     resolveLocale: async () => "zh",
     admit: async () => { concurrentAdmits += 1; return true; },
     replyExists: async () => false,
-    claimTurn: async (_env, key) => {
+    claimTurn: async (_env, channelId, messageId) => {
+      const key = `${channelId}:${messageId}`;
       if (claimSet.has(key)) return false;
       claimSet.add(key);
       return true;

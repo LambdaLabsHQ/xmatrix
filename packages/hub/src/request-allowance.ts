@@ -168,36 +168,39 @@ export async function takeAllowance(
 function getClaimStub(
   namespace: RequestAllowanceNamespace,
   scope: string,
-  key: string,
+  shardKey: string,
   options?: { locationHint?: DurableObjectLocationHint },
 ): RequestAllowanceStub {
   return getLocatedDurableObjectStub(
     namespace as unknown as DurableNamespaceLike<unknown, RequestAllowanceStub>,
-    `claim:${scope}:${key}`,
+    `claim:${scope}:${shardKey}`,
     options?.locationHint,
     { includeHintInName: false },
   );
 }
 
 /**
- * Atomically claims `(scope, key)` once across Worker isolates using the
- * single-threaded `RelayRequestAllowance` Durable Object.
+ * Atomically claims `claimKey` once within `(scope, shardKey)` across Worker
+ * isolates using the single-threaded `RelayRequestAllowance` Durable Object.
+ * Sharding by container (e.g. `channelId`) prevents unbounded per-message DO
+ * creation while the DO `alarm()` reclaims expired claim storage.
  */
 export async function claimAllowanceOnce(
   namespace: RequestAllowanceNamespace,
   scope: string,
-  key: string,
-  ttlMs = 24 * 60 * 60_000,
+  shardKey: string,
+  claimKey: string,
+  ttlMs = 15 * 60_000,
   options?: { locationHint?: DurableObjectLocationHint },
 ): Promise<boolean> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const stub = getClaimStub(namespace, scope, key, options);
+    const stub = getClaimStub(namespace, scope, shardKey, options);
     if (typeof stub.claimOnce !== "function") return true;
     const unanswered = new Promise<boolean>((resolve) => {
       timer = setTimeout(() => resolve(true), ALLOWANCE_ANSWER_TIMEOUT_MS);
     });
-    return await Promise.race([stub.claimOnce(key, ttlMs), unanswered]);
+    return await Promise.race([stub.claimOnce(claimKey, ttlMs), unanswered]);
   } catch (error) {
     console.warn("xMatrix request claim unavailable", { scope, error: String(error) });
     return true;
@@ -209,15 +212,16 @@ export async function claimAllowanceOnce(
 export async function releaseAllowanceClaim(
   namespace: RequestAllowanceNamespace,
   scope: string,
-  key: string,
+  shardKey: string,
+  claimKey: string,
   options?: { locationHint?: DurableObjectLocationHint },
 ): Promise<void> {
   try {
-    const stub = getClaimStub(namespace, scope, key, options);
+    const stub = getClaimStub(namespace, scope, shardKey, options);
     if (typeof stub.releaseClaim === "function") {
-      await stub.releaseClaim(key);
+      await stub.releaseClaim(claimKey);
     }
   } catch {
-    // Best-effort release; TTL bounds any leaked claim.
+    // Best-effort release; DO alarm TTL reclaims any remaining claim.
   }
 }

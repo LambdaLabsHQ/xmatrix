@@ -131,7 +131,7 @@ export async function startNewConversation(
     await summonFirstMessageHarness({ env: input.env, channelId: input.channelId, messageId: input.messageId, actorUserId: input.actorUserId, harness, ...(declaration ? { declaration } : {}), ...(input.scheduleBackground ? { scheduleBackground: input.scheduleBackground } : {}) });
   } else if (
     input.senderKind === "user"
-    && (refused === "registration_not_found" || refused === undefined)
+    && (refused === "registration_not_found" || refused === "registration_selection_unconfigured" || refused === undefined)
     && shouldAutoAssistOrdinaryFlowMessage(input.body)
   ) {
     await guide(input.env, { ...input, allowStaticFallback: refused === "registration_not_found" });

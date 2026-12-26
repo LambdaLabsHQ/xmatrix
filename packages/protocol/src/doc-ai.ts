@@ -98,6 +98,7 @@ const EXPLICIT_ASSISTANT_REQUEST_RE = new RegExp(
   [
     "(?:帮我|请帮|麻烦帮|能不能帮|可以帮|帮查|帮看|帮读|帮写|帮总结|帮整理|帮分析|帮生成|请读|请查|请总结|请整理)",
     "\\b(?:help\\s+me|can\\s+you|could\\s+you|would\\s+you|please)\\s+(?:read|check|search|summarize|list|review|inspect|find|fetch|query|look\\s+up|open|connect|install|setup|set\\s+up|configure|write|draft|explain)\\b",
+    "^\\s*(?:connect|install|setup|set\\s+up)\\b[^.!?\\n]{0,40}\\b(?:and|then)\\s+(?:read|check|search|summarize|list|review|inspect)\\b",
   ].join("|"),
   "iu",
 );
@@ -106,12 +107,13 @@ const EXPLICIT_ASSISTANT_REQUEST_RE = new RegExp(
  * Decides whether an UNMENTIONED message in a zero-Worker ordinary Flow should
  * be auto-assisted by xMatrix AI.
  *
- * Plain notes, status updates, and human-to-human acknowledgements (e.g.
- * "今天例会改到三点。", "谢谢，已收到。", "Typed in xMatrix") return `false` so
- * ordinary Flows stay quiet and never charge AI Credits unexpectedly.
+ * Plain notes, declarative status updates, and human-to-human acknowledgements
+ * (e.g. "今天例会改到三点。", "谢谢，已收到。", "GitHub 仓库已连接。",
+ * "文档状态已更新。", "Project status update: docs are ready.") return `false`
+ * so ordinary Flows stay quiet and never charge AI Credits unexpectedly.
  * Explicit setup/capability questions (free `setup_guide`) and direct help
- * requests targeting business docs/repos/connectors (which then hit the billed
- * `business` credit gate) return `true`.
+ * requests with explicit action verbs targeting business docs/repos/connectors
+ * (which then hit the billed `business` credit gate) return `true`.
  */
 export function shouldAutoAssistOrdinaryFlowMessage(body: string): boolean {
   const cleaned = body.replace(XMATRIX_AI_MENTION_RE, " ").trim();
@@ -119,7 +121,7 @@ export function shouldAutoAssistOrdinaryFlowMessage(body: string): boolean {
   if (classifyXMatrixAiFlowMode(cleaned) === "setup_guide") return true;
   const withoutHarnessNames = cleaned.replace(HARNESS_PRODUCT_NAME_RE, " ");
   if (!BUSINESS_INTENT_RE.test(withoutHarnessNames)) return false;
-  return EXPLICIT_ASSISTANT_REQUEST_RE.test(cleaned) || SETUP_INTENT_RE.test(cleaned);
+  return EXPLICIT_ASSISTANT_REQUEST_RE.test(cleaned);
 }
 
 export const DOC_AI_RESERVATION_OUTCOMES = [

@@ -82,21 +82,22 @@ interface XMatrixAiFlowDeps {
   }) => DocAiToolExecutor;
   readonly append?: typeof dispatchProductMessageAppend;
   readonly replyExists?: (env: Env, channelId: string, replyMessageId: string, actorUserId: string) => Promise<boolean>;
-  readonly claimTurn?: (env: Env, claimKey: string) => Promise<boolean>;
-  readonly releaseTurn?: (env: Env, claimKey: string) => Promise<void>;
+  readonly claimTurn?: (env: Env, channelId: string, messageId: string) => Promise<boolean>;
+  readonly releaseTurn?: (env: Env, channelId: string, messageId: string) => Promise<void>;
   readonly resolveLocale?: (env: Env, spaceId: string, actorUserId: string, body: string) => Promise<"en" | "zh">;
 }
 
 const inFlightFlowMessages = new Set<string>();
 const XMATRIX_AI_TURN_CLAIM_SCOPE = "xmatrix_ai_turn";
-const XMATRIX_AI_TURN_CLAIM_TTL_MS = 24 * 60 * 60_000;
+/** Short in-flight + retry grace window; completed replies remain deduplicated forever via PostgreSQL. */
+const XMATRIX_AI_TURN_CLAIM_TTL_MS = 15 * 60_000;
 
-function defaultClaimTurn(env: Env, claimKey: string): Promise<boolean> {
-  return claimRequestOnce(env, XMATRIX_AI_TURN_CLAIM_SCOPE, claimKey, XMATRIX_AI_TURN_CLAIM_TTL_MS);
+function defaultClaimTurn(env: Env, channelId: string, messageId: string): Promise<boolean> {
+  return claimRequestOnce(env, XMATRIX_AI_TURN_CLAIM_SCOPE, channelId, messageId, XMATRIX_AI_TURN_CLAIM_TTL_MS);
 }
 
-function defaultReleaseTurn(env: Env, claimKey: string): Promise<void> {
-  return releaseRequestClaim(env, XMATRIX_AI_TURN_CLAIM_SCOPE, claimKey);
+function defaultReleaseTurn(env: Env, channelId: string, messageId: string): Promise<void> {
+  return releaseRequestClaim(env, XMATRIX_AI_TURN_CLAIM_SCOPE, channelId, messageId);
 }
 
 async function defaultReplyExists(
@@ -261,7 +262,7 @@ export async function runXMatrixAiInFlow(
     if (await (deps.replyExists ?? defaultReplyExists)(input.env, input.channelId, replyMessageId, input.actorUserId)) {
       return { handled: true };
     }
-    const claimed = await (deps.claimTurn ?? defaultClaimTurn)(input.env, claimKey);
+    const claimed = await (deps.claimTurn ?? defaultClaimTurn)(input.env, input.channelId, input.messageId);
     if (!claimed) return { handled: true };
     acquiredDurableClaim = true;
 
@@ -413,7 +414,7 @@ export async function runXMatrixAiInFlow(
   } finally {
     inFlightFlowMessages.delete(claimKey);
     if (acquiredDurableClaim && !keepDurableClaim) {
-      await (deps.releaseTurn ?? defaultReleaseTurn)(input.env, claimKey).catch(() => undefined);
+      await (deps.releaseTurn ?? defaultReleaseTurn)(input.env, input.channelId, input.messageId).catch(() => undefined);
     }
   }
 }

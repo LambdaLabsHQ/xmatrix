@@ -75,19 +75,21 @@ export async function admitRequest(
   return await requestWait(env, rateClass, key, detail) === 0;
 }
 
-/** Atomically claims a single-flight key across Worker isolates (no-op true when unbound). */
+/** Atomically claims a single-flight key within `(scope, shardKey)` across Worker isolates (no-op true when unbound). */
 export async function claimRequestOnce(
   env: AllowanceEnv,
   scope: string,
-  key: string,
-  ttlMs = 24 * 60 * 60_000,
+  shardKey: string,
+  claimKey: string,
+  ttlMs = 15 * 60_000,
 ): Promise<boolean> {
   if (!env.RELAY_REQUEST_ALLOWANCE) return true;
   const locationHint = relayRuntimeLocationHint(env.XMATRIX_RUNTIME_LOCATION_HINT);
   return claimAllowanceOnce(
     env.RELAY_REQUEST_ALLOWANCE,
     scope,
-    key,
+    shardKey,
+    claimKey,
     ttlMs,
     locationHint ? { locationHint } : undefined,
   );
@@ -97,14 +99,16 @@ export async function claimRequestOnce(
 export async function releaseRequestClaim(
   env: AllowanceEnv,
   scope: string,
-  key: string,
+  shardKey: string,
+  claimKey: string,
 ): Promise<void> {
   if (!env.RELAY_REQUEST_ALLOWANCE) return;
   const locationHint = relayRuntimeLocationHint(env.XMATRIX_RUNTIME_LOCATION_HINT);
   await releaseAllowanceClaim(
     env.RELAY_REQUEST_ALLOWANCE,
     scope,
-    key,
+    shardKey,
+    claimKey,
     locationHint ? { locationHint } : undefined,
   );
 }
