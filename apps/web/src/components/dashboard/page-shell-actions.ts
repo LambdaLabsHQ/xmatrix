@@ -1,4 +1,5 @@
 import {
+  loneMessageReference,
   parseShareShortLink,
   type ChannelSnapshot,
   type SerializedSpace,
@@ -30,6 +31,15 @@ export function parseInternalPageLink(
   base: string,
   allowedOrigins?: readonly string[],
 ): InternalPageLink | null {
+  const bareReference = loneMessageReference(href);
+  if (bareReference?.kind === "page") {
+    return {
+      spaceKey: null,
+      pageId: bareReference.pageId,
+      ...(bareReference.blockId ? { hash: `#${bareReference.blockId}` } : {}),
+    };
+  }
+
   let url: URL;
   let currentUrl: URL;
   try {

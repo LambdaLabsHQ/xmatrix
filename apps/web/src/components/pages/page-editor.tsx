@@ -1,6 +1,9 @@
 "use client";
 
-import { EDITABLE_LINK_CLASS, activatesDocumentLink, reserveLinkPress } from "../document/document-link";
+import {
+  EDITABLE_LINK_CLASS, activatesDocumentLink, isExternalDocumentLinkProtocol,
+  isOpenableDocumentLinkProtocol, reserveLinkPress,
+} from "../document/document-link";
 import { startTransition, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from "react";
 import { ErrorSlip } from "@/components/ui/error-notice";
 import { selectionToolbarCapabilities } from "@xmatrix/core-mbt";
@@ -1150,9 +1153,11 @@ export function PageEditor(props: PageEditorProps) {
             return true;
           }
           if (current.editable && !activatesDocumentLink(event)) return true;
-          if (!["http:", "https:", "mailto:", "tel:"].includes(anchor.protocol)) return true;
+          if (!isOpenableDocumentLinkProtocol(anchor.protocol)) return true;
           if (liveRef.current.props.onOpenInternalLink?.(anchor.href)) return true;
-          window.open(anchor.href, "_blank", "noopener,noreferrer");
+          if (isExternalDocumentLinkProtocol(anchor.protocol)) {
+            window.open(anchor.href, "_blank", "noopener,noreferrer");
+          }
           return true;
         },
       },

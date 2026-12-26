@@ -32,7 +32,7 @@ export const CONNECTOR_EMBED_SCHEME = "xmatrix:connector/";
 
 /** Shared inline pill styling for `[label](xmatrix:connector/<provider>)` across Read and Edit modes. */
 export const CONNECTOR_EMBED_LINK_CLASS =
-  "inline-flex items-center rounded-[5px] bg-foreground/[0.055] px-1.5 py-[0.5px] text-[0.92em] font-medium text-foreground/85! no-underline!";
+  "inline-flex items-center rounded-[5px] bg-foreground/[0.055] px-1.5 py-[0.5px] text-[0.92em] font-medium text-foreground/85! no-underline! cursor-pointer transition-colors duration-120 motion-reduce:transition-none hover:bg-foreground/[0.09] focus-visible:bg-foreground/[0.09] focus-visible:outline-none";
 
 export function parseConnectorEmbedHref(href: string): string | null {
   return fieParseConnectorEmbedHref(href) ?? null;

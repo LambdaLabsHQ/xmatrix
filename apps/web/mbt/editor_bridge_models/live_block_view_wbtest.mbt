@@ -102,7 +102,11 @@ test "live_block_view CRDT events, dispatch doc change, click link, caret scroll
   assert_eq(view_plan_click_link(false, false, false, false, 0, true, "").action, "ignore")
   assert_eq(view_plan_click_link(false, false, false, true, 2, true, "https:").action, "consume_only")
   assert_eq(view_plan_click_link(false, false, false, true, 0, true, "https:").action, "open_link")
+  assert_eq(view_plan_click_link(false, false, false, true, 0, true, "channel:").action, "open_link")
+  assert_eq(view_plan_click_link(false, false, false, true, 0, true, "page:").action, "open_link")
+  assert_eq(view_plan_click_link(false, false, false, true, 0, true, "xmatrix:").action, "open_link")
   assert_eq(view_plan_click_link(false, false, false, true, 0, true, "javascript:").action, "consume_only")
+  assert_eq(view_plan_click_link(false, false, false, true, 0, true, "data:").action, "consume_only")
 
   let sc1 = view_plan_anchored_caret_scroll(110.0, 100.0, 50.0)
   assert_eq(sc1.should_scroll, true)
