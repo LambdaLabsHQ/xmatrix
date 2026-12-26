@@ -1,3 +1,4 @@
+import { expectDraft } from "./composer-draft";
 import { documentWindow, transaction } from "./document-range-fixture";
 import type { Locator } from "@playwright/test";
 import { expect, test } from "./fixtures";
@@ -30,20 +31,40 @@ for (const reverse of [false, true]) {
     const first = page.locator('[id="message:paragraph-1"] .rich-message');
     const last = page.locator('[id="message:paragraph-3"] .rich-message');
     const start = await caretPoint(first, 6);
-    const end = await caretPoint(last, 3);
+    // End inside a word and immediately after a space beside a working cursor.
+    const prefix = reverse ? "Echo " : "Ech";
+    const end = await caretPoint(last, prefix.length);
     const [anchor, focus] = reverse ? [end, start] as const : [start, end] as const;
     await page.mouse.move(anchor.x, anchor.y);
     await page.mouse.down();
     await page.mouse.move(focus.x, focus.y, { steps: 16 });
     await page.mouse.up();
-    const selected = "bravo\n\nCharlie delta\n\nEch";
+    const selected = ["bravo", "Charlie delta", prefix].join("\n\n");
+    const toolbar = page.locator("[data-document-range-toolbar]");
+    await expect(toolbar).toBeVisible();
+    const painted = await toolbar.evaluate(el => {
+      const box = el.getBoundingClientRect();
+      return Array.from(CSS.highlights.get("flow-cross-select") ?? [], range => {
+        if (!(range instanceof Range)) throw new Error("Expected a live text range");
+        const rect = range.getBoundingClientRect();
+        return {
+          text: range.toString(),
+          covered: rect.left < box.right && rect.right > box.left && rect.top < box.bottom && rect.bottom > box.top,
+        };
+      });
+    });
+    expect(painted.map(part => part.text).join("")).toBe(selected.replaceAll("\n\n", ""));
+    expect(painted.filter(part => part.covered)).toEqual([]);
     await page.keyboard.press("ControlOrMeta+c");
     await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(selected);
-    await transaction(page, { messages: [{ ...rows[0]!, body: "Alpha o foxtrot" }], removed: ["paragraph-2", "paragraph-3"] });
+    const remaining = "Alpha " + bodies[2]!.slice(prefix.length);
+    await transaction(page, { messages: [{ ...rows[0]!, body: remaining }], removed: ["paragraph-2", "paragraph-3"] });
     await page.keyboard.press("Backspace");
     await expect.poll(() => fixtureRequestBodies(page, "apply")).toEqual([expect.objectContaining({
       insertText: "", spans: [expect.objectContaining({ expectedText: selected, startBlockId: "paragraph-1", endBlockId: "paragraph-3" })],
     })]);
+    await expectDraft(page.locator('[id="message:paragraph-1"] [data-live-block-editor="edit"]'), remaining);
+    await expect(page.locator('[id="message:paragraph-2"], [id="message:paragraph-3"]')).toHaveCount(0);
   });
 }
 
