@@ -328,7 +328,7 @@ test("release-asset-handoff, android-release-assets, and configure-release-stora
   assert.equal(RELEASE_STORAGE["xmatrix-release-receipts"].lifecycle.rules[0].deleteObjectsTransition.condition.maxAge, 90 * 24 * 60 * 60);
 });
 
-test("prune-r2-release-assets, prune-actions-caches, and channel-release enforce retention and sampling rules", async () => {
+test("prune-r2-release-assets and prune-actions-caches enforce retention rules", async () => {
   const now = Date.parse("2026-11-13T00:00:00Z");
   const old = new Date(now - RECENT_RELEASE_MS - 1).toISOString();
   const recent = new Date(now - RECENT_RELEASE_MS + 60_000).toISOString();
@@ -392,14 +392,28 @@ test("prune-r2-release-assets, prune-actions-caches, and channel-release enforce
       [`turbo-Linux-hub-${sha("a")}`, "refs/heads/main", "superseded"],
     ],
   );
+});
 
+test("channel-release uses bounded visible document spans and never exposes Channel content", async () => {
   const chId = (i) => `08c78995-bd09-999c-6885-${String(i).padStart(12, "0")}`;
   const row = (i, count, mode = "open", title = "Confidential") => [title.padEnd(24), mode.padEnd(8), String(count).padEnd(9), "-".padEnd(24), chId(i)].join(" ");
-  const hist = Array.from({ length: 3 }, (_, i) => `2026-12-19T20:00:11Z (1m ago) #${i + 1} Member [user] [messageId=private]\n  ${i ? "secret" : "x".repeat(3100)}\n`).join("");
+  const body = "📝".repeat(8) + "x";
+  const view = {
+    text: "a".repeat(3100) + "\n" + body + "\nprivate",
+    blocks: [{ start: 0, end: 3100 }, { start: 3101, end: 3118 }, { start: 3119, end: 3126 }],
+  };
   const rows = [row(0, 4), row(1, 400), row(2, 510), row(3, 8100), row(4, 11), row(5, 16, "closed")];
   const selected = [];
-  const cli = async (args) => args[0] === "channels" ? rows.join("\n") : (selected.push(args[2]), hist);
+  const cli = async (args) => {
+    if (args[0] === "channels") return rows.join("\n");
+    const id = args[3];
+    assert.deepEqual(args, ["channel", "doc", "read", id, "--limit", "44", "--json"]);
+    assert.ok([0, 1, 2, 3, 4].some(i => id === chId(i)));
+    selected.push(id);
+    return JSON.stringify({ channelId: id, ...view });
+  };
   const shapes = await sampleChannels("abcdef01", cli);
+  assert.deepEqual(shapes[1], { count: 500, lengths: [2048, 32, 16] });
   rows.reverse();
   assert.deepEqual(await sampleChannels("abcdef01", cli), shapes);
   assert.deepEqual(selected.slice(0, 4), selected.slice(4));
@@ -407,6 +421,21 @@ test("prune-r2-release-assets, prune-actions-caches, and channel-release enforce
   await assert.rejects(sampleChannels("not-a-build", assert.fail), /build ID/u);
   await assert.rejects(sampleChannels("abcdef01", async () => row(2, 88, "closed")), /No usable/u);
 
+  const sample = raw => sampleChannels("abcdef01", async args => args[0] === "channels" ? row(0, 100) : raw);
+  await assert.rejects(sample("private content"), { message: "Invalid Channel document JSON. No performance evidence." });
+  await assert.rejects(sample(JSON.stringify({ channelId: chId(1), ...view })), /Invalid Channel document window/u);
+  const full = n => JSON.stringify({
+    channelId: chId(0), text: "x".repeat(n), blocks: Array.from({ length: n }, (_, start) => ({ start, end: start + 1 })),
+  });
+  assert.equal((await sample(full(44)))[0].lengths.length, 44);
+  await assert.rejects(sample(full(45)), /Invalid Channel document window/u);
+  for (const span of [{ start: 3126, end: 9999 }, { start: 100, end: 101 }]) {
+    await assert.rejects(sample(JSON.stringify({ channelId: chId(0), ...view, blocks: [...view.blocks, span] })),
+      /Invalid Channel document span/u);
+  }
+});
+
+test("channel-release requires enough version-specific evidence for a budget verdict", () => {
   const ver = "5.1.33-beta.8";
   const pt = { device: "phone", client: ver, receiver: "5.1.32", cache: "hit", scale: "small", samples: "1", weight: "100", p50: "1200", p95: 1200, worst: 1200, slow: 100, stalls: 1 };
   assert.equal(releaseEvidence("web", ver, [pt]).cohorts[0].status, "insufficient");
