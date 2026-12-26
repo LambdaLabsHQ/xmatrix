@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Defer automatic Channel outlines until the timeline paints
+
+On long Channels the details rail waits for the current visit to show its messages before requesting the outline. Section links can still navigate immediately and reuse the same outline as the rail.
+
+Ship beta Web through Production Release Intent. Check the held opening bundle and paginated section link browser cases. No migration is needed. Recover with a CI-validated Web revert.
+
 ## Unreleased — Bound Ask lookups when opening a Channel
 
 The Hub looks up each Ask source and its possible xMatrix AI reply by message key before checking visibility. This avoids repeated scans of a long conversation when PostgreSQL statistics lag behind new messages. Only a live AI reply in the same Channel suppresses the Ask action.

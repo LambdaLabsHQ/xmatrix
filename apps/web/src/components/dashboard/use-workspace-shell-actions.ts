@@ -7,7 +7,7 @@ import { useChannelReadCounts } from "./channel-read-counts";
 import { announceCatalogChange } from "./channel-catalog-refresh";
 import { useQueryClient } from "@tanstack/react-query";
 import {
-  AGENT_PRESETS, HUB_ROUTES, WEB_PROXY_ROUTES, agentLaunchExecutable, appViewSelectionQuery, browserPageMetadata,
+  AGENT_PRESETS, WEB_PROXY_ROUTES, agentLaunchExecutable, appViewSelectionQuery, browserPageMetadata,
   canonicalRegistrationHarness, channelVisibilityScope, crossChannelReplyRelay, decodeChannelSnapshot,
   formatChannelDocumentHash, isAppSelectionView, parseChannelDocumentHash, parseNaturalInstanceId, presenceInstanceId,
   resolveChannelSectionAddress, type AgentRegistrationDetails, type ChannelAttachment,
@@ -44,7 +44,7 @@ import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import { appAddressHref, appAddressOrigin } from "@/lib/app-address";
 import { createConversation, plannedConversation, type ConversationRequest } from "./start-conversation";
 import { isMessageSendDeadlineError } from "@/lib/relay-v2/message-send-deadline";
-import { applyChannelOpenBundleToCaches, applyOlderRegionOpenBundleToCaches, channelOutlineQueryKey } from "./channel-open-bundle-cache";
+import { applyChannelOpenBundleToCaches, applyOlderRegionOpenBundleToCaches, channelOutlineQuery } from "./channel-open-bundle-cache";
 import { channelCatalogHeadSequence } from "./channel-history-warmup";
 import { isSupersededPreviewTarget } from "./live-redex-index";
 import { fetchChannelCatalogResolve } from "./channel-catalog-query";
@@ -77,7 +77,6 @@ import {
   resolveSpaceRouteKey, spaceAppPath,
 } from "@/components/dashboard/channel-links";
 import { APP_CONNECTORS } from "@/lib/app-connectors";
-import { xmatrixHubRead } from "@/lib/query/hub-read";
 import { checkLocalHarness } from "./space-agent-setup";
 import { recordOnboardingStep } from "@/lib/onboarding-funnel";
 import { mergeChannelOutlineEntries } from "./document-heading-outline-model";
@@ -605,13 +604,9 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     };
     if (!s.hasOlderMessages && !s.loadingHistory && resolveSection()) return;
     let cancelled = false;
-    void queryClient.fetchQuery({
-      queryKey: channelOutlineQueryKey(s.authenticatedUserId ?? "anonymous", channelId),
-      staleTime: 60_000,
-      queryFn: ({ signal }) => xmatrixHubRead<ChannelOutlineResponse>({
-        hubPath: HUB_ROUTES.channel_outline(channelId), webUrl: WEB_PROXY_ROUTES.channel_outline(channelId), token: s.token ?? "", signal,
-      }).then((result) => (Array.isArray(result?.entries) ? result.entries : [])),
-    }).catch(() => []).then((serverEntries) => {
+    void queryClient.fetchQuery(
+      channelOutlineQuery(s.authenticatedUserId ?? "anonymous", channelId, s.token ?? ""),
+    ).catch(() => []).then((serverEntries) => {
       if (cancelled || s.selectedChannelIdRef.current !== channelId || window.location.hash !== liveHash || s.pendingMessageJumpRef.current) return;
       if (resolveSection(serverEntries)) return;
       clearBrowserHash();

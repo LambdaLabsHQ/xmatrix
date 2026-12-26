@@ -10,13 +10,13 @@ import { InvocationInspectorPanel } from "./invocation-inspector-panel";
 import { DocumentDetailsDrawerFrame } from "@/components/document/document-details-drawer";
 import {
   agentModelEntry, agentModelLabel, hasProviderQuotaReading, HUB_ROUTES, sameAgentRegistration, WEB_PROXY_ROUTES,
-  type ChannelOutlineResponse, type ChannelSnapshot, type ChannelSummarySource,
+  type ChannelSnapshot, type ChannelSummarySource,
   type CollaboratorReconcileResponse, type ObservabilityEvent, type SerializedAgentInstance,
   type SerializedAppConnectorChannelSubscription, type SerializedAppConnectorConnection,
   type SerializedSpace, type SerializedWorkspace,
 } from "@xmatrix/protocol";
 import { channelCatalogContentRevision } from "@/lib/relay-v2/channel-content-revision";
-import { channelOutlineQueryKey } from "./channel-open-bundle-cache";
+import { channelOutlineQuery } from "./channel-open-bundle-cache";
 import { DetailBlock } from "./workspace-admin-views";
 import { COUNT_CHIP_MATERIAL_CLASS } from "./workspace-shell-constants";
 import {
@@ -349,7 +349,7 @@ export const ChannelDetails = memo(function ChannelDetails({
   collaboratorMachines,
   webPages = [],
   channelCreating = false,
-  hasOlderMessages = true,
+  canLoadOutline,
 }: ChannelDetailsAgentControlsProps & {
   webPages?: readonly { title: string; href: string }[];
   channel: ChannelSnapshot | null;
@@ -359,7 +359,7 @@ export const ChannelDetails = memo(function ChannelDetails({
   token?: string;
   connectorRevision?: string;
   currentUserMemberId: string;
-  currentUserId?: string;
+  currentUserId: string;
   timelineScrollRef?: React.RefObject<HTMLDivElement | null>;
   onRunChannelCommand?: (body: string) => void;
   onManageApps: () => void;
@@ -377,7 +377,7 @@ export const ChannelDetails = memo(function ChannelDetails({
   canEditCollaborators?: boolean;
   collaboratorMachines?: readonly { readonly id?: string; readonly machineId?: string; readonly name?: string; readonly displayName?: string }[];
   channelCreating?: boolean;
-  hasOlderMessages?: boolean;
+  canLoadOutline: boolean;
 }) {
   const channel = useChannelForDetails(catalogChannel);
   const { entry: activeInvocation, close: closeInvocation } = useActiveInvocationInspector();
@@ -527,20 +527,14 @@ export const ChannelDetails = memo(function ChannelDetails({
     token,
   ]);
 
-  const channelOutlineQuery = useQuery({
-    queryKey: channelOutlineQueryKey(currentUserMemberId || "anonymous", channelId ?? ""),
-    enabled: Boolean(channelId && !runsOnlyOverlay && !channelCreating && hasOlderMessages),
-    staleTime: 60_000, retry: false,
-    queryFn: ({ signal }) => xmatrixHubRead<ChannelOutlineResponse>({
-      hubPath: HUB_ROUTES.channel_outline(channelId!),
-      webUrl: WEB_PROXY_ROUTES.channel_outline(channelId!),
-      token: token ?? "",
-      signal,
-    }).then((r) => (Array.isArray(r?.entries) ? r.entries : [])),
+  const outlineQuery = useQuery({
+    ...channelOutlineQuery(currentUserId, channelId ?? "", token ?? ""),
+    enabled: Boolean(channelId && !runsOnlyOverlay && !channelCreating && canLoadOutline),
+    retry: false,
   });
   const channelOutlineEntries = useMemo(
-    () => mergeChannelOutlineEntries(channelOutlineQuery.data, timeline ?? [], (row) => messageAnchorId(row as TimelineItem)),
-    [channelOutlineQuery.data, timeline],
+    () => mergeChannelOutlineEntries(outlineQuery.data, timeline ?? [], (row) => messageAnchorId(row as TimelineItem)),
+    [outlineQuery.data, timeline],
   );
   const timelineRowsByAnchorId = useMemo(() => {
     const map = new Map<string, TimelineItem>();

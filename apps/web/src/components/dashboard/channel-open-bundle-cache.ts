@@ -35,6 +35,7 @@ import { pageRecentDiffBaselinePrefetchOptions, pageRevisionQuery } from "@/lib/
 import type { PersistedChannelOpenBundle } from "@/lib/relay-v2/product-tail-cache";
 import type { QueryClient } from "@tanstack/react-query";
 import {
+  HUB_ROUTES, WEB_PROXY_ROUTES, type ChannelOutlineResponse,
   deriveOpeningInlineMemoryRequirements,
   isLiveOverviewTimeline,
   isSpaceLiveSourceMetadata,
@@ -61,6 +62,7 @@ import {
   PRIVATE_CONNECTOR_RESULT_PREFETCH_TIMEOUT_MS,
   privateConnectorResultQueryKey,
 } from "@/lib/private-connector-result";
+import { xmatrixHubRead } from "@/lib/query/hub-read";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 
 export interface OpeningFrameVersionBound {
@@ -185,6 +187,18 @@ export function channelEvaluationTracesQueryKey(userId: string, channelId: strin
 
 export function channelOutlineQueryKey(userId: string, channelId: string) {
   return xmatrixQueryKeys.domain({ userId }, "channel-outline", [channelId]);
+}
+
+// The details rail, section navigation and bundle seeds share the authenticated
+// user key. A Channel membership ID is a different cache namespace.
+export function channelOutlineQuery(userId: string, channelId: string, token: string) {
+  return {
+    queryKey: channelOutlineQueryKey(userId, channelId),
+    staleTime: BUNDLE_SIDECAR_TTL_MS,
+    queryFn: ({ signal }: { signal: AbortSignal }) => xmatrixHubRead<ChannelOutlineResponse>({
+      hubPath: HUB_ROUTES.channel_outline(channelId), webUrl: WEB_PROXY_ROUTES.channel_outline(channelId), token, signal,
+    }).then((result) => (Array.isArray(result?.entries) ? result.entries : [])),
+  };
 }
 
 function channelSidecarRevisionKey(userId: string, channelId: string) {
