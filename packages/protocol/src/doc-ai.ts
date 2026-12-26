@@ -42,12 +42,10 @@ export const DOC_AI_RESERVATION_OUTCOMES = [
 ] as const;
 export type DocAiReservationOutcome = (typeof DOC_AI_RESERVATION_OUTCOMES)[number];
 
-export const DOC_AI_CREDIT_ERROR_CODES = [
-  "ai_trial_exhausted",
-  "ai_business_required",
-  "ai_credits_exhausted",
-] as const;
-export type DocAiCreditErrorCode = (typeof DOC_AI_CREDIT_ERROR_CODES)[number];
+export type DocAiCreditErrorCode =
+  | "ai_trial_exhausted"
+  | "ai_business_required"
+  | "ai_credits_exhausted";
 
 export const DOC_AI_STOP_REASONS = [
   "end_turn",
@@ -432,10 +430,6 @@ export function isDocAiTaskKind(value: unknown): value is DocAiTaskKind {
 
 export function isDocAiCreditPool(value: unknown): value is DocAiCreditPool {
   return typeof value === "string" && (DOC_AI_POOLS as readonly string[]).includes(value);
-}
-
-export function isDocAiCreditErrorCode(value: unknown): value is DocAiCreditErrorCode {
-  return typeof value === "string" && (DOC_AI_CREDIT_ERROR_CODES as readonly string[]).includes(value);
 }
 
 export function isDocAiStopReason(value: unknown): value is DocAiStopReason {
