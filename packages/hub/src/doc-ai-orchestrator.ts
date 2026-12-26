@@ -16,6 +16,8 @@ import {
   DOC_AI_DEFAULT_MAX_TASK_CREDITS,
   DOC_AI_HARD_MAX_TASK_CREDITS,
   DOC_AI_MAX_TOOL_STEPS,
+  DOC_AI_SETUP_TOOL_DEFINITIONS,
+  DOC_AI_SETUP_TOOL_NAMES,
   DOC_AI_TOOL_DEFINITIONS,
   type DocAiFinalizeResult,
   type DocAiGatewayMessage,
@@ -96,23 +98,45 @@ export async function prepareDocAiTurn(input: DocAiTurnExecutionInput): Promise<
     );
   }
 
-  const { reserveCredits, maxTaskCapCredits } = resolveDocAiTaskBudget(input.request);
-  const reservation = await input.ledger.reserve({
-    requestId: input.requestId,
-    commandId: input.commandId,
-    spaceId: input.spaceId,
-    ownerUserId: input.ownerUserId,
-    actorUserId: input.actorUserId,
-    tier: input.request.tier,
-    reserveCredits,
-    maxTaskCapCredits,
-    allowPartial: input.request.maxCredits === undefined,
-  });
-  if (reservation.replayed) {
-    throw new ControlError("idempotency_conflict", 409, "This Document AI turn was already submitted");
+  const isSetupGuide = input.request.taskKind === "setup_guide";
+  if (isSetupGuide && input.request.tier !== "auto") {
+    throw new ControlError("invalid_doc_ai_request", 400, "Setup guide mode only supports tier=auto");
   }
 
-  const maxSteps = Math.max(1, Math.min(DOC_AI_MAX_TOOL_STEPS, input.maxToolSteps ?? DOC_AI_MAX_TOOL_STEPS));
+  let reservation: DocAiReserveResult;
+  let maxTaskCapCredits: number;
+  if (isSetupGuide) {
+    maxTaskCapCredits = 0;
+    reservation = {
+      reservationId: `setup:${input.requestId}`,
+      plan: "free",
+      tier: "auto",
+      pool: "trial",
+      reservedCredits: 0,
+      remainingCredits: 0,
+    };
+  } else {
+    const budget = resolveDocAiTaskBudget(input.request);
+    maxTaskCapCredits = budget.maxTaskCapCredits;
+    reservation = await input.ledger.reserve({
+      requestId: input.requestId,
+      commandId: input.commandId,
+      spaceId: input.spaceId,
+      ownerUserId: input.ownerUserId,
+      actorUserId: input.actorUserId,
+      tier: input.request.tier,
+      reserveCredits: budget.reserveCredits,
+      maxTaskCapCredits,
+      allowPartial: input.request.maxCredits === undefined,
+    });
+    if (reservation.replayed) {
+      throw new ControlError("idempotency_conflict", 409, "This Document AI turn was already submitted");
+    }
+  }
+
+  const maxStepCap = isSetupGuide ? 4 : DOC_AI_MAX_TOOL_STEPS;
+  const maxSteps = Math.max(1, Math.min(maxStepCap, input.maxToolSteps ?? maxStepCap));
+  const advertisedTools = isSetupGuide ? DOC_AI_SETUP_TOOL_DEFINITIONS : DOC_AI_TOOL_DEFINITIONS;
 
   async function* stream(): AsyncGenerator<DocAiTurnEvent> {
     const startedAt = Date.now();
@@ -145,8 +169,10 @@ export async function prepareDocAiTurn(input: DocAiTurnExecutionInput): Promise<
           break;
         }
 
-        const remainingBudget = Math.max(0, reservation.reservedCredits - totalCreditsCharged);
-        if (remainingBudget <= 0) {
+        const remainingBudget = isSetupGuide
+          ? 0
+          : Math.max(0, reservation.reservedCredits - totalCreditsCharged);
+        if (!isSetupGuide && remainingBudget <= 0) {
           stopReason = "budget_cap";
           break;
         }
@@ -180,7 +206,7 @@ export async function prepareDocAiTurn(input: DocAiTurnExecutionInput): Promise<
               pool: reservation.pool,
             },
             messages,
-            tools: DOC_AI_TOOL_DEFINITIONS,
+            tools: advertisedTools,
             cacheKey,
             contextHints: {
               cacheKey,
@@ -258,7 +284,13 @@ export async function prepareDocAiTurn(input: DocAiTurnExecutionInput): Promise<
           }
           totalToolCalls += 1;
           yield { type: "tool_start", callId: call.id, name: call.name };
-          const toolResult = await input.executeTool(call.name, call.arguments);
+          const toolResult = isSetupGuide && !DOC_AI_SETUP_TOOL_NAMES.has(call.name)
+            ? {
+                ok: false,
+                summary: `Tool \`${call.name}\` is not allowed in setup mode`,
+                content: JSON.stringify({ ok: false, code: "tool_not_allowed", error: "Tool is not allowed in setup mode" }),
+              }
+            : await input.executeTool(call.name, call.arguments);
           if (toolResult.pageEdit) pageEdits.push(toolResult.pageEdit);
           yield {
             type: "tool_result",
@@ -303,16 +335,25 @@ export async function prepareDocAiTurn(input: DocAiTurnExecutionInput): Promise<
         };
       }
     } finally {
-      const settlement = {
-        requestId: `${input.requestId}:finalize`,
-        spaceId: input.spaceId,
-        reservationId: reservation.reservationId,
-        actualCreditsCharged: totalCreditsCharged,
-        outcome,
-      };
-      // The ledger replays an existing settlement if the commit acknowledgement
-      // was lost. Never report an inferred charge or refund as a confirmed one.
-      settled = await input.ledger.finalize(settlement).catch(() => input.ledger.finalize(settlement));
+      if (isSetupGuide) {
+        settled = {
+          settledCredits: 0,
+          refundedCredits: 0,
+          remainingCredits: 0,
+          replayed: false,
+        };
+      } else {
+        const settlement = {
+          requestId: `${input.requestId}:finalize`,
+          spaceId: input.spaceId,
+          reservationId: reservation.reservationId,
+          actualCreditsCharged: totalCreditsCharged,
+          outcome,
+        };
+        // The ledger replays an existing settlement if the commit acknowledgement
+        // was lost. Never report an inferred charge or refund as a confirmed one.
+        settled = await input.ledger.finalize(settlement).catch(() => input.ledger.finalize(settlement));
+      }
     }
 
     input.onTelemetry?.({
