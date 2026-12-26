@@ -1140,7 +1140,7 @@ async function prepareEditedCandidate(
   input: {
     spaceId: string; channelId: string; messageId: string; actor: MessagePrincipal; candidate: Record<string, unknown>;
     expectedEntityVersion: number; family: "edit-message" | "message-rich-reply-app-metadata"; incomingBody: unknown;
-    baseBody?: string; fold?: unknown; actorSnapshot?: Record<string, unknown>; appMetadata?: unknown; replyToMessageId?: unknown;
+    liveAuthors?: readonly unknown[]; baseBody?: string; fold?: unknown; actorSnapshot?: Record<string, unknown>; appMetadata?: unknown; replyToMessageId?: unknown;
   },
 ) {
   const { spaceId, channelId, messageId, actor, candidate, expectedEntityVersion, family, actorSnapshot } = input;
@@ -1197,6 +1197,7 @@ async function prepareEditedCandidate(
       hasReplyToMessageId: input.replyToMessageId !== undefined, replyToMessageId: input.replyToMessageId,
       hasAppMetadata: input.appMetadata !== undefined,
       sanitizedIncomingAppMetadata: incomingAppMetaRec ? stripCallerWorkTargetMetadata(incomingAppMetaRec) : input.appMetadata,
+      liveAuthors: input.liveAuthors, senderKind: candidate.senderKind, senderId: candidate.senderId,
       foldAction, normalizedFold, bodyChanged: bundle.body !== body,
       editStart: bundle.body !== body ? commonAffixLengths(bundle.body, body).prefix : 0,
       revisionsFlagEnabled: isBlockRevisionsEnabled(env, spaceId),
@@ -1264,6 +1265,7 @@ export async function postgresMessageMutation(
         const preparedEdit = await prepareEditedCandidate(env, {
           spaceId, channelId, messageId, actor, candidate, expectedEntityVersion, family,
           incomingBody: input.body ?? input.voiceTranscript,
+          ...(input.skipYjsSync === true && Array.isArray(input.liveAuthors) ? { liveAuthors: input.liveAuthors } : {}),
           ...(effectiveBaseBody !== undefined ? { baseBody: effectiveBaseBody } : {}),
           ...(input.fold !== undefined ? { fold: input.fold } : {}),
           ...(actorSnapshot ? { actorSnapshot } : {}),

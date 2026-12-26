@@ -266,6 +266,7 @@ export const BlockAuthorGutter = memo(function BlockAuthorGutter({
             data-testid="block-author-popover"
             className="px-2.5 py-1.5 text-[11px] leading-[1.35]"
           >
+            <div className="text-muted-foreground">{authors.length > 1 ? "Paragraph authors" : "Paragraph author"}</div>
             <div className="font-semibold text-foreground break-words">{allNames}</div>
             {(fullTimeText || meta) && (
               <div className="mt-0.5 text-muted-foreground tabular-nums">

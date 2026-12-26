@@ -243,6 +243,7 @@ export type TimelineItem = {
   threadReplies?: ThreadReplyPreview[];
   editedAt?: string;
   editedBy?: MessageSender;
+  paragraphCoauthors?: ChannelMessage["paragraphCoauthors"];
   previousBody?: string;
   entityVersion?: number;
   recalledAt?: string;

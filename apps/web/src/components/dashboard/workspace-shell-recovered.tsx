@@ -774,6 +774,7 @@ export function buildTimeline(
           : threadReplyParticipantsForChannel(threadChannel, threadMessages),
         editedAt: message.editedAt,
         editedBy: message.editedBy,
+        paragraphCoauthors: message.paragraphCoauthors,
         ...(message.previousBody !== undefined ? { previousBody: message.previousBody } : {}),
         ...(message.entityVersion !== undefined ? { entityVersion: message.entityVersion } : {}),
         recalledAt: message.recalledAt,
