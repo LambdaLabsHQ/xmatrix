@@ -939,7 +939,7 @@ export const MessageTimeline = memo(function MessageTimeline(props: Parameters<t
                     className="xmatrix-app fixed z-[var(--z-popover)] -translate-x-1/2"
                     style={{
                       left: `clamp(64px, ${rangeComment.x}px, 100vw - 64px)`,
-                      top: Math.max(8, rangeComment.y - 52),
+                      top: rangeComment.toolbarTop,
                     }}
                   >
                     <SelectionToolbarPopover primaryAction={{
