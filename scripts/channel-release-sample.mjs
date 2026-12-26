@@ -11,7 +11,29 @@ const bySeed = (seed, id) => createHash("sha256").update(seed + ":" + id).digest
 // The CLI uses an eight-character MODE column. Reject ambiguous rows
 // (e.g. a Channel named "open 234" with a real closed MODE).
 const row = /^.{24,} open {5}([0-9]+) +.+ ([a-f0-9-]{36})$/u;
-const marker = /^\d{4}-\d\d-\d\dT[^\n]+?\s+#\d+\s+[^\n]*?\[messageId=[^\n]+\n/gmu;
+const tailLimit = 44;
+
+// Activity headers change with the CLI. The document view supplies UTF-16
+// offsets for visible blocks, excluding deleted content and activity.
+function documentLengths(raw, id) {
+  let view;
+  try {
+    view = JSON.parse(raw);
+  } catch {
+    // A native JSON error may quote private Channel text.
+    throw new Error("Invalid Channel document JSON. No performance evidence.");
+  }
+  if (view?.channelId !== id || typeof view.text !== "string" || !Array.isArray(view.blocks)
+    || view.blocks.length > tailLimit) throw new Error("Invalid Channel document window.");
+  return view.blocks.map((block, index) => {
+    const { start, end } = block ?? {};
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || end < start
+      || start < (index ? view.blocks[index - 1].end : 0) || end > view.text.length) {
+      throw new Error("Invalid Channel document span.");
+    }
+    return Math.min(2048, Math.max(16, 16 * Math.ceil((end - start) / 16)));
+  });
+}
 
 async function read(args) {
   try {
@@ -36,12 +58,11 @@ export async function sampleChannels(seed, cli = read) {
   for (const bucket of buckets) {
     bucket.sort((a, b) => a.order.localeCompare(b.order));
     for (const { id, count } of bucket.slice(0, 3)) {
-      const tail = await cli(["channel", "history", id, "--limit", "44"]);
-      const lengths = tail.split(marker).slice(1).slice(-44)
-        .map(body => Math.min(2048, Math.max(16, 16 * Math.ceil(body.trim().length / 16))));
+      const tail = await cli(["channel", "doc", "read", id, "--limit", String(tailLimit), "--json"]);
+      const lengths = documentLengths(tail, id);
       if (lengths.length < 3 || lengths.length > count) continue;
       // Keep a representative sequence head for long histories.
-      shapes.push({ count: count <= 44 ? count : bounds.find(n => n >= count && Number.isFinite(n)) ?? 50_000, lengths });
+      shapes.push({ count: count <= tailLimit ? count : bounds.find(n => n >= count && Number.isFinite(n)) ?? 50_000, lengths });
       break;
     }
   }
