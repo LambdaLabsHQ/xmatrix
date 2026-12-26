@@ -67,6 +67,20 @@ test("Stripe billing rotation enforces complete live config and rejects test key
   ]) {
     assertFailsRedacted({ ...billing, ...override }, [], /production billing/);
   }
+  const businessPrices = {
+    STRIPE_BUSINESS_MONTHLY_PRICE_ID: "price_fixtureBusinessMonthly",
+    STRIPE_BUSINESS_ANNUAL_PRICE_ID: "price_fixtureBusinessAnnual",
+  };
+  assertCompleteGroup(businessPrices, {
+    extraBase: billing,
+    wire: true,
+    pattern: /production billing/,
+    invalidOverrides: [
+      { STRIPE_BUSINESS_MONTHLY_PRICE_ID: "prod_fixtureBusiness" },
+      { STRIPE_BUSINESS_ANNUAL_PRICE_ID: "price_fixtureBusinessAnnual " },
+    ],
+  });
+  assertFailsRedacted(businessPrices, Object.values(businessPrices), /production billing/);
 });
 
 test("OAuth connector pairs, Sentry integration, Google sign-in/Picker, and URL/whitespace guards", () => {
