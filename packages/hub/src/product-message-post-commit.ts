@@ -3,7 +3,7 @@ import { connectorEditShouldReplay, hasNornRunLine } from "@xmatrix/core-mbt";
 import { ControlError, firstMessageSummonId, lostBeforeCommit, PostgresPageRepository } from "@xmatrix/db";
 import {
   createInstanceMentions, extractCollaboratorDeclarationBlocks,
-  filterOperationalMentions, hasBirthplaceDeclarationCandidates, hasRetiredAgentLaunchMention,
+  filterOperationalMentions, hasBirthplaceDeclarationCandidates, hasRetiredAgentLaunchMention, hasXMatrixAiMention,
   isAutoLaunchSummonText, isAutoSummonCandidateBody, isXDurableAction,
   pageReferencesIn, pageShortIdReferencesIn,
   parseAutoLaunchMentions, parseConnectorActionCommand, parseHarnessCapabilityMentions, parseMessageInteraction,
@@ -50,6 +50,7 @@ export { publishLaunchRejectionNotices, unconfirmedLaunchNoticeBody, type Launch
 import { recordAgentLaunchFirstReply } from "./runtime-repository";
 import { captureServerErrorDiagnostic } from "./server-error-diagnostic";
 import type { Env } from "./types";
+import { runXMatrixAiInFlow } from "./xmatrix-ai-flow";
 
 export const LAUNCH_DATABASE_RETRY_DELAYS_MS = [1_000, 3_000] as const;
 export type ProductMessagePostCommitEnv = ProductAgentMentionAuthorityEnv & Env;
@@ -200,9 +201,10 @@ export async function dispatchProductMessageLaunches(
       workTargetMode: input.workTarget?.mode ?? "none", isAutoSummonCandidate: isAutoSummonCandidateBody(input.body),
     }))) as { earlyReturn: boolean; returnValue?: boolean; checkWelcome?: boolean; autoSummon?: boolean; askAction?: boolean };
     if (fb.earlyReturn) return Boolean(fb.returnValue);
-    if (fb.checkWelcome && await (dispatch.welcome ?? isOwnWelcomeConversation)(input.channelId, input.actorUserId)) {
+    const invokedXMatrixAi = input.senderKind === "user" && hasXMatrixAiMention(input.body);
+    if (!invokedXMatrixAi && fb.checkWelcome && await (dispatch.welcome ?? isOwnWelcomeConversation)(input.channelId, input.actorUserId)) {
       await (dispatch.agentless ?? guideAgentlessMessage)(input.env, { channelId: input.channelId, messageId: input.messageId, body: input.body, actorUserId: input.actorUserId });
-    } else if (fb.autoSummon) await (dispatch.newConversation ?? startNewConversation)(input);
+    } else if (!invokedXMatrixAi && fb.autoSummon) await (dispatch.newConversation ?? startNewConversation)(input);
     if (fb.askAction) await messageAskAction(input);
     return false;
   } catch (error) {
@@ -263,7 +265,17 @@ export async function dispatchProductMessagePostCommit(input: ProductMessagePost
   }
   scheduleRestingWake(tasks, input);
   if (plan.inlineCollab) tasks.push(reconcileInlineCollaboratorBlockDelta({ previousBody: "", body: input.body, port: createChannelCollaboratorReconcilePort({ env: input.env as Env, channelId: input.channelId, actorUserId: input.actorUserId, requestId: `msg:${input.messageId}` }) }).catch(e => logFail("post_commit.inline_collaborators", input, e)));
-  await dispatchProductMessageLaunches(input);
+  const invokedXMatrixAi = input.senderKind === "user" && hasXMatrixAiMention(input.body);
+  if (invokedXMatrixAi) {
+    tasks.push(runXMatrixAiInFlow({
+      env: input.env,
+      channelId: input.channelId,
+      messageId: input.messageId,
+      body: input.body,
+      actorUserId: input.actorUserId,
+    }).catch(e => logFail("post_commit.xmatrix_ai", input, e)));
+  }
+  await dispatchProductMessageLaunches(invokedXMatrixAi ? { ...input, skipFirstMessageAutoStart: true } : input);
   if (input.scheduleBackground) { try { input.scheduleBackground(Promise.all(sideTasks)); } catch { tasks.push(...sideTasks); } } else tasks.push(...sideTasks);
   await Promise.all(tasks);
   return { refusals };
