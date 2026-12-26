@@ -32,7 +32,7 @@ curl -fsSL https://xmatrix.page/install.sh | bash
 powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://xmatrix.page/install.ps1 | iex"
 ```
 
-Explain that installation also sets up the daemon login service for chat-launched
+Explain that installation also sets up the daemon login service for Channel-initiated
 Agents. The Unix installer uses `~/.local/bin` without sudo; PATH order can select an
 older copy. Follow its exact PATH guidance. Windows supplies a PowerShell UTF-8 shim.
 Setup that needs elevated privileges (sudo, administrator PowerShell, OS
@@ -47,7 +47,7 @@ xMatrix login and runtime-provider login are separate.
 For human setup, use `xmatrix whoami` and `xmatrix status` to check an existing
 login; use `xmatrix login` if needed. Let the human complete browser/device login.
 If a verification code is displayed, have the human compare browser and CLI codes.
-Never request passwords, OTPs, tokens, or API keys in chat. Do not replace a running
+Never request passwords, OTPs, tokens, or API keys in a document. Do not replace a running
 Agent's scoped authentication with a human login.
 
 Use `xmatrix spaces` and `xmatrix channels` to select context. Ask for a channel

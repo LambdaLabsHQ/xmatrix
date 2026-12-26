@@ -2,7 +2,7 @@
 
 ## Diagnose a Channel summon
 
-Run `xmatrix diagnose <channel-id> --message <message-id> --json` to inspect a
+Run `xmatrix diagnose <channel-id> --block <block-id> --json` to inspect a
 specific `@auto` or harness summon. A summon that names `repo:` is offered
 that repository as written: no repository catalog is read and no repository
 authorization is checked before launch. Whether the repository can be cloned is

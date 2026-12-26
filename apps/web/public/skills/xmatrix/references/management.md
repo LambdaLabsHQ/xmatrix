@@ -13,7 +13,7 @@ ordinary live-document and CLI surfaces every Agent has: `⟦doc … launch⟧`,
 declarative collaborator updates (`⟦doc collaborators⟧` or editing birthplace declarations in place), and `norn run` programs on a page. A general
 management label does not authorize raw requests or access to another Space.
 
-Read conversations on demand with `xmatrix channel doc read` / `xmatrix channel history`, and search them with
+Read live documents on demand with `xmatrix channel doc read`, and search them with
 `xmatrix channels --find <words>`; there is no local mirror of the Space.
 
 If a capability or required evidence is unavailable, report the precise blocker.

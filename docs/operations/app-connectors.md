@@ -490,8 +490,8 @@ original; `--json` returns its result object. Its Human owner sees a protected W
 invocation parameters. A mode must be chosen explicitly; old bare CLI calls
 fail before publishing anything.
 
-The same modes work for other installed connector read actions. Sending a
-search/read command with `xmatrix send` keeps its normal public result receipt
+The same modes work for other installed connector read actions. Writing a
+search/read command in a Channel document keeps its normal public result receipt
 and execution-history excerpt.
 
 Gmail calls go through Composio on the shared project key, which the operator

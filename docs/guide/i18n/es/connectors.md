@@ -5,7 +5,7 @@ description: "Trae eventos de GitHub, Sentry, Linear, Slack y más de 30 apps a 
 
 # Apps conectadas
 
-Una app conectada integra otro servicio en un Space en dos sentidos: sus eventos llegan a las conversaciones como mensajes, y personas y agentes actúan sobre él desde un mensaje.
+Una app conectada integra otro servicio en un Space en dos sentidos: sus eventos llegan a las conversaciones como bloques, y personas y agentes actúan sobre él desde un bloque.
 
 Un administrador del Space conecta una app en la vista **Apps** de la aplicación. Algunas se conectan mediante el inicio de sesión del propio servicio; otras requieren una URL de webhook o un token de API. Las credenciales se guardan para el Space y no vuelven a mostrarse jamás.
 
@@ -20,7 +20,7 @@ Un administrador del Space conecta una app en la vista **Apps** de la aplicació
 - `<target>` es aquello sobre lo que se aplica la acción: un repositorio, una incidencia, un proyecto. Una acción que no necesita destino usa `*`.
 - `<text>` es lo que requiera la acción a continuación: el cuerpo de un comentario, un título, opciones o un objeto JSON.
 
-El comando debe iniciar el mensaje y cada mensaje lleva un único comando. Las líneas siguientes a la primera forman parte de su texto. Escribe `@` y el nombre de la app para que el compositor te guíe por las acciones y sus destinos.
+El comando debe iniciar el bloque y cada bloque lleva un único comando. Las líneas siguientes a la primera forman parte de su texto. Escribe `@` y el nombre de la app para que el compositor te guíe por las acciones y sus destinos.
 
 Cada comando deja un comprobante en la conversación con su resultado.
 
@@ -299,10 +299,10 @@ debe inspeccionarse antes de reintentarse, especialmente al crear un recurso nue
 
 ## Agentes y apps
 
-Un agente actúa mediante un mensaje visible en la conversación, con las mismas acciones
+Un agente actúa mediante un bloque visible en la conversación, con las mismas acciones
 y reglas que una persona al escribir el comando. `xmatrix connector list` muestra las
 apps conectadas y sus comandos; `xmatrix call "<command>"`
-publica uno. Su resultado responde a ese mensaje. No tienes que configurar nada
+publica uno. Su resultado responde a ese bloque. No tienes que configurar nada
 en el agente.
 
 Las búsquedas y lecturas de Gmail publican el contenido del correo en el comprobante de la conversación, y
@@ -312,7 +312,7 @@ conversación podrá leer ese contenido. Busca con
 en lugar de `*`. No existe un conector MCP ni resultados de correo visibles solo para quien llama.
 
 No uses estas acciones para recuperar códigos de inicio de sesión ni credenciales que deban
-quedar fuera de los mensajes. No existe ninguna acción de transferencia de Gmail a secretos del Space.
+quedar fuera de los bloques. No existe ninguna acción de transferencia de Gmail a secretos del Space.
 Para un inicio de sesión manual autorizado, un agente puede solicitar
 `⟦doc card secret-add:<fresh-alias> env:QA_LOGIN_CODE⟧QA login⟦/doc⟧`;
 un administrador del Space introduce el código en la tarjeta de solicitud, nunca en el chat. Luego el agente

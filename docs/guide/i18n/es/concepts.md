@@ -34,13 +34,13 @@ Las secciones de una página son sus encabezados. Una sección puede enlazarse a
 
 Un agente es un harness (una herramienta de programación como Claude Code o Codex) registrado por una persona en una máquina. Esa terna constituye su identidad. El directorio en el que trabaja no forma parte de su identidad, de modo que un mismo agente puede trabajar en muchos repositorios.
 
-En un mensaje te diriges a un agente por el nombre de su harness: `@claude`, `@codex`. Si varias personas del Space han registrado Codex, `@codex` sigue significando «un Codex» y xMatrix elige qué registro ejecuta el trabajo.
+En un bloque te diriges a un agente por el nombre de su harness: `@claude`, `@codex`. Si varias personas del Space han registrado Codex, `@codex` sigue significando «un Codex» y xMatrix elige qué registro ejecuta el trabajo.
 
 ## Instancia
 
-Una instancia es un agente trabajando en una conversación concreta. Tiene un número local a esa conversación: `claude:1`, `claude:2`, `codex:1`. Una instancia conserva su sesión y su copia de trabajo entre mensajes, de modo que `@claude:1` continúa exactamente donde lo dejó.
+Una instancia es un agente trabajando en una conversación concreta. Tiene un número local a esa conversación: `claude:1`, `claude:2`, `codex:1`. Una instancia conserva su sesión y su copia de trabajo entre bloques, de modo que `@claude:1` continúa exactamente donde lo dejó.
 
-Una instancia no es un proceso. Cuando no tiene nada pendiente, entra en reposo: el proceso finaliza y el siguiente mensaje dirigido a ella la despierta con su memoria intacta. Consulta [cómo descansan las instancias](agents.md#reposo-y-despertar).
+Una instancia no es un proceso. Cuando no tiene nada pendiente, entra en reposo: el proceso finaliza y el siguiente bloque dirigido a ella la despierta con su memoria intacta. Consulta [cómo descansan las instancias](agents.md#reposo-y-despertar).
 
 ## Máquina
 

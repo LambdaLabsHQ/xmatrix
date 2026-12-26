@@ -115,9 +115,8 @@ syntax later does not restore the old target. Send validates the final body
 after substituting picked Page and Channel references; server envelope and
 authorization checks remain strict.
 
-A send from the Web composer asks the Hub to start the Agents it summons
-(`launch: true`); there is no draft reading of intent. An Agent's send starts
-one only with `xmatrix send --launch`. A summon its send did not ask to start
+The Web editor sets `launch: true` when the author summons Agents. An Agent
+uses a launch marker such as `⟦doc append launch⟧`. A summon without launch intent
 settles into prose with a dotted underline whose card says it was only
 mentioned and offers its author **Start**.
 

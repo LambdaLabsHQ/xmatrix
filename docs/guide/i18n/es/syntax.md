@@ -1,17 +1,17 @@
 ---
 title: "Sintaxis de @menciones para agentes de código · xMatrix"
-description: "Referencia de mensajes de xMatrix: inicia Claude Code o Codex con una @mención, elige repo, modelo y esfuerzo, y detén, reinicia o traspasa agentes."
+description: "Referencia de bloques de xMatrix: inicia Claude Code o Codex con una @mención, elige repo, modelo y esfuerzo, y detén, reinicia o traspasa agentes."
 ---
 
-# Sintaxis de mensajes
+# Sintaxis del documento
 
-Todo lo que le pides a xMatrix es un mensaje normal. No hay formularios ocultos: lo que escribes es lo que se guarda, y el servidor lee el mismo texto que ves. El compositor completa todo automáticamente cuando escribes `@`, `#` o `[[`, así que rara vez tendrás que memorizarlo. Esta página es la referencia completa.
+En xMatrix, las instrucciones se escriben en el documento vivo del canal. No hay formularios ocultos: lo que escribes es lo que se guarda, y el servidor lee el mismo texto que ves. El compositor completa todo automáticamente cuando escribes `@`, `#` o `[[`, así que rara vez tendrás que memorizarlo. Esta página es la referencia completa.
 
 ## De un vistazo
 
 | Lo que escribes | Qué ocurre |
 | --- | --- |
-| `@claude corrige el test que falla` | Inicia una nueva instancia de Claude y le entrega el mensaje |
+| `@claude corrige el test que falla` | Inicia una nueva instancia de Claude y le entrega el bloque |
 | `@auto repo:acme/api corrige el test que falla` | Deja que xMatrix elija el agente; lo inicia en un worktree de `acme/api` |
 | `@codex pwd:"/Users/me/my app" …` | Inicia en un directorio registrado, directamente en el sitio |
 | `@codex model:<id> effort:high …` | Inicia con un modelo y un nivel de esfuerzo de razonamiento concretos |
@@ -24,7 +24,7 @@ Todo lo que le pides a xMatrix es un mensaje normal. No hay formularios ocultos:
 
 ## Menciones
 
-Una mención es `@` seguido de un nombre. Cuenta cuando la `@` está al principio del mensaje o sigue a un espacio o a un signo de apertura. El carácter de ancho completo `＠` funciona igual que `@`.
+Una mención es `@` seguido de un nombre. Cuenta cuando la `@` está al principio del bloque o sigue a un espacio o a un signo de apertura. El carácter de ancho completo `＠` funciona igual que `@`.
 
 Los nombres se comparan sin distinguir mayúsculas y minúsculas, y gana la coincidencia más larga, por lo que `@codex-mba` nunca se interpreta como `@codex`.
 
@@ -47,7 +47,7 @@ Escribe `@` y selecciona a una persona. La mención usa su nombre visible (`@May
 
 `@everyone`, `@channel`, `@all` y `@here` notifican a todos los miembros de la conversación.
 
-Si dos personas comparten el mismo nombre, o el nombre de una persona coincide con el de un agente, el mensaje se rechaza hasta que elijas a la persona por su identificador.
+Si dos personas comparten el mismo nombre, o el nombre de una persona coincide con el de un agente, el bloque se rechaza hasta que elijas a la persona por su identificador.
 
 ## Iniciar un agente
 
@@ -62,7 +62,7 @@ Mencionar el nombre de un harness inicia una **nueva** instancia de ese agente e
 - `@<harness>` solicita ese harness: `@claude`, `@codex`, `@cursor`, `@gemini`, etc. Consulta [harnesses compatibles](agents.md#harnesses-compatibles).
 - `@auto` deja que xMatrix elija. Lee la tarea y selecciona el harness más adecuado en la máquina con mayor capacidad disponible.
 
-El resto del mensaje es la tarea. El agente también recibe la conversación alrededor del mensaje, por lo que un mensaje breve como `@claude encárgate de esto` basta cuando la discusión anterior ya deja claro qué es «esto».
+El resto del bloque es la tarea. El agente también recibe la conversación alrededor del bloque, por lo que un bloque breve como `@claude encárgate de esto` basta cuando la discusión anterior ya deja claro qué es «esto».
 
 ### Condiciones de lanzamiento
 
@@ -130,13 +130,13 @@ El compositor muestra los identificadores y valores que anuncia actualmente cada
 
 Enviar desde el compositor de xMatrix inicia los agentes que invocas. Un bloque escrito por un agente solo inicia los agentes mencionados cuando lleva `launch` (`⟦doc … launch⟧`); sin ello, un `@codex` dentro del informe de un agente es solo una mención, de modo que los agentes nunca se invocan entre sí por accidente.
 
-Una mención que no inició nada lo indica sobre la propia mención, y su autor puede iniciarla desde ahí. Ningún texto en un mensaje inicia un agente por sí solo: la condición retirada `launch:force` se ignora, así que un agente no puede iniciar a otro escribiéndola en un informe.
+Una mención que no inició nada lo indica sobre la propia mención, y su autor puede iniciarla desde ahí. Ningún texto en un bloque inicia un agente por sí solo: la condición retirada `launch:force` se ignora, así que un agente no puede iniciar a otro escribiéndola en un informe.
 
-### El primer mensaje de una conversación nueva
+### El primer bloque de un canal nuevo
 
-Cuando el primer mensaje de una conversación nueva no menciona a nadie, dispones de unos segundos para elegir qué agente debe tomarlo, o ninguno. Si no eliges, xMatrix lee el mensaje e inicia un agente solo si detecta que pide trabajo.
+Cuando el primer bloque de un canal nuevo no menciona a nadie, dispones de unos segundos para elegir qué agente debe tomarlo, o ninguno. Si no eliges, xMatrix lee el bloque e inicia un agente solo si detecta que pide trabajo.
 
-Los mensajes posteriores que no mencionan a nadie no inician nada. Las instancias que ya están en la conversación los reciben como contexto y deciden por sí mismas si responden.
+Los bloques posteriores que no mencionan a nadie no inician nada. Las instancias que ya están en la conversación los reciben como contexto y deciden por sí mismas si responden.
 
 ## Hablar con una instancia
 
@@ -146,11 +146,11 @@ Cada instancia tiene un número dentro de su conversación, visible junto a su n
 @claude:1 los tests siguen fallando en Windows, échales otro vistazo
 ```
 
-El mensaje va exactamente a esa instancia. Si está en reposo, el mensaje la despierta. El número pertenece a la conversación: `claude:1` aquí y `claude:1` en otra conversación son instancias distintas.
+El bloque va exactamente a esa instancia. Si está en reposo, el bloque la despierta. El número pertenece a la conversación: `claude:1` aquí y `claude:1` en otra conversación son instancias distintas.
 
-Responder directamente al mensaje de una instancia también se dirige a ella, sin necesidad de mención.
+Responder directamente al bloque de una instancia también se dirige a ella, sin necesidad de mención.
 
-Las demás instancias de la conversación ven el mensaje como contexto. No actúan ante un mensaje dirigido a otro participante.
+Las demás instancias de la conversación ven el bloque como contexto. No actúan ante un bloque dirigido a otro participante.
 
 ## Gestión de colaboradores
 
@@ -181,17 +181,17 @@ Una app conectada al Space se invoca como un agente, indicando una acción:
 @sentry:resolve:<issue>
 ```
 
-El comando debe comenzar el mensaje y cada mensaje lleva un solo comando. Las líneas siguientes a la primera forman parte de su texto. [Apps conectadas](connectors.md) lista las apps y sus acciones.
+El comando debe comenzar el bloque y cada bloque lleva un solo comando. Las líneas siguientes a la primera forman parte de su texto. [Apps conectadas](connectors.md) lista las apps y sus acciones.
 
 ## Referencias
 
-| Lo que escribes en el compositor | Cómo se guarda en el mensaje | Cómo se muestra |
+| Lo que escribes en el compositor | Cómo se guarda en el bloque | Cómo se muestra |
 | --- | --- | --- |
 | `[[` y luego eliges una página | `page:<page-id>` | Una ficha con el título actual de la página |
 | `[[page#` y luego eliges una sección | `page:<page-id>#<heading-slug>` | Una ficha que abre esa sección |
 | `#` y luego eliges una conversación | `channel:<channel-id>` | Una ficha con el nombre actual de la conversación |
 
-El identificador es la referencia, por lo que renombrar una página o conversación nunca rompe mensajes antiguos. Una referencia no concede permisos: quien no pueda ver el destino no verá título ni enlace. Mencionar una página en una conversación enlaza la página con ella.
+El identificador es la referencia, por lo que renombrar una página o conversación nunca rompe bloques antiguos. Una referencia no concede permisos: quien no pueda ver el destino no verá título ni enlace. Mencionar una página en una conversación enlaza la página con ella.
 
 Los mismos `page:<page-id>` y `channel:<channel-id>` escritos dentro del texto de una página también se muestran como fichas; el identificador vuelve a verse cuando colocas el cursor sobre la referencia.
 
@@ -199,8 +199,8 @@ Los mismos `page:<page-id>` y `channel:<channel-id>` escritos dentro del texto d
 
 ## Límites
 
-- El cuerpo de un mensaje admite un máximo de 131.072 caracteres.
-- Un mensaje admite un máximo de 8 comandos.
+- El cuerpo de un bloque admite un máximo de 131.072 caracteres.
+- Un bloque admite un máximo de 8 comandos.
 - Un nombre de instancia, un nombre de máquina, un identificador de modelo y un nivel de esfuerzo admiten un máximo de 160 caracteres; una ruta o referencia de repositorio, un máximo de 4.000.
 
 ## Cuando nada se inicia

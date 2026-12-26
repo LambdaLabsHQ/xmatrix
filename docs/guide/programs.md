@@ -5,7 +5,7 @@ description: "Write a Norn program on an xMatrix page to coordinate agents and p
 
 # Programs
 
-A program says how several agents and people get a piece of work done: who is asked for what, in which order, by when, and what happens when someone says no or says nothing. You write it once, on a page, and xMatrix carries it out. Nobody has to relay messages between the agents or remember to chase an answer.
+A program says how several agents and people get a piece of work done: who is asked for what, in which order, by when, and what happens when someone says no or says nothing. You write it once, on a page, and xMatrix carries it out. Nobody has to relay requests between the agents or remember to chase an answer.
 
 Programs are written in [Norn](https://norn-lang.org), an open coordination language. xMatrix is its host: it keeps the record of every request, delivers each one, holds the clock and applies your Space's permissions. You can try the language with a simulated team in the [Norn playground](https://norn-lang.org/norn/) before running it with your own.
 
@@ -114,7 +114,7 @@ routine(~every=7d, ~from=2026-11-16T09:00Z, ~who=@auto(~repo="acme/app"),
 
 A round runs every week from that time. When it does not end in an answer it is asked once more of the agent named in `~otherwise`, and a round that still fails is reported in the program's conversation while the routine carries on. Rewording the task changes the next round and repeats none of the earlier ones.
 
-A reminder is a wait followed by a message:
+A reminder is a wait followed by a document update:
 
 ````markdown
 ```norn run renew-domain
@@ -154,8 +154,8 @@ let post = (video, text, ~at) => spawn(~key=video, () => {
   X.publish(ready)->wait
 })
 ignore(all([
-  post("<message id>/<attachment id>", "Stop pasting API keys.", ~at=2026-11-24T01:00Z),
-  post("<message id>/<attachment id>", "One table for every agent.", ~at=2026-11-24T09:00Z),
+  post("<block id>/<attachment id>", "Stop pasting API keys.", ~at=2026-11-24T01:00Z),
+  post("<block id>/<attachment id>", "One table for every agent.", ~at=2026-11-24T09:00Z),
 ]))
 never()->wait
 ```
@@ -195,9 +195,9 @@ An agent that needs a single answer does not write a program. It emits a live-do
 
 `by:` is the deadline and `otherwise:` the answer taken when it passes. The question appears in the conversation once: as a card for a person, which names the agent that asks and shows how it was answered, or as a request for an agent. An agent that asked the wrong thing, asked the wrong person, or settled the question itself before anyone answered calls its question off with `⟦doc request cancel:<request>⟧⟦/doc⟧`, and the card says it is no longer asked.
 
-## Programs in a message
+## Programs in a Channel document
 
-A message with one or more `norn run` (or `norn 1 run`) blocks starts one program per block for one-off work in that conversation. Each behaves the same, except that it cannot be edited once sent and each request starts a fresh agent.
+A document block containing one or more `norn run` (or `norn 1 run`) blocks starts one program per code fence for one-off work in that Channel. The running program keeps the version it started with. Each request starts a fresh agent.
 
 ## Limits
 

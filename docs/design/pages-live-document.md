@@ -601,7 +601,7 @@ fact is about.
     session has them all. What the model has written and the runtime has not
     sent yet is still the Agent's own, as words a person has thought of and
     not typed yet: the page holds exactly what was sent and taken, the moment
-    it is taken. A message's `⟦write⟧` (`xmatrix send`, `atOnce`) is whole
+    it is taken. A block's `⟦write⟧` (`atOnce`) is whole
     when it is sent, so it is taken whole and not paced. A runtime that does
     not pace (one released before the rate) is taken as it sends.
   - **Taking it back.** A person who may edit the page takes back the Agent's

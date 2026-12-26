@@ -625,14 +625,13 @@ headroom ranking above replaces their deterministic ranking. Historical passing 
 
 ## Who starts an Agent (2026-11-04)
 
-A launch mention starts an Agent only when its send asked to: the message
-request carries `launch: true` (`xmatrix send --launch`, the MCP `send_message`
-tool's `launch`). The public HTTP send endpoint refuses an operational summon
+A launch mention starts an Agent only when the document write requests it.
+The Agent uses `⟦doc append launch⟧` and the MCP `append_block` tool uses `launch: true`. The public HTTP send endpoint refuses an operational summon
 without that request, with HTTP 400 `agent_instance_required`, before publishing
-the message. Address an existing Instance as `@<agent>:<instance>` instead, or
-resend with `--launch` to start one. No text in a message substitutes for the
+the block. Address an existing Instance as `@<agent>:<instance>` instead, or
+request a launch when adding the block. No text in a block substitutes for the
 launch request: the retired `launch:force` is ignored on every path (2026-11-17). Code and quoted examples remain text.
-The web composer, the CLI's interactive chat and a Page schedule line always ask. An Agent's live
+The Web editor, the CLI's interactive Channel view and a Page schedule line always ask. An Agent's live
 reply over the Runtime WebSocket never does, so an Agent naming another in a
 report starts nothing. The request is stored with the message (in
 `agent_invocation_targets_json.launch`, only on a message that summons someone),

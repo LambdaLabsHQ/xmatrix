@@ -84,7 +84,7 @@ xmatrix workspace unregister my-app
 
 Cuando una mención deja algo abierto, xMatrix decide en dos pasos.
 
-Primero lee la tarea: si se está pidiendo trabajo, a qué repositorio o directorio corresponde y qué tan bien encaja cada harness disponible. Aquí solo se juzga el significado del mensaje.
+Primero lee la tarea: si se está pidiendo trabajo, a qué repositorio o directorio corresponde y qué tan bien encaja cada harness disponible. Aquí solo se juzga el significado del bloque.
 
 Luego asigna el trabajo. Entre los entornos capaces de hacerlo, sopesa la idoneidad frente al margen disponible: CPU y memoria libres de la máquina, y cuánta cuota del proveedor queda. Un entorno cuya cuota se ha agotado se omite hasta que la cuota se restablece.
 
@@ -129,9 +129,9 @@ Una máquina con la asignación automática desactivada solo acepta trabajo cuan
 
 Una instancia no es un proceso. Su memoria son la sesión del harness y su directorio de trabajo, y ambos se conservan.
 
-Cuando una instancia termina un turno y no queda nada pendiente, entra en reposo: el proceso finaliza y su avatar se vuelve gris. El siguiente mensaje dirigido a ella la despierta y continúa con su sesión y su copia de trabajo tal como estaban.
+Cuando una instancia termina un turno y no queda nada pendiente, entra en reposo: el proceso finaliza y su avatar se vuelve gris. El siguiente bloque dirigido a ella la despierta y continúa con su sesión y su copia de trabajo tal como estaban.
 
-| Estado | Cómo se muestra | Se despierta con un mensaje |
+| Estado | Cómo se muestra | Se despierta con un bloque |
 | --- | --- | --- |
 | Trabajando | Avatar activo | — |
 | En reposo | Avatar gris | Sí |
@@ -183,7 +183,7 @@ Desde una terminal:
 
 ```sh
 xmatrix diagnose <conversation-url-or-id>             # lanzamientos recientes en una conversación
-xmatrix diagnose <conversation> --message <message-id>
+xmatrix diagnose <channel> --block <block-id>
 xmatrix daemon doctor                                 # el daemon de esta máquina y las ejecuciones que sigue
 xmatrix harness list                                  # si el harness está instalado y con sesión iniciada
 ```
