@@ -333,7 +333,7 @@ where
         };
     }
     println!(
-        "Waiting up to {} min for it to report in this conversation…",
+        "Waiting up to {} min for it to report in this document…",
         timeout.as_secs() / 60
     );
     let (started, mut said) = (Instant::now(), Instant::now());
@@ -346,12 +346,12 @@ where
             Ok(m) => m,
             Err(e) if refused_credential(&e) => {
                 token = fresh_token().await.map_err(|renew| {
-                    CliError::Auth(format!("The wait's credential expired and could not be renewed ({renew}). The subscription stays, so the report still arrives in this conversation."))
+                    CliError::Auth(format!("The wait's credential expired and could not be renewed ({renew}). The subscription stays, so the report still appears in this document."))
                 })?;
                 continue;
             }
             Err(e) => {
-                eprintln!("Reading the conversation failed, retrying: {e}");
+                eprintln!("Reading the document failed, retrying: {e}");
                 Vec::new()
             }
         };
@@ -400,7 +400,7 @@ where
         let waited = started.elapsed();
         if waited >= timeout {
             return Err(CliError::Launch(format!(
-                "Nothing reported within {} min. The subscription stays, so the report still arrives in this conversation.",
+                "Nothing reported within {} min. The subscription stays, so the report still appears in this document.",
                 timeout.as_secs() / 60
             )));
         }
