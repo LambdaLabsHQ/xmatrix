@@ -42,7 +42,7 @@ export async function secretCardTarget(tx: DatabaseTransaction, spaceId: string,
   await requireChannelCapability(tx, { spaceId, channelId, principal: { kind: "user", id: input.userId },
     capability: "message_content_read", error: () => unavailable() });
   const [message] = await tx.query({ name: "space_secret_resting_card_v1", text: `SELECT payload_bundle_base64
-    FROM data.messages WHERE space_id=$1 AND channel_id=$2 AND message_id=$3 AND message_kind=$4
+    FROM data.messages WHERE space_id=$1 AND channel_id=$2 AND message_id=$3 AND message_kind=$4 AND container_kind='channel'
       AND recalled_at IS NULL AND deleted_at IS NULL FOR SHARE`,
     values: [spaceId, channelId, card.messageId, batch ? SECRET_ACCESS_REQUEST_MESSAGE_KIND : SECRET_REQUEST_MESSAGE_KIND], maxRows: 1 });
   if (typeof message?.payload_bundle_base64 !== "string" || !card.matches(message.payload_bundle_base64)) throw unavailable();

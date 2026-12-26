@@ -29,7 +29,7 @@ export async function enqueueQuestionnaireAnswer(tx: DatabaseTransaction, input:
   const [target] = await tx.query({ name: "questionnaire_parked_run_v1", text: `SELECT
     CASE WHEN r.created_at<=m.sent_at AND r.status IN ('starting','running') THEN r.run_id END AS parked_run_id
     FROM data.instances i JOIN data.runs r ON r.run_id=i.run_id AND r.channel_id=i.channel_id
-    JOIN data.messages m ON m.channel_id=i.channel_id AND m.space_id=$1 AND m.message_id=$3
+    JOIN data.messages m ON m.channel_id=i.channel_id AND m.space_id=$1 AND m.message_id=$3 AND m.container_kind='channel'
     WHERE i.channel_id=$2 AND i.instance_id=$4`,
     values: [input.spaceId, input.channelId, messageId, targetInstanceId], maxRows: 1 });
   const wake = {
