@@ -1,3 +1,4 @@
+import { parseChannelSwitchObservation } from "@xmatrix/protocol";
 import { expect, type Page } from "./fixtures";
 import { fixtureJson, fixtureRequestBodies, fixtureRule } from "./in-page-api-fixtures";
 import {
@@ -167,6 +168,19 @@ export async function recordSwitchTiming(page: Page) {
   await fixtureJson(page, "sample-timing", "**/api/xmatrix/observable/channel-switch-timing", null, { method: "POST", status: 204 });
 }
 
+export async function completedSwitchTiming(page: Page) {
+  // One visit can send a waiting checkpoint and a completion in either order.
+  const read = () => fixtureRequestBodies(page, "sample-timing");
+  await expect.poll(read).toContainEqual(expect.objectContaining({ visibleMs: expect.any(Number) }));
+  const reports = (await read()).map(parseChannelSwitchObservation);
+  expect(reports).not.toContain(undefined);
+  const completed = reports.filter(report => report !== undefined && "visibleMs" in report);
+  const waits = reports.filter(report => report !== undefined && "waitingMs" in report);
+  expect(completed).toHaveLength(1);
+  expect(waits.length).toBeLessThanOrEqual(1);
+  return { timing: completed[0]!, wait: waits[0] };
+}
+
 // The operator reads up to 44 history entries per Channel. The catalog
 // count supplies a sequence head, not an independent pagination cursor.
 export const SAMPLE_TAIL_LIMIT = 44;
@@ -207,7 +221,7 @@ export async function openWithPendingMemory(page: Page, shape?: SwitchShape, col
     id: "open-bundle-b", pattern: "**/api/xmatrix/channels/open",
     responder: cold
       ? { kind: "static", forChannelId: id, delayMs: 500, json: { history, openBundle: buildSwitchBundle(id) } }
-      : { kind: "deferred", json: { history, openBundle: buildSwitchBundle(id) } },
+      : { kind: "deferred", forChannelId: id, json: { history, openBundle: buildSwitchBundle(id) } },
   });
   if (shape) {
     // A position fetch extends the window and a sequence check confirms it.
