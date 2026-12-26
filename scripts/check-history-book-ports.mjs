@@ -90,21 +90,17 @@ function createPortTypeExposer(checker, origins) {
   const cachedResult = new WeakMap();
   const MAX_DEPTH = 20;
 
-  function inspectType(type, depth, visiting, state) {
+  function inspectType(type, depth, visited, state) {
     if (!type) return false;
     if (type.flags & SIMPLE_TYPE_FLAGS) return false;
     if (cachedResult.has(type)) return cachedResult.get(type);
-    if (visiting.has(type)) {
-      state.hitCycle = true;
-      return false;
-    }
+    if (visited.has(type)) return false;
     if (depth > MAX_DEPTH) {
       state.hitDepth = true;
       return true; // fail-closed on excessively deep types without poisoning shallow cache
     }
 
-    visiting.add(type);
-    const localState = { hitCycle: false, hitDepth: false };
+    visited.add(type);
     let exposed = false;
     try {
       const props = type.getProperties?.() ?? [];
@@ -116,7 +112,7 @@ function createPortTypeExposer(checker, origins) {
       }
       if (!exposed && type.typeArguments?.length) {
         for (const arg of type.typeArguments) {
-          if (inspectType(arg, depth + 1, visiting, localState)) {
+          if (inspectType(arg, depth + 1, visited, state)) {
             exposed = true;
             break;
           }
@@ -124,7 +120,7 @@ function createPortTypeExposer(checker, origins) {
       }
       if (!exposed && type.aliasTypeArguments?.length) {
         for (const arg of type.aliasTypeArguments) {
-          if (inspectType(arg, depth + 1, visiting, localState)) {
+          if (inspectType(arg, depth + 1, visited, state)) {
             exposed = true;
             break;
           }
@@ -134,7 +130,7 @@ function createPortTypeExposer(checker, origins) {
         const ref = type;
         if (ref.target && ref.target !== type) {
           for (const arg of checker.getTypeArguments(ref)) {
-            if (inspectType(arg, depth + 1, visiting, localState)) {
+            if (inspectType(arg, depth + 1, visited, state)) {
               exposed = true;
               break;
             }
@@ -149,7 +145,7 @@ function createPortTypeExposer(checker, origins) {
       );
       if (!exposed && !isExternalDeclaredNominal && type.isUnionOrIntersection?.()) {
         for (const member of type.types) {
-          if (inspectType(member, depth + 1, visiting, localState)) {
+          if (inspectType(member, depth + 1, visited, state)) {
             exposed = true;
             break;
           }
@@ -161,13 +157,13 @@ function createPortTypeExposer(checker, origins) {
           ...(type.getConstructSignatures?.() ?? []),
         ];
         for (const sig of sigs) {
-          if (inspectType(sig.getReturnType(), depth + 1, visiting, localState)) {
+          if (inspectType(sig.getReturnType(), depth + 1, visited, state)) {
             exposed = true;
             break;
           }
           for (const param of sig.getParameters()) {
             const loc = param.valueDeclaration ?? param.declarations?.[0];
-            if (loc && inspectType(checker.getTypeOfSymbolAtLocation(param, loc), depth + 1, visiting, localState)) {
+            if (loc && inspectType(checker.getTypeOfSymbolAtLocation(param, loc), depth + 1, visited, state)) {
               exposed = true;
               break;
             }
@@ -179,15 +175,15 @@ function createPortTypeExposer(checker, origins) {
         const strIdx = type.getStringIndexType?.();
         const numIdx = type.getNumberIndexType?.();
         if (
-          (strIdx && inspectType(strIdx, depth + 1, visiting, localState))
-          || (numIdx && inspectType(numIdx, depth + 1, visiting, localState))
+          (strIdx && inspectType(strIdx, depth + 1, visited, state))
+          || (numIdx && inspectType(numIdx, depth + 1, visited, state))
         ) {
           exposed = true;
         }
       }
       if (!exposed && !isExternalDeclaredNominal && typeof type.getBaseTypes === "function") {
         for (const base of type.getBaseTypes() ?? []) {
-          if (inspectType(base, depth + 1, visiting, localState)) {
+          if (inspectType(base, depth + 1, visited, state)) {
             exposed = true;
             break;
           }
@@ -197,7 +193,7 @@ function createPortTypeExposer(checker, origins) {
         for (const prop of props) {
           const loc = prop.valueDeclaration ?? prop.declarations?.[0];
           if (loc) {
-            if (inspectType(checker.getTypeOfSymbolAtLocation(prop, loc), depth + 1, visiting, localState)) {
+            if (inspectType(checker.getTypeOfSymbolAtLocation(prop, loc), depth + 1, visited, state)) {
               exposed = true;
               break;
             }
@@ -207,11 +203,23 @@ function createPortTypeExposer(checker, origins) {
     } catch {
       exposed = true; // fail-closed on unexpected TypeChecker error
     }
-    visiting.delete(type);
-    if (localState.hitCycle) state.hitCycle = true;
-    if (localState.hitDepth) state.hitDepth = true;
-    if ((exposed && !localState.hitDepth) || (!exposed && !localState.hitCycle)) {
-      cachedResult.set(type, exposed);
+    return exposed;
+  }
+
+  function inspectRootType(rootType) {
+    if (!rootType || (rootType.flags & SIMPLE_TYPE_FLAGS)) return false;
+    if (cachedResult.has(rootType)) return cachedResult.get(rootType);
+    const visited = new Set();
+    const state = { hitDepth: false };
+    const exposed = inspectType(rootType, 0, visited, state);
+    if (!exposed) {
+      // Every node visited during a complete non-exposed DFS has no path to
+      // `origins` and never hit MAX_DEPTH, so all of them are permanently false.
+      for (const node of visited) cachedResult.set(node, false);
+    } else {
+      // Starting at depth 0 is the shallowest possible depth: if it reaches
+      // `origins` or exceeds MAX_DEPTH from depth 0, it will do so at any depth >= 0.
+      cachedResult.set(rootType, true);
     }
     return exposed;
   }
@@ -227,12 +235,12 @@ function createPortTypeExposer(checker, origins) {
         : exp;
       if (target.declarations?.some((decl) => origins.has(decl))) return true;
       try {
-        if (inspectType(checker.getTypeOfSymbolAtLocation(exp, sf), 0, new Set(), { hitCycle: false })) return true;
+        if (inspectRootType(checker.getTypeOfSymbolAtLocation(exp, sf))) return true;
       } catch {
         return true;
       }
       try {
-        if (inspectType(checker.getDeclaredTypeOfSymbol(target), 0, new Set(), { hitCycle: false })) return true;
+        if (inspectRootType(checker.getDeclaredTypeOfSymbol(target))) return true;
       } catch {
         // ignore symbols without a declared type
       }
@@ -298,7 +306,7 @@ function collectOwnerReachableFiles(program, checker, owner, candidateFiles, ori
   return reachable;
 }
 
-function checkClosedOwnerPorts(program, spec, depsCollector, importRootsCollector) {
+function checkClosedOwnerPorts(program, spec, depsCollector, importRootsCollector, options = {}) {
   const owner = program.getSourceFiles().find(sf => sf.fileName.replaceAll("\\", "/").endsWith(spec.ownerSuffix));
   if (!owner) return [];
   const checker = program.getTypeChecker();
@@ -335,8 +343,11 @@ function checkClosedOwnerPorts(program, spec, depsCollector, importRootsCollecto
     return has;
   };
 
+  const excludeTestFiles = Boolean(options?.excludeTestFiles);
   const userFiles = program.getSourceFiles().filter(
-    sf => !sf.isDeclarationFile && !sf.fileName.includes("/node_modules/"),
+    sf => !sf.isDeclarationFile
+      && !sf.fileName.includes("/node_modules/")
+      && (!excludeTestFiles || !/\.test\./u.test(path.basename(sf.fileName))),
   );
   const reachablePortFiles = collectOwnerReachableFiles(
     program,
@@ -497,7 +508,7 @@ function checkClosedOwnerPorts(program, spec, depsCollector, importRootsCollecto
   return errors;
 }
 
-export function checkHistoryBookPorts(program, depsCollector, importRootsCollector) {
+export function checkHistoryBookPorts(program, depsCollector, importRootsCollector, options) {
   return checkClosedOwnerPorts(program, {
     ownerSuffix: "/dashboard/channel-history-book.ts",
     factoryName: "createHistoryBook",
@@ -506,10 +517,10 @@ export function checkHistoryBookPorts(program, depsCollector, importRootsCollect
     readOnly: readOnlyHistoryPorts,
     writers: historyWriters,
     checkHistoryReceipts: true,
-  }, depsCollector, importRootsCollector);
+  }, depsCollector, importRootsCollector, options);
 }
 
-export function checkStreamStorePorts(program, depsCollector, importRootsCollector) {
+export function checkStreamStorePorts(program, depsCollector, importRootsCollector, options) {
   return checkClosedOwnerPorts(program, {
     ownerSuffix: "/dashboard/channel-block-stream-store.ts",
     factoryName: "createChannelBlockStreamStore",
@@ -517,5 +528,5 @@ export function checkStreamStorePorts(program, depsCollector, importRootsCollect
     code: "STREAM_STORE_PORT",
     readOnly: readOnlyStreamPorts,
     writers: streamWriters,
-  }, depsCollector, importRootsCollector);
+  }, depsCollector, importRootsCollector, options);
 }
