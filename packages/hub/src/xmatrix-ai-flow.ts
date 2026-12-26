@@ -78,6 +78,7 @@ interface XMatrixAiFlowDeps {
     spaceId: string;
     authUser: AuthUser;
     activeChannelId: string;
+    sourceMessageId?: string;
     allowedToolNames: ReadonlySet<string>;
   }) => DocAiToolExecutor;
   readonly append?: typeof dispatchProductMessageAppend;
@@ -324,6 +325,7 @@ export async function runXMatrixAiInFlow(
       spaceId,
       authUser,
       activeChannelId: input.channelId,
+      sourceMessageId: input.messageId,
       allowedToolNames,
     });
 
