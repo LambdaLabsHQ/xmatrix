@@ -89,8 +89,12 @@ export function editRequiresRuntimeNewWorkLock(input: {
   principalKind: "user" | "agent";
   launch?: boolean;
   invocationSelections?: unknown;
+  nextBody?: string | null;
 }): boolean {
-  return input.principalKind === "user" && (input.invocationSelections !== undefined || input.launch === true);
+  if (input.principalKind !== "user") return false;
+  if (input.invocationSelections !== undefined) return true;
+  if (input.launch !== true || typeof input.nextBody !== "string") return false;
+  return input.nextBody.includes("@") || messageSummons(input.nextBody);
 }
 
 /**

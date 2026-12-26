@@ -1434,7 +1434,7 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
     const normalizedRecoveryOpIds = normalizeDocumentRecoveryOpIds(input.recoveryOpIds);
     const access = MESSAGE_MUTATION_ACCESS[input.family ?? "edit-message"];
     const channelCapability: MutableChannelLockCapability = editRequiresRuntimeNewWorkLock({
-      principalKind: principal.kind, launch: input.launch, invocationSelections: input.invocationSelections,
+      principalKind: principal.kind, launch: input.launch, invocationSelections: input.invocationSelections, nextBody: input.nextBody,
     }) ? "runtime_new_work" : "message_active_command";
     return this.mutateMessage(mutation, "message.edit", "message-edit", access, async (transaction, candidate) => {
       if (candidate.recalled_at !== null || candidate.payload_bundle_base64 === null) {

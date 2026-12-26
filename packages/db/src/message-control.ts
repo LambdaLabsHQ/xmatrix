@@ -126,7 +126,7 @@ export class PostgresMessageRepository extends PostgresMessageMutationRepository
     }
     const batchChannelCapability = lockOrder.some((op) =>
       op.kind === "edit" && editRequiresRuntimeNewWorkLock({
-        principalKind: principal.kind, launch: op.launch, invocationSelections: op.invocationSelections,
+        principalKind: principal.kind, launch: op.launch, invocationSelections: op.invocationSelections, nextBody: op.nextBody,
       })) ? "runtime_new_work" : "message_active_command";
     const lockedCandidates = await mutableMessagesBatch(transaction, {
       spaceId, channelId, principal,
