@@ -388,13 +388,13 @@ fn render_history_entry(message: &ChannelMessage, read_at: Option<&str>) -> Stri
     let reply = message
         .reply_to_message_id
         .as_deref()
-        .map(|parent| format!(" [replyToMessageId={parent}]"))
+        .map(|parent| format!(" [replyToBlockId={parent}]"))
         .unwrap_or_default();
     let placement = xmatrix_cli_core::protocol::block_placement_tags(message);
     // Activity folds to one line, as it does on the web.
     if let Some(folded) = xmatrix_cli_core::protocol::folded_history_line(message) {
         return format!(
-            "{}{age}{sequence} {} [{}] [messageId={}]{reply}{placement}: {folded}\n",
+            "{}{age}{sequence} {} [{}] [blockId={}]{reply}{placement}: {folded}\n",
             message.sent_at, message.from.label, message.from.kind, message.message_id
         );
     }
@@ -426,7 +426,7 @@ fn render_history_entry(message: &ChannelMessage, read_at: Option<&str>) -> Stri
         String::new()
     };
     let mut entry = format!(
-        "{}{age}{sequence} {} [{}] [messageId={}]{reply}{placement}{mutation_tag}:\n",
+        "{}{age}{sequence} {} [{}] [blockId={}]{reply}{placement}{mutation_tag}:\n",
         message.sent_at, message.from.label, message.from.kind, message.message_id
     );
     if message.recalled_at.is_some() || message.deleted_at.is_some() {
@@ -518,7 +518,7 @@ pub(crate) fn render_channel_context_block_with_evictions(
                     && brief.deleted_at.is_none()
                 {
                     brief.body.push_str(&format!(
-                        "… [truncated — run `xmatrix channel history {channel_id}` for full block]"
+                        "… [truncated — run `xmatrix channel doc read {channel_id}` for current text]"
                     ));
                 } else {
                     brief.body.push('…');
@@ -530,7 +530,7 @@ pub(crate) fn render_channel_context_block_with_evictions(
     let resync_note = if evicted_count > 0 {
         format!(
             "Note: {evicted_count} earlier update(s) in channel {channel_id} were evicted before \
-             this turn; run `xmatrix channel history {channel_id}` if you need a fresh full snapshot.\n\n"
+             this turn; run `xmatrix channel doc read {channel_id}` for the current document window.\n\n"
         )
     } else {
         String::new()
@@ -642,9 +642,11 @@ mod tests {
         summon.from.kind = "system".into();
         summon.reply_to_message_id = Some("m1".into());
         let turn = render_started_for(Some(&summon), None, "@codex launch:force");
-        assert!(turn.starts_with(
-            "xMatrix channel channel-1 messageId=xmatrix-summon:m1 replyToMessageId=m1"
-        ));
+        assert!(
+            turn.starts_with(
+                "xMatrix channel channel-1 blockId=xmatrix-summon:m1 replyToBlockId=m1"
+            )
+        );
         assert!(
             turn.contains(" from xMatrix [system]:")
                 && !turn.contains("Reply context:")
@@ -727,9 +729,11 @@ mod tests {
             Some("2026-08-10T17:09:00.000Z"),
         )
         .unwrap();
-        assert!(block.starts_with("Also in channel channel-1 since your last turn — 2 block update(s)"));
+        assert!(
+            block.starts_with("Also in channel channel-1 since your last turn — 2 block update(s)")
+        );
         assert!(block.contains(
-            "(2m ago) #7 Yiming Hu [user] [messageId=m-7]:\n  @codex:2:stop wrong branch\n"
+            "(2m ago) #7 Yiming Hu [user] [blockId=m-7]:\n  @codex:2:stop wrong branch\n"
         ));
         assert!(
             block.contains(&format!("  {}…\n", "x".repeat(600)))
@@ -778,12 +782,12 @@ mod tests {
                 && rendered.contains("- old line")
                 && rendered.contains("+ new line")
         );
-        assert!(rendered.contains("[messageId=m-del]:\n  (deleted)"));
+        assert!(rendered.contains("[blockId=m-del]:\n  (deleted)"));
         assert!(
-            rendered.contains("[messageId=m-after] [after=m-1]:")
-                && rendered.contains("[messageId=m-under] [under=m-1]:")
+            rendered.contains("[blockId=m-after] [after=m-1]:")
+                && rendered.contains("[blockId=m-under] [under=m-1]:")
         );
-        assert!(rendered.contains("[messageId=m-moved] [after=m-2] [moved v4]:"));
+        assert!(rendered.contains("[blockId=m-moved] [after=m-2] [moved v4]:"));
         assert_eq!(format_compact_edit_diff("same", "same"), None);
         assert_eq!(
             format_compact_edit_diff("a\nold\nc", "a\nnew\nc").as_deref(),
@@ -796,7 +800,7 @@ mod tests {
         let ev = render_channel_context_block_with_evictions("channel-1", &[big], None, 3).unwrap();
         assert!(ev.contains("Note: 3 earlier update(s) in channel channel-1 were evicted"));
         assert!(
-            ev.contains("[truncated — run `xmatrix channel history channel-1` for full block]")
+            ev.contains("[truncated — run `xmatrix channel doc read channel-1` for current text]")
         );
 
         let long_body = format!("{}TAIL_MARKER", "a".repeat(800));

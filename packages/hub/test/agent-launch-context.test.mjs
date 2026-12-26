@@ -46,7 +46,7 @@ test("launch context rendering, pagination, linked pages, peer hints, watermarks
     ],
   });
   assert.ok(ctx.text.indexOf("first") < ctx.text.indexOf("answer") && !ctx.text.includes("summon text") && !ctx.text.includes("secret") && !ctx.text.includes("Worked for 12s"));
-  assert.ok(ctx.text.includes("[messageId=m2] [replyToMessageId=m1]:") && ctx.text.includes("▸ ↗ Opened pull request o/r#7") && !ctx.text.includes("(recalled)") && !ctx.text.includes("[messageId=m4]") && ctx.text.includes("Viewing in Chrome: Profile Page <https://example.test/p>"));
+  assert.ok(ctx.text.includes("[blockId=m2] [replyToBlockId=m1]:") && ctx.text.includes("▸ ↗ Opened pull request o/r#7") && !ctx.text.includes("(recalled)") && !ctx.text.includes("[blockId=m4]") && ctx.text.includes("Viewing in Chrome: Profile Page <https://example.test/p>"));
   assert.deepEqual([ctx.throughSequence, ctx.startedFor.messageId], [7, "m7"]);
   assert.equal(renderLaunchContext({ channelId: "c1", complete: true, readAt: READ_AT, startedForId: "m1", messages: [msg("m1", 1, "Ann", "go")] }).text, undefined);
 
@@ -55,7 +55,7 @@ test("launch context rendering, pagination, linked pages, peer hints, watermarks
   const ten = Array.from({ length: 10 }, (_, i) => msg(`m${i}`, i + 1, "Ann", "x".repeat(100)));
   assert.ok(!renderLaunchContext({ channelId: "c1", complete: true, readAt: READ_AT, messages: ten, about: { summary: "Hidden" } }).text.includes("Hidden"));
   const cut = renderLaunchContext({ channelId: "c1", complete: true, readAt: READ_AT, messages: ten, maxChars: 500, about: { summary: "Moved <PR>.", summarySource: { author: { kind: "task", agentName: "codex" }, generatedAt: "2026-09-18T20:00:00Z", throughSequence: 4 } } });
-  assert.ok(cut.text.includes("Moved &lt;PR>.") && cut.text.includes("[messageId=m9]") && !cut.text.includes("[messageId=m6]"));
+  assert.ok(cut.text.includes("Moved &lt;PR>.") && cut.text.includes("[blockId=m9]") && !cut.text.includes("[blockId=m6]"));
   const cw = (id, seq, active, from = { kind: "system", label: "xMatrix" }) => msg(id, seq, "xMatrix", "cw", { from, metadata: { xmatrixProvenance: "system_fact", xmatrixSystemNotice: true, xmatrixPageCoWrite: { version: 1, spaceId: "s", pageId: "p", active } } });
   assert.deepEqual(renderLaunchContext({ channelId: "c1", complete: true, readAt: READ_AT, messages: [cw("m1", 1, true), cw("m2", 2, false), cw("m3", 3, true, { kind: "user", label: "Eve" })] }).coWrite, { version: 1, spaceId: "s", pageId: "p", active: false });
 
@@ -79,7 +79,7 @@ test("launch context rendering, pagination, linked pages, peer hints, watermarks
   const wmCtx = await readLaunchContext({ channelId: "c1", readAt: READ_AT, startedForId: "xmatrix-summon:m1", history: async () => ({ messages: [msg("m1", 1, "D", "draft", { entityVersion: 1 }), msg("m2", 2, "D", "rev", { entityVersion: 3, editedAt: READ_AT }), msg("xmatrix-summon:m1", 3, "x", "@ag", { from: { kind: "system", label: "x" } })], hasMore: false, contentRevision: 5 }), about: async () => null });
   assert.deepEqual([wmCtx.throughSequence, wmCtx.contentRevision, wmCtx.snapshotFromSequence, wmCtx.editedVersions], [3, 5, 1, { m2: 3 }]);
   assert.match(wmCtx.startedForPrompt, /from D \[user\]:draft[\s\S]*under:xmatrix-summon:m1/);
-  assert.ok(!wmCtx.text.includes("[messageId=m1]"));
+  assert.ok(!wmCtx.text.includes("[blockId=m1]"));
 
   // First-message auto-summon carries the Flow's actual body & attachments directly into turn 1 (without edit-diff wording or duplicate history).
   const firstWithShot = msg("m1", 1, "Daniel", "summary missing", {
