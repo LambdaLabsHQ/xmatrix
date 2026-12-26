@@ -104,10 +104,11 @@ test "invocation instance_call_view, summon_view, continuation_view, handoff_vie
     wrap_v("{\"name\":\"g:1\",\"busy\":false,\"sent\":false,\"failure\":null,\"now\":1000}"),
   )
   assert_true(ic1.contains("\"label\":\"Starting\""))
+  assert_true(ic1.contains("\"status\":\"Saving\""))
   let ic2 = @ui_models.invocation_instance_call_view_json(
     wrap_v("{\"name\":\"g:1\",\"busy\":false,\"sent\":true,\"failure\":null,\"now\":1000}"),
   )
-  assert_true(ic2.contains("\"label\":\"Sent\""))
+  assert_true(ic2.contains("\"label\":\"Saved\""))
   let ic3 = @ui_models.invocation_instance_call_view_json(
     wrap_v("{\"name\":\"g:1\",\"busy\":true,\"sent\":true,\"failure\":null,\"now\":1000}"),
   )
@@ -136,10 +137,13 @@ test "invocation instance_call_view, summon_view, continuation_view, handoff_vie
     ),
   )
   assert_true(ic7.contains("\"label\":\"Failed\""))
+  assert_true(ic7.contains("\"label\":\"Block saved\""))
   let ic8 = @ui_models.invocation_instance_call_view_json(
     wrap_v("{\"name\":\"g:1\",\"busy\":false,\"sent\":true,\"failure\":\"boom\",\"now\":1000}"),
   )
   assert_true(ic8.contains("\"detail\":\"boom\""))
+  assert_true(ic8.contains("\"label\":\"Save block\""))
+  assert_false(ic8.contains("\"label\":\"Block saved\""))
 
   // summon_view
   let sv1 = @ui_models.invocation_summon_view_json(
@@ -458,7 +462,7 @@ test "invocation stop, turn_interrupt, control, next_step, refusal, match_messag
       None,
     )
     .unwrap()
-    .contains("Send again"),
+    .contains("Try again"),
   )
   assert_true(
     @ui_models.invocation_control_next_step_json(

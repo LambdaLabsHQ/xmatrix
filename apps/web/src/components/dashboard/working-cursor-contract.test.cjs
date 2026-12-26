@@ -454,7 +454,7 @@ test("buildOffscreenActivityItems localizes recent-update fallback action for en
     locale,
   });
   const enItems = buildFor("en");
-  assert.deepEqual(enItems.map((i) => i.action), ["Just edited", "Just posted"]);
+  assert.deepEqual(enItems.map((i) => i.action), ["Just edited", "Just added a block"]);
   assert.ok(enItems.every((i) => !/[\u4e00-\u9fff]/u.test(i.action)));
-  assert.deepEqual(buildFor("zh").map((i) => i.action), ["刚改了内容", "刚发了消息"]);
+  assert.deepEqual(buildFor("zh").map((i) => i.action), ["刚改了内容", "刚添加了区块"]);
 });

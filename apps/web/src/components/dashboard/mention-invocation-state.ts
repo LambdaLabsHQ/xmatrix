@@ -66,7 +66,7 @@ import { noticesNaming, type CommandNotice } from "./command-notices";
 
 export type InvocationTone = "active" | "waiting" | "error" | "success" | "neutral";
 export type InvocationChip =
-  | "Starting" | "Started" | "Sent" | "Queued" | "Working" | "Replied" | "Done" | "Failed"
+  | "Starting" | "Started" | "Saved" | "Queued" | "Working" | "Replied" | "Done" | "Failed"
   | "Stopped" | "Stopping" | "Unconfirmed" | "Switching" | "Switched" | "Cancelled" | "Options"
   | "Not found" | "Not stopped" | "Blocked" | "Denied" | "Ignored" | "Interrupting"
   | "Interrupted" | "Idle" | "Unsupported";

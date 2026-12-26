@@ -55,7 +55,7 @@ export function DiagnosticsSetting() {
     <ToolDetailSection title="Diagnostics and local privacy">
       <ToolSettingRow
         title="Send diagnostics and crash reports"
-        description={`${DIAGNOSTICS_DESCRIPTION}Shares keyed-HMAC pseudonymized startup timing, onboarding progress, CLI reconnect samples, and scrubbed error reports so we can fix bugs. Never includes messages, code, or credentials.${choiceError ? ` ${choiceError}` : ""}`}
+        description={`${DIAGNOSTICS_DESCRIPTION}Shares keyed-HMAC pseudonymized startup timing, onboarding progress, CLI reconnect samples, and scrubbed error reports so we can fix bugs. Never includes document text, code, or credentials.${choiceError ? ` ${choiceError}` : ""}`}
         control={(
           <Switch
             checked={enabled}
