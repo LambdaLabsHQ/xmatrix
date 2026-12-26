@@ -27,7 +27,7 @@ const fixedRoutes = new Map([
   ["/api/client-compatibility", compatibility],
   ["/api/xmatrix/client-compatibility", compatibility],
   ["/api/client-defects", handleClientDefectsRoute],
-  ["/api/xmatrix/app-sign-in-handoff", (request, url) => handleAppSignInHandoffRoute(request, url)],
+  ["/api/xmatrix/app-sign-in-handoff", (request, url, env) => handleAppSignInHandoffRoute(request, url, env)],
   ["/api/xmatrix/native-session", (request, url, env, _ctx, options) => handleNativeSessionRoute(request, url, env, options)],
   ["/api/xmatrix/avatar", (request, url, _env, _ctx, options) => handleAvatarProxyRoute(request, url, options)],
   ["/api/xmatrix/me/avatar", (request, _url, env, _ctx, options) => handleMeAvatarRoute(request, { ...options, env })],
