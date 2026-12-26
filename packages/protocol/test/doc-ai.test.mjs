@@ -157,6 +157,21 @@ test("docAiGatewaySigningPayload formats canonical Ed25519 and HMAC strings", ()
     neutralized.body,
     "@codex\nCheck why `@claude` and `@xmatrix` failed (email foo@bar.com, code `@grok`)",
   );
+  const fullMachineId = `machine:${"a".repeat(64)}`;
+  const fullIdSpec = buildWorkerDispatchSpec({
+    harness: "codex",
+    machine: fullMachineId,
+    prompt: "Run checks on machine B",
+  });
+  assert.equal(typeof fullIdSpec, "object");
+  assert.equal(fullIdSpec.declarationLine, `@codex machine:${fullMachineId}`);
+  const spacedMachineSpec = buildWorkerDispatchSpec({
+    harness: "codex",
+    machine: "Mac Builder",
+    prompt: "Build iOS app",
+  });
+  assert.equal(typeof spacedMachineSpec, "object");
+  assert.equal(spacedMachineSpec.declarationLine, '@codex machine:"Mac Builder"');
   assert.equal(typeof buildWorkerDispatchSpec({ harness: "xmatrix", prompt: "loop" }), "string");
   assert.equal(typeof buildWorkerDispatchSpec({ harness: "xmatrix-ai", prompt: "loop" }), "string");
   assert.equal(typeof buildWorkerDispatchSpec({ harness: "codex @claude", prompt: "inject" }), "string");

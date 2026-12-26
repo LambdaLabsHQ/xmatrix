@@ -27,7 +27,7 @@ import {
   DocAiLedgerError,
 } from "../src/doc-ai-ledger";
 import { prepareDocAiTurn } from "../src/doc-ai-orchestrator";
-import { createHubDocAiToolExecutor } from "../src/doc-ai-tools";
+import { createHubDocAiToolExecutor, resolveWorkerOnlineStatus } from "../src/doc-ai-tools";
 import { registerDocAiRoutes } from "../src/index-routes-doc-ai";
 import { guideAgentlessMessage } from "../src/index-routes-welcome";
 import { dispatchProductMessageLaunches, startNewConversation } from "../src/product-message-post-commit";
@@ -1296,10 +1296,13 @@ test("dispatch_worker enforces setup_guide isolation, checks online workers, neu
   }
   assert.equal(appended.length, 0);
 
-  // 3. Rejects self-recursion (@xmatrix) and out-of-Space channels.
+  // 3. Rejects self-recursion (@xmatrix) and out-of-Space channels, and supports full 72-char machine:<64-hex> IDs without dropping explicit machine constraints.
+  const machineAId = `machine:${"a".repeat(64)}`;
+  const machineBId = `machine:${"b".repeat(64)}`;
   const onlineWorkers = [
-    { displayName: "codex", harness: "codex", machineId: "m1", machineName: "srv1", state: "enabled", online: true, signedOut: false, routingReady: true },
-    { displayName: "claude", harness: "claude", machineId: "m2", machineName: "srv2", state: "enabled", online: true, signedOut: false, routingReady: true },
+    { displayName: "codex", harness: "codex", machineId: machineAId, machineName: "machineA", state: "enabled", online: true, signedOut: false, routingReady: true },
+    { displayName: "codex", harness: "codex", machineId: machineBId, machineName: "machineB", state: "enabled", online: true, signedOut: false, routingReady: true },
+    { displayName: "claude", harness: "claude", machineId: machineBId, machineName: "machineB", state: "enabled", online: true, signedOut: false, routingReady: true },
   ];
   const seenMessages = new Map();
   const settledOutcomes = new Map();
@@ -1309,19 +1312,21 @@ test("dispatch_worker enforces setup_guide isolation, checks online workers, neu
     workerDispatchPort: {
       channelInSpace: async () => true,
       listWorkers: async () => onlineWorkers,
+      messageExists: async (_env, _ch, messageId) => seenMessages.has(messageId),
+      // Real PostgreSQL ordinary message replays return HTTP 200 without `reused: true`.
       appendMessage: async (_env, _ch, cmd) => {
         if (seenMessages.has(cmd.messageId)) {
-          return Response.json({ messageId: cmd.messageId, sequence: seenMessages.get(cmd.messageId), reused: true });
+          return Response.json({ messageId: cmd.messageId, sequence: seenMessages.get(cmd.messageId) });
         }
         const seq = seenMessages.size + 1;
         seenMessages.set(cmd.messageId, seq);
         appended.push(cmd);
-        return Response.json({ messageId: cmd.messageId, sequence: seq, reused: false });
+        return Response.json({ messageId: cmd.messageId, sequence: seq });
       },
       launchMessage: async (inp) => {
         launches.push(inp);
         const existing = settledOutcomes.get(inp.messageId);
-        if (existing) return existing;
+        if (existing) return { ...existing, alreadySettled: true };
         const rejectRun = inp.body.includes("trigger-reject");
         const outcome = rejectRun
           ? { launchedCount: 0, rejected: [{ code: "registration_daemon_offline", sourceMention: inp.declarationLine }] }
@@ -1335,8 +1340,24 @@ test("dispatch_worker enforces setup_guide isolation, checks online workers, neu
   const selfLoop = await liveExec("dispatch_worker", { harness: "xmatrix", prompt: "loop" });
   assert.equal(selfLoop.ok, false);
   assert.match(selfLoop.content, /invalid_args/u);
+  const overlongMachine = await liveExec("dispatch_worker", { harness: "codex", machine: "m".repeat(130), prompt: "run" });
+  assert.equal(overlongMachine.ok, false);
+  assert.match(overlongMachine.content, /invalid_args/u);
 
-  // 4. Online dispatch passes top-level launch:true, neutralizes prompt mentions, and deduplicates HTTP 200 reused retries.
+  // Full 72-char derived machine ID (`machine:<64-hex>`) must pin machine B rather than silently dropping to `@codex`.
+  const pinnedByFullId = await liveExec("dispatch_worker", {
+    harness: "codex",
+    machine: machineBId,
+    prompt: "Run on machine B by full ID",
+  });
+  assert.equal(pinnedByFullId.ok, true);
+  const pinnedData = JSON.parse(pinnedByFullId.content);
+  assert.equal(pinnedData.dispatched, true);
+  assert.equal(pinnedData.declarationLine, "@codex machine:machineB");
+  assert.equal(pinnedData.machine, "machineB");
+  assert.equal(actualRunsStarted, 1);
+
+  // 4. Online dispatch passes top-level launch:true, neutralizes prompt mentions, and deduplicates HTTP 200 retries (even without `reused: true`).
   const first = await liveExec("dispatch_worker", {
     harness: "codex",
     repo: "LambdaLabsHQ/xmatrix",
@@ -1345,16 +1366,17 @@ test("dispatch_worker enforces setup_guide isolation, checks online workers, neu
   assert.equal(first.ok, true);
   const firstData = JSON.parse(first.content);
   assert.equal(firstData.dispatched, true);
+  assert.equal(firstData.deduplicated, undefined);
   assert.equal(firstData.launchedCount, 1);
   assert.equal(firstData.harness, "codex");
   assert.equal(firstData.declarationLine, "@codex repo:LambdaLabsHQ/xmatrix");
-  assert.equal(appended.length, 1);
-  assert.equal(appended[0].launch, true);
-  assert.equal(appended[0].residual?.launch, undefined);
-  assert.equal(appended[0].body, "@codex repo:LambdaLabsHQ/xmatrix\nInvestigate why `@claude` and `@xmatrix` failed on PR #42");
-  assert.equal(actualRunsStarted, 1);
+  assert.equal(appended.length, 2);
+  assert.equal(appended[1].launch, true);
+  assert.equal(appended[1].residual?.launch, undefined);
+  assert.equal(appended[1].body, "@codex repo:LambdaLabsHQ/xmatrix\nInvestigate why `@claude` and `@xmatrix` failed on PR #42");
+  assert.equal(actualRunsStarted, 2);
 
-  // 4b. Retry after successful launch returns HTTP 200 { reused: true } -> deduplicated:true, dispatched:true, 0 duplicate Runs.
+  // 4b. Retry after successful launch returns HTTP 200 (no `reused` flag) -> deduplicated:true, dispatched:true, 0 duplicate Runs.
   const retrySuccess = await liveExec("dispatch_worker", {
     harness: "codex",
     repo: "LambdaLabsHQ/xmatrix",
@@ -1365,10 +1387,10 @@ test("dispatch_worker enforces setup_guide isolation, checks online workers, neu
   assert.equal(retrySuccessData.deduplicated, true);
   assert.equal(retrySuccessData.dispatched, true);
   assert.equal(retrySuccessData.launchedCount, 1);
-  assert.equal(appended.length, 1);
-  assert.equal(actualRunsStarted, 1);
+  assert.equal(appended.length, 2);
+  assert.equal(actualRunsStarted, 2);
 
-  // 5. Rejected launch (0 actual Runs) reports dispatched:false + rejection reason, AND retry after rejection stays dispatched:false.
+  // 5. Rejected launch (0 actual Runs) reports dispatched:false + rejection reason, AND retry after rejection stays dispatched:false with deduplicated:true.
   const rejectedFirst = await liveExec("dispatch_worker", {
     harness: "codex",
     prompt: "trigger-reject on offline daemon",
@@ -1376,9 +1398,10 @@ test("dispatch_worker enforces setup_guide isolation, checks online workers, neu
   assert.equal(rejectedFirst.ok, true);
   const rejectedFirstData = JSON.parse(rejectedFirst.content);
   assert.equal(rejectedFirstData.dispatched, false);
+  assert.equal(rejectedFirstData.deduplicated, undefined);
   assert.equal(rejectedFirstData.launchedCount, 0);
   assert.equal(rejectedFirstData.rejected[0].code, "registration_daemon_offline");
-  assert.equal(actualRunsStarted, 1);
+  assert.equal(actualRunsStarted, 2);
 
   const rejectedRetry = await liveExec("dispatch_worker", {
     harness: "codex",
@@ -1390,5 +1413,32 @@ test("dispatch_worker enforces setup_guide isolation, checks online workers, neu
   assert.equal(rejectedRetryData.dispatched, false);
   assert.equal(rejectedRetryData.launchedCount, 0);
   assert.equal(rejectedRetryData.rejected[0].code, "registration_daemon_offline");
-  assert.equal(actualRunsStarted, 1);
+  assert.equal(actualRunsStarted, 2);
+
+  // 6. Live machine presence on registration always overrides stale ownedDaemon/routingReady state (shared offline Workers stay offline).
+  assert.equal(resolveWorkerOnlineStatus({ liveMachineOnline: false, ownedDaemonStatus: undefined }), false);
+  assert.equal(resolveWorkerOnlineStatus({ liveMachineOnline: false, ownedDaemonStatus: "online" }), false);
+  assert.equal(resolveWorkerOnlineStatus({ liveMachineOnline: true, ownedDaemonStatus: undefined }), true);
+  assert.equal(resolveWorkerOnlineStatus({ liveMachineOnline: undefined, ownedDaemonStatus: "online" }), true);
+  assert.equal(resolveWorkerOnlineStatus({ liveMachineOnline: undefined, ownedDaemonStatus: undefined }), false);
+
+  // 7. When two enabled Workers share the same machineName, pinning by full 72-char ID emits the exact ID rather than an ambiguous name.
+  const dupExec = createHubDocAiToolExecutor({
+    ...baseCtx,
+    workerDispatchPort: {
+      channelInSpace: async () => true,
+      listWorkers: async () => [
+        { displayName: "codex", harness: "codex", machineId: machineAId, machineName: "MacBook", state: "enabled", online: true, signedOut: false, routingReady: true },
+        { displayName: "codex", harness: "codex", machineId: machineBId, machineName: "MacBook", state: "enabled", online: true, signedOut: false, routingReady: true },
+      ],
+      messageExists: async () => false,
+      appendMessage: async (_env, _ch, cmd) => Response.json({ messageId: cmd.messageId, sequence: 1 }),
+      launchMessage: async () => ({ launchedCount: 1 }),
+    },
+  });
+  const dupRes = await dupExec("dispatch_worker", { harness: "codex", machine: machineBId, prompt: "Pin exact B" });
+  assert.equal(dupRes.ok, true);
+  const dupData = JSON.parse(dupRes.content);
+  assert.equal(dupData.dispatched, true);
+  assert.equal(dupData.declarationLine, `@codex machine:${machineBId}`);
 });

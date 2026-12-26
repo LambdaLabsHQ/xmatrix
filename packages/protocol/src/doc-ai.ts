@@ -542,7 +542,7 @@ export const DOC_AI_TOOL_DEFINITIONS: readonly DocAiGatewayToolDefinition[] = [
       properties: {
         prompt: { type: "string", minLength: 1, maxLength: 4000 },
         harness: { type: "string", minLength: 1, maxLength: 32 },
-        machine: { type: "string", minLength: 1, maxLength: 64 },
+        machine: { type: "string", minLength: 1, maxLength: 128 },
         model: { type: "string", minLength: 1, maxLength: 80 },
         repo: { type: "string", minLength: 3, maxLength: 200 },
         reason: { type: "string", maxLength: 300 },
@@ -554,7 +554,7 @@ export const DOC_AI_TOOL_DEFINITIONS: readonly DocAiGatewayToolDefinition[] = [
 ];
 
 const WORKER_HARNESS_RE = /^[a-z][a-z0-9_-]{0,31}$/iu;
-const WORKER_MACHINE_RE = /^[A-Za-z0-9._-]{1,64}$/u;
+const WORKER_MACHINE_RE = /^[\p{L}\p{N}._:-](?:[\p{L}\p{N} ._:-]{0,126}[\p{L}\p{N}._:-])?$/u;
 const WORKER_MODEL_RE = /^[A-Za-z0-9._:/-]{1,80}$/u;
 const WORKER_REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/u;
 const FORBIDDEN_DISPATCH_HARNESSES = new Set(["xmatrix", "xmatrix-ai"]);
@@ -601,7 +601,7 @@ export function buildWorkerDispatchSpec(input: {
   // top-line declaration can trigger a Worker launch (prevents multi-summon injection).
   const safePrompt = neutralizeOperationalMentions(prompt);
   const parts = [`@${harness}`];
-  if (machine) parts.push(`machine:${machine}`);
+  if (machine) parts.push(machine.includes(" ") ? `machine:"${machine}"` : `machine:${machine}`);
   if (model) parts.push(`model:${model}`);
   if (repo) parts.push(`repo:${repo}`);
   const declarationLine = parts.join(" ");

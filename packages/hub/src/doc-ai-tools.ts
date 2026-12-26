@@ -13,6 +13,8 @@ import {
   DOC_AI_TOOL_NAMES,
   MAX_SETTINGS_PER_CARD,
   buildWorkerDispatchSpec,
+  machineMentionValue,
+  machineTagSelects,
   pageOutline,
   pageSection,
   parseHarnessInventory,
@@ -31,6 +33,7 @@ import { createProductPage } from "./index-routes-pages";
 import { listOwnerMachineDaemons, machineRepository } from "./machines";
 import { reconcileMessageSummonsAfterAppend } from "./message-summon-reconcile";
 import { pageRepository, sessionCall, sessionPrincipal } from "./page-session-client";
+import { postgresMessageExists, withPostgresMessageRequestScope } from "./postgres-message-authority";
 import { readDocumentExcerpt } from "./channel-document-window";
 import { dispatchProductMessageAppend } from "./product-message-append";
 import { dispatchRegistrationLaunchesAfterMessage } from "./registration-launch-dispatch";
@@ -80,6 +83,7 @@ export interface DocAiToolContext {
   readonly workerDispatchPort?: {
     readonly channelInSpace?: (env: Env, spaceId: string, channelId: string) => Promise<boolean>;
     readonly listWorkers?: (env: Env, actorUserId: string, spaceId: string) => Promise<readonly DocAiWorkerCandidate[]>;
+    readonly messageExists?: (env: Env, channelId: string, messageId: string, actorUserId: string) => Promise<boolean>;
     readonly appendMessage?: typeof dispatchProductMessageAppend;
     readonly launchMessage?: (input: {
       readonly env: Env;
@@ -92,6 +96,7 @@ export interface DocAiToolContext {
     }) => Promise<{
       readonly launchedCount: number;
       readonly pendingCount?: number;
+      readonly alreadySettled?: boolean;
       readonly rejected?: readonly { readonly code: string; readonly sourceMention?: string }[];
     }>;
   };
@@ -123,6 +128,21 @@ function optString(args: Record<string, unknown>, key: string, maxLen: number): 
   return trimmed.length > 0 && trimmed.length <= maxLen ? trimmed : undefined;
 }
 
+/** Strict optional string parser that rejects non-string or overlong explicit arguments instead of silently dropping them. */
+function strictOptString(
+  args: Record<string, unknown>,
+  key: string,
+  maxLen: number,
+): { readonly ok: true; readonly value: string | undefined } | { readonly ok: false; readonly error: string } {
+  const value = args[key];
+  if (value === undefined || value === null) return { ok: true, value: undefined };
+  if (typeof value !== "string") return { ok: false, error: `${key} must be a string` };
+  const trimmed = value.trim();
+  if (!trimmed) return { ok: true, value: undefined };
+  if (trimmed.length > maxLen) return { ok: false, error: `${key} exceeds maximum length (${maxLen})` };
+  return { ok: true, value: trimmed };
+}
+
 function clipText(value: string, maxChars: number): string {
   if (value.length <= maxChars) return value;
   return `${value.slice(0, maxChars)}\n…[truncated]`;
@@ -147,6 +167,19 @@ async function assertChannelInSpace(env: Env, spaceId: string, channelId: string
   } catch {
     return false;
   }
+}
+
+/**
+ * Resolves live machine reachability for a registered Worker.
+ * Prefers authoritative real-time presence on the registration (covers both owned and shared Workers);
+ * never infers online status from static `routingReady` when live presence is offline or absent.
+ */
+export function resolveWorkerOnlineStatus(input: {
+  readonly liveMachineOnline?: boolean;
+  readonly ownedDaemonStatus?: unknown;
+}): boolean {
+  if (typeof input.liveMachineOnline === "boolean") return input.liveMachineOnline;
+  return input.ownedDaemonStatus === "online";
 }
 
 async function inspectSpaceWorkers(
@@ -190,7 +223,10 @@ async function inspectSpaceWorkers(
     const ownedDaemon = daemonById.get(reg.key.machineId);
     const ownedName = typeof ownedDaemon?.name === "string" && ownedDaemon.name ? ownedDaemon.name : "";
     const signedOut = signedOutKeys.has(`${reg.key.ownerUserId}\0${reg.key.machineId}\0${reg.key.harness}`);
-    const online = ownedDaemon ? ownedDaemon.status === "online" : reg.routingReady === true;
+    const online = resolveWorkerOnlineStatus({
+      liveMachineOnline: reg.live?.machine?.online,
+      ownedDaemonStatus: ownedDaemon?.status,
+    });
     return {
       displayName: reg.displayName,
       harness: reg.key.harness,
@@ -205,6 +241,17 @@ async function inspectSpaceWorkers(
   return { machines, workers };
 }
 
+async function defaultDispatchMessageExists(
+  env: Env,
+  channelId: string,
+  messageId: string,
+  actorUserId: string,
+): Promise<boolean> {
+  return withPostgresMessageRequestScope(env, (scope) =>
+    postgresMessageExists(env, { channelId, messageId, principal: { kind: "user", id: actorUserId } }, scope),
+  ).catch(() => false);
+}
+
 async function defaultLaunchDispatchedMessage(input: {
   readonly env: Env;
   readonly channelId: string;
@@ -216,15 +263,28 @@ async function defaultLaunchDispatchedMessage(input: {
 }): Promise<{
   readonly launchedCount: number;
   readonly pendingCount?: number;
+  readonly alreadySettled?: boolean;
   readonly rejected?: readonly { readonly code: string; readonly sourceMention?: string }[];
 }> {
+  const database = runtimePlacement(input.env).database;
+  const beforeSummary = await summarizeMessageSummonDispatches(database, {
+    channelId: input.channelId,
+    messageId: input.messageId,
+  }).catch(() => null);
+  if (beforeSummary && beforeSummary.total > 0 && beforeSummary.pending === 0) {
+    return {
+      launchedCount: beforeSummary.launchedCount,
+      alreadySettled: true,
+      ...(beforeSummary.rejected.length > 0 ? { rejected: beforeSummary.rejected } : {}),
+    };
+  }
   const durable = await reconcileMessageSummonsAfterAppend(input.env, {
     channelId: input.channelId,
     messageId: input.messageId,
     senderKind: "user",
   }).catch(() => null);
   if (durable !== null) {
-    const summary = await summarizeMessageSummonDispatches(runtimePlacement(input.env).database, {
+    const summary = await summarizeMessageSummonDispatches(database, {
       channelId: input.channelId,
       messageId: input.messageId,
     });
@@ -694,11 +754,21 @@ export function createHubDocAiToolExecutor(ctx: DocAiToolContext): DocAiToolExec
           }
           const prompt = reqString(args, "prompt", 4_000);
           if (!prompt) return toolFailure("prompt is required (1 to 4000 characters)", "invalid_args");
-          const requestedHarness = optString(args, "harness", 32);
-          const requestedMachine = optString(args, "machine", 64);
-          const requestedModel = optString(args, "model", 80);
-          const requestedRepo = optString(args, "repo", 200);
-          const reason = optString(args, "reason", 300);
+          const parsedHarness = strictOptString(args, "harness", 32);
+          if (!parsedHarness.ok) return toolFailure(parsedHarness.error, "invalid_args");
+          const parsedMachine = strictOptString(args, "machine", 128);
+          if (!parsedMachine.ok) return toolFailure(parsedMachine.error, "invalid_args");
+          const parsedModel = strictOptString(args, "model", 80);
+          if (!parsedModel.ok) return toolFailure(parsedModel.error, "invalid_args");
+          const parsedRepo = strictOptString(args, "repo", 200);
+          if (!parsedRepo.ok) return toolFailure(parsedRepo.error, "invalid_args");
+          const parsedReason = strictOptString(args, "reason", 300);
+          if (!parsedReason.ok) return toolFailure(parsedReason.error, "invalid_args");
+          const requestedHarness = parsedHarness.value;
+          const requestedMachine = parsedMachine.value;
+          const requestedModel = parsedModel.value;
+          const requestedRepo = parsedRepo.value;
+          const reason = parsedReason.value;
 
           const workers = ctx.workerDispatchPort?.listWorkers
             ? await ctx.workerDispatchPort.listWorkers(ctx.env, ctx.authUser.id, ctx.spaceId)
@@ -738,7 +808,10 @@ export function createHubDocAiToolExecutor(ctx: DocAiToolContext): DocAiToolExec
           if (requestedMachine) {
             const lower = requestedMachine.toLowerCase();
             candidates = candidates.filter(
-              (w) => w.machineName.toLowerCase() === lower || w.machineId.toLowerCase() === lower,
+              (w) =>
+                w.machineName.toLowerCase() === lower
+                || w.machineId.toLowerCase() === lower
+                || machineTagSelects(requestedMachine, w.machineId, w.machineName),
             );
           }
           const nonDispatched = (summary: string, code: string) => ({
@@ -775,10 +848,18 @@ export function createHubDocAiToolExecutor(ctx: DocAiToolContext): DocAiToolExec
           }
 
           const selected = fallbackOnline[0]!;
+          const duplicateMachineName = enabled.some(
+            (w) => w.machineId !== selected.machineId && w.machineName.toLowerCase() === selected.machineName.toLowerCase(),
+          );
+          const pinnedMachine = requestedMachine
+            ? (duplicateMachineName
+              ? selected.machineId
+              : (machineMentionValue(selected.machineId, selected.machineName) || selected.machineName || selected.machineId))
+            : undefined;
           const spec = buildWorkerDispatchSpec({
             harness: selected.harness,
             // Only pin machine when explicitly requested; otherwise let Hub's joint scheduler pick the best online machine.
-            ...(requestedMachine ? { machine: selected.machineName } : {}),
+            ...(pinnedMachine ? { machine: pinnedMachine } : {}),
             ...(requestedModel ? { model: requestedModel } : {}),
             ...(requestedRepo ? { repo: requestedRepo } : {}),
             prompt,
@@ -791,6 +872,12 @@ export function createHubDocAiToolExecutor(ctx: DocAiToolContext): DocAiToolExec
           const messageId = `xmatrix-dispatch:${digest}`;
           const commandId = `product:xmatrix-dispatch:${digest}`;
           const senderLabel = ctx.authUser.name || ctx.authUser.email || ctx.authUser.id;
+          const alreadyExisted = await (ctx.workerDispatchPort?.messageExists ?? defaultDispatchMessageExists)(
+            ctx.env,
+            channelId,
+            messageId,
+            ctx.authUser.id,
+          );
           const append = ctx.workerDispatchPort?.appendMessage ?? dispatchProductMessageAppend;
           const response = await append(ctx.env, channelId, {
             commandId,
@@ -826,7 +913,7 @@ export function createHubDocAiToolExecutor(ctx: DocAiToolContext): DocAiToolExec
           const appendPayload = response.ok
             ? (await response.clone().json().catch(() => null)) as { reused?: unknown } | null
             : null;
-          const reused = response.status === 409 || appendPayload?.reused === true;
+          const reused = alreadyExisted || response.status === 409 || appendPayload?.reused === true;
 
           const launch = ctx.workerDispatchPort?.launchMessage ?? defaultLaunchDispatchedMessage;
           const launched = await launch({
@@ -838,10 +925,11 @@ export function createHubDocAiToolExecutor(ctx: DocAiToolContext): DocAiToolExec
             declarationLine: spec.declarationLine,
             reused,
           });
+          const deduplicated = reused || launched.alreadySettled === true;
           const dispatched = launched.launchedCount > 0;
           const rejected = launched.rejected ?? [];
           const summary = dispatched
-            ? (reused
+            ? (deduplicated
               ? `Worker @${spec.harness} already dispatched for this request`
               : `Dispatched @${spec.harness}${spec.machine ? ` on ${spec.machine}` : ""}`)
             : rejected.length > 0
@@ -853,7 +941,7 @@ export function createHubDocAiToolExecutor(ctx: DocAiToolContext): DocAiToolExec
             content: serializeResult({
               ok: true,
               dispatched,
-              ...(reused ? { deduplicated: true } : {}),
+              ...(deduplicated ? { deduplicated: true } : {}),
               channelId,
               messageId,
               harness: spec.harness,
