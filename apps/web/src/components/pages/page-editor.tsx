@@ -12,7 +12,7 @@ import {
 } from "@xmatrix/protocol/page-document";
 import {
   Code2, FileCode2, ImagePlus, Heading1, Heading2, Heading3,
-  FileText, Hash, List, ListChecks, ListOrdered, Minus, Pilcrow, Quote, Table, PlugZap,
+  FileText, Hash, List, ListChecks, ListOrdered, Minus, Pilcrow, Quote, Sparkles, Table, PlugZap,
 } from "lucide-react";
 import { toggleMark } from "prosemirror-commands";
 import type { Node as DocNode } from "prosemirror-model";
@@ -61,6 +61,7 @@ import { DocumentLinkPopover, DocumentSelectionToolbar } from "@/components/docu
 import { commentableTableCell, DocumentTableToolbar, measureTableToolbarPosition } from "@/components/document/document-table-toolbar";
 import { APP_CONNECTORS } from "@/lib/app-connectors";
 import { useAuthToken } from "@/lib/auth-context";
+import { checkSpaceDocAiEnabled } from "@/lib/doc-ai/doc-ai-client";
 import { faceDirectory } from "@/lib/faces/face-directory";
 import { useReaderLocale } from "@/lib/onboarding-locale";
 import type { ChannelReference } from "@/components/dashboard/message-reference-catalog";
@@ -136,6 +137,12 @@ import {
   stashUnsentComment,
   type UnsentCommentStash,
 } from "./page-session-state";
+import {
+  applySelectionAiResult,
+  captureSelectionAiDraft,
+  type PageSelectionAiDraft,
+} from "./page-selection-ai-model";
+import { PageSelectionAiPopover } from "./page-selection-ai-popover";
 
 export interface SuggestionControl { take(): void; leave(): void; step(by: -1 | 0 | 1): void }
 export type { CursorPresence, Discussion };
@@ -427,7 +434,7 @@ const NO_PAGE_WORKSPACES: SerializedWorkspace[] = [];
 export type PageEditorSession = Pick<
   PageLiveSession,
   "doc" | "awareness" | "fragment" | "synced" | "on" | "bindComposingGate" | "flushComposingUpdates"
-> & Partial<Pick<PageLiveSession, "bindInboundDeferGate" | "flushDeferredInbound" | "currentDocEpoch">>;
+> & Partial<Pick<PageLiveSession, "bindInboundDeferGate" | "flushDeferredInbound" | "currentDocEpoch" | "pageId">>;
 
 export interface PageEditorProps {
   session: PageEditorSession;
@@ -711,8 +718,27 @@ export function PageEditor(props: PageEditorProps) {
   const [linkDraft, setLinkDraft] = useState<string | null>(null);
   const linkDraftRef = useRef<string | null>(null);
   linkDraftRef.current = linkDraft;
+  const [selectionAiDraft, setSelectionAiDraft] = useState<PageSelectionAiDraft | null>(null);
+  const [docAiEnabled, setDocAiEnabled] = useState(false);
   const [fileDraft, setFileDraft] = useState<string | null>(null);
   const [fileDraftError, setFileDraftError] = useState(false);
+
+  const effectiveDocAiSpaceId = spaceId ?? completion?.spaceId ?? null;
+  const effectiveDocAiToken = authToken || actions?.commentComposer?.token || "";
+  useEffect(() => {
+    if (!canEdit) setSelectionAiDraft(null);
+  }, [canEdit]);
+  useEffect(() => {
+    if (!canEdit || !effectiveDocAiSpaceId || !effectiveDocAiToken) {
+      setDocAiEnabled(false);
+      return;
+    }
+    const controller = new AbortController();
+    void checkSpaceDocAiEnabled(effectiveDocAiSpaceId, effectiveDocAiToken, controller.signal).then((enabled) => {
+      if (!controller.signal.aborted) setDocAiEnabled(enabled);
+    });
+    return () => controller.abort();
+  }, [canEdit, effectiveDocAiSpaceId, effectiveDocAiToken]);
   const menu = useRef({ trigger: null as PageTrigger | null, items: [] as MenuItem[], index: 0 });
   const [sectionsRead, setSectionsRead] = useState<ReadonlyMap<string, PageSections>>(() => new Map());
 
@@ -1437,7 +1463,7 @@ export function PageEditor(props: PageEditorProps) {
         hasNonEmptySelection: !toolbar.empty,
         hasFocus: toolbar.focused,
         isComposing: toolbar.composing,
-        hasActiveDraft: Boolean(commentDraft) || linkDraft !== null,
+        hasActiveDraft: Boolean(commentDraft) || linkDraft !== null || selectionAiDraft !== null,
         whollyInCodeBlock: toolbar.whollyInCodeBlock,
         hasInlineCodeMark: toolbar.hasInlineCodeMark,
         canEdit,
@@ -1455,7 +1481,7 @@ export function PageEditor(props: PageEditorProps) {
     : [];
   menu.current.items = menuItems;
   const menuAt = trigger && menuItems.length ? place(trigger.from) : null;
-  const composerCompletionOpen = Boolean(canEdit && toolbar?.focused && !trigger && !commentDraft && pageComposerCompletion.isCompletionOpen);
+  const composerCompletionOpen = Boolean(canEdit && toolbar?.focused && !trigger && !commentDraft && !selectionAiDraft && pageComposerCompletion.isCompletionOpen);
   const [, setComposerPopoverTick] = useState(0);
   useEffect(() => {
     if (!composerCompletionOpen) return;
@@ -1609,6 +1635,22 @@ export function PageEditor(props: PageEditorProps) {
             onToggleMark: (mark: SelectionFormatMark) => run(toggleMark(pageSchema.marks[mark])),
             onOpenLink: () => setLinkDraft(toolbar.link ?? ""),
           } : null}
+          secondaryAction={canEdit && docAiEnabled && effectiveDocAiSpaceId && effectiveDocAiToken && !toolbar.empty && toolbar.quote.length > 0
+            ? {
+              label: "AI",
+              icon: <Sparkles aria-hidden="true" />,
+              ariaLabel: readerLocale === "zh" ? "AI 划词编辑" : "Edit selection with AI",
+              title: readerLocale === "zh" ? "AI 划词编辑（润色 / 扩写 / 总结 / 翻译）" : "Edit selection with AI",
+              dataAction: "page-selection-ai",
+              onClick: () => {
+                const { from, to } = current.state.selection;
+                const draft = captureSelectionAiDraft(current.state, from, to, selectionMenu, session.fragment);
+                if (!draft) return;
+                setLinkDraft(null);
+                setSelectionAiDraft(draft);
+              },
+            }
+            : null}
           primaryAction={selectionCaps.showComment
             ? (actions?.comment
                 ? { label: "Comment", onClick: () => { openComment(current, "selection"); } }
@@ -1620,6 +1662,28 @@ export function PageEditor(props: PageEditorProps) {
                   : null)
             : null}
           mobileQuote={toolbar.quote}
+        />
+      )}
+      {selectionAiDraft && canEdit && effectiveDocAiSpaceId && effectiveDocAiToken && (
+        <PageSelectionAiPopover
+          draft={selectionAiDraft}
+          containerWidth={frame.current?.clientWidth ?? 0}
+          spaceId={effectiveDocAiSpaceId}
+          pageId={session.pageId ?? null}
+          token={effectiveDocAiToken}
+          onApply={(resultMarkdown, mode) => {
+            const editor = view.current;
+            if (!editor || editor.isDestroyed || !editable.current) return "selection_changed";
+            const applied = applySelectionAiResult(editor.state, selectionAiDraft, resultMarkdown, mode, session.fragment);
+            if (!applied.ok) return applied.reason;
+            editor.dispatch(applied.tr);
+            editor.focus();
+            return "ok";
+          }}
+          onClose={() => {
+            setSelectionAiDraft(null);
+            view.current?.focus();
+          }}
         />
       )}
       {blame && drawn && <PageAuthorGutterLayer view={drawn.view} doc={drawn.doc} frame={frame} source={blame} />}

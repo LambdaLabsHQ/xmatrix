@@ -102,6 +102,7 @@ export function DocumentSelectionToolbar({
   testId,
   formatting,
   primaryAction,
+  secondaryAction,
   mobileQuote,
   enableMobileDock = true,
 }: {
@@ -109,13 +110,14 @@ export function DocumentSelectionToolbar({
   readonly testId: string;
   readonly formatting: SelectionToolbarFormatting | null;
   readonly primaryAction: SelectionToolbarAction | null;
+  readonly secondaryAction?: SelectionToolbarAction | null;
   readonly mobileQuote?: string;
   readonly enableMobileDock?: boolean;
 }) {
   if (
     enableMobileDock
     && isCoarsePointerViewport()
-    && primaryAction
+    && (primaryAction || secondaryAction)
     && typeof document !== "undefined"
   ) {
     const vv = window.visualViewport;
@@ -134,6 +136,7 @@ export function DocumentSelectionToolbar({
         <SelectionToolbarPopover
           testId={testId}
           primaryAction={primaryAction}
+          secondaryAction={secondaryAction}
           mobileQuote={mobileQuote}
         />
       </div>,
@@ -157,6 +160,7 @@ export function DocumentSelectionToolbar({
         testId={testId}
         formatting={formatting}
         primaryAction={primaryAction}
+        secondaryAction={secondaryAction}
       />
     </div>
   );
