@@ -71,8 +71,8 @@ const CONTROLS: Record<SettingControl, (props: ControlProps) => ReactNode> = {
       variant="primary" className="flex min-w-0 flex-1 flex-wrap items-center gap-2" save={(value) => make(setting.address, value)} />
   ),
   "sign-in": (props) => <SignInControl {...props} />,
-  connect: ({ setting }) => setting.href ? (
-    <a className={actionClass({ variant: "primary", size: "sm" })} href={setting.href}>Connect {setting.scope}</a>
+  connect: ({ setting, copy }) => setting.href ? (
+    <a className={actionClass({ variant: "primary", size: "sm" })} href={setting.href}>{connectionAction(setting, copy)}</a>
   ) : null,
   grant: ({ setting, busy, make }) => (
     <button type="button" disabled={busy} className={actionClass({ variant: "primary", size: "sm" })}
@@ -130,6 +130,10 @@ function SignInControl({ setting, busy, make }: ControlProps) {
   </>;
 }
 
+function connectionAction(setting: CardSetting, copy: SettingsCardCopy): string {
+  return copy.connect(setting.scope, setting.state !== "missing");
+}
+
 /** Where a setting stands, in the words of its control. */
 function stateWord(setting: CardSetting, copy: SettingsCardCopy): string {
   // An adopted text is its own value: the row says where it stands, not the text again.
@@ -149,7 +153,7 @@ function heading(settings: readonly CardSetting[], satisfied: boolean, copy: Set
   const [only] = settings;
   if (settings.length !== 1 || !only) return satisfied ? copy.allSet : copy.needed(settings.length);
   if (satisfied) return only.control === "sign-in" || only.control === "connect" ? `${only.scope} is ready` : `${only.label}: done`;
-  return only.control === "sign-in" ? `Sign in to ${only.scope}` : only.control === "connect" ? `Connect ${only.scope} again`
+  return only.control === "sign-in" ? `Sign in to ${only.scope}` : only.control === "connect" ? connectionAction(only, copy)
     : only.control === "harness-sign-in" ? only.scope : only.control === "adopt" ? copy.preApprovalsLabel(only.label)
     : only.control === "grant" ? only.label
     : `${only.scope} needs ${only.label}`;
