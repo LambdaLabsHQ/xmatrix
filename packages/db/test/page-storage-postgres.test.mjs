@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { describe } from "node:test";
 import { allocateBalancedPagePositions, reassemblePageMarkdownFromBlocks } from "@xmatrix/protocol";
 import { createAuthorityDatabase, DatabaseCommitUnknownError } from "../dist/index.js";
 import { keepBlames, walkBlame } from "../dist/page-blame.js";
@@ -14,7 +15,8 @@ import { readBundlePagesInTx } from "../dist/page-bundle-batch-read.js";
 import { accessibleTree, PostgresPageRepository } from "../dist/page-control.js";
 import { describePageConversations } from "../dist/page-conversations.js";
 import { keepSectionChanges, walkSectionChanges } from "../dist/page-section-changes.js";
-import { expectErrorCode as code, seedSpaceGraph, withIsolatedDb, withPageFixture as withSharedPageFixture } from "./pg-seed.fixture.mjs";
+import { expectErrorCode as code, seedSpaceGraph, withIsolatedDb } from "./pg-seed.fixture.mjs";
+import { withPageFixture as withSharedPageFixture } from "./page-fixture.fixture.mjs";
 import { boundedPostgresTransaction, connectionString, integration, postgresDatabase as database } from "./postgres-database.fixture.mjs";
 import { checkReadBudget } from "./postgres-read-cost.fixture.mjs";
 import { recoveringPageRepository } from "./response-fault-postgres.fixture.mjs";
@@ -23,6 +25,7 @@ const r = () => crypto.randomUUID();
 
 // ── Page read cost & recovery ─────────────────────────────────────────────────
 
+describe("page storage postgres", { concurrency: 2 }, () => {
 integration("page reads keep linear work and bounded response costs across statistics changes", async (t) => {
   await withIsolatedDb("page_read_cost", async ({ client }) => {
     const tables = ["data.container_blocks", "data.messages", "data.block_revisions", "data.container_revisions"];
@@ -581,7 +584,7 @@ integration("page message edits, cursor anchors, EXPLAIN plan, and open-bundle 2
     } finally {
       await client.query("ROLLBACK");
     }
-    assert.match(planText, /page_revisions_conversation_idx|page_revisions_pkey/u);
+    assert.match(planText, /page_revisions_conversation_idx|page_revisions_pkey|page_revisions_space_created_idx/u);
     assert.match(planText, /"Subplan Name":"CTE spans"/u);
     assert.match(planText, /"Subplan Name":"CTE revs"/u);
 
@@ -789,4 +792,5 @@ integration("page conversations, agentsOnPages, ancestor chain bytes, >256 KiB b
     assert.equal(listed.length, 42);
     assert.equal(listed.filter((i) => /^Page \d+$/u.test(i.title) && i.summary?.text === "s".repeat(240)).length, 40);
   }, { observer: (p) => obs2.push(p) });
+});
 });

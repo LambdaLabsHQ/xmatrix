@@ -45,7 +45,21 @@ export * from "./client-compatibility.js";
 export * from "./connections/client-metadata.js";
 export * from "./channel-message.js";
 export * from "./channel-history-fold.js";
-export { channelAboutWriteSupersedes } from "@xmatrix/core-mbt";
+export {
+  aiDualPoolSnapshot,
+  channelAboutWriteSupersedes,
+  effectiveSeatCreditAllowance,
+  planAiDualPoolFinalize,
+  planAiDualPoolReserve,
+  prorateSeatCreditChange,
+  utcMonthRemainingPermille,
+  type AiCreditOutcome,
+  type AiCreditPool,
+  type AiCreditRejectCode,
+  type AiDualPoolSnapshotResult,
+  type AiFinalizePlanResult,
+  type AiReservePlanResult,
+} from "@xmatrix/core-mbt";
 export * from "./channel-document.js";
 export * from "./channel-document-address.js";
 export * from "./comment-anchor-reanchor.js";
@@ -344,6 +358,7 @@ export * from "./blocks.js";
 export * from "./block-revision-command.js";
 export * from "./page-blockizer.js";
 export * from "./channel-load-plan.js";
+export * from "./doc-ai.js";
 export {
   commentAstRunMapRange,
   commentCrystallizeTransition,
@@ -355,6 +370,9 @@ export {
   desktopUpdaterCheckAdmission,
   desktopUpdaterEventStep,
   desktopUpdaterInitStep,
+  freeAllowancePeriodYm,
+  freeAllowanceSnapshot,
+  freeUsageAttributionSplit,
   instanceDeletionFence,
   pageCommentTransition,
   pagePublishGateStatus,

@@ -27,14 +27,23 @@ const REVIEWED_COORDINATORS = new Map([
 
 const PROMISE_NAMES = new Set(["Promise", "PromiseLike"]);
 
-async function listTsSources(dir) {
-  return (await readdir(dir, { recursive: true }))
-    .filter((file) => /\.tsx?$/u.test(file) && !file.endsWith(".d.ts"))
-    .map((file) => path.join(dir, file));
+const tsSourcesCache = new Map();
+function readTsSources(dir) {
+  let cached = tsSourcesCache.get(dir);
+  if (!cached) {
+    cached = (async () => {
+      const files = (await readdir(dir, { recursive: true }))
+        .filter((file) => /\.tsx?$/u.test(file) && !file.endsWith(".d.ts"))
+        .map((file) => path.join(dir, file));
+      return Promise.all(files.map(async (file) => ({ file, text: await readFile(file, "utf8") })));
+    })();
+    tsSourcesCache.set(dir, cached);
+  }
+  return cached;
 }
 
 function constantCoordinatorNames(text) {
-  const source = ts.createSourceFile("coordinator.ts", text, ts.ScriptTarget.Latest, true);
+  const source = ts.createSourceFile("coordinator.ts", text, ts.ScriptTarget.Latest, false);
   const names = [];
   const visit = (node) => {
     if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === "idFromName") {
@@ -50,7 +59,7 @@ function constantCoordinatorNames(text) {
 }
 
 function isolateSharedPromises(text) {
-  const source = ts.createSourceFile("module.ts", text, ts.ScriptTarget.Latest, true);
+  const source = ts.createSourceFile("module.ts", text, ts.ScriptTarget.Latest, false);
   const localTypes = new Map();
   for (const stmt of source.statements) {
     if (ts.isTypeAliasDeclaration(stmt) || ts.isInterfaceDeclaration(stmt)) localTypes.set(stmt.name.text, stmt);
@@ -89,8 +98,7 @@ test("no Durable Object is addressed by a new constant name", async () => {
   assert.deepEqual(constantCoordinatorNames('namespace.idFromName("global"); namespace.idFromName((GLOBAL_OBJECT_NAME))'), ['"global"', "GLOBAL_OBJECT_NAME"]);
 
   const found = [];
-  for (const file of await listTsSources(HUB_SRC)) {
-    const text = await readFile(file, "utf8");
+  for (const { file, text } of await readTsSources(HUB_SRC)) {
     if (!text.includes("idFromName")) continue;
     for (const name of constantCoordinatorNames(text)) {
       if (!REVIEWED_COORDINATORS.has(name)) found.push(`${path.relative(HUB_SRC, file)}: ${name}`);
@@ -101,8 +109,7 @@ test("no Durable Object is addressed by a new constant name", async () => {
 
 test("Hub source loads internal modules statically and docs/operations/hub-environment.md matches the catalog", async () => {
   const offenders = [];
-  for (const file of await listTsSources(HUB_SRC)) {
-    const text = await readFile(file, "utf8");
+  for (const { file, text } of await readTsSources(HUB_SRC)) {
     if (/\bawait\s+import\(\s*["']\.{1,2}\//u.test(text)) offenders.push(path.relative(HUB_SRC, file));
   }
   assert.deepEqual(offenders, []);
@@ -132,9 +139,9 @@ test("no Worker module keeps a module-level Promise where another request can aw
   ]);
 
   const found = [];
-  for (const root of WORKER_ROOTS) {
-    for (const file of await listTsSources(path.join(REPOSITORY, root))) {
-      const text = await readFile(file, "utf8");
+  const rootLists = await Promise.all(WORKER_ROOTS.map((root) => readTsSources(path.join(REPOSITORY, root))));
+  for (const list of rootLists) {
+    for (const { file, text } of list) {
       if (!text.includes("Promise")) continue;
       for (const variable of isolateSharedPromises(text)) {
         found.push(`${path.relative(REPOSITORY, file)}: ${variable}`);

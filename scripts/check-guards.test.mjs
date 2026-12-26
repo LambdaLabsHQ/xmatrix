@@ -1,13 +1,21 @@
 import fs from "node:fs";
+import { execFileSync } from "node:child_process";
+import { deserialize, serialize } from "node:v8";
 import ts from "typescript";
 import { assert, path, test, withTempDir, writeFixtureFiles } from "./script-test-fixture.mjs";
-import { unusedImports } from "./check-unused-imports.mjs";
+import { resolveAstGrepInvocation } from "./check-ast-grep.mjs";
+import { checkUnusedImportsFiles, unusedImports } from "./check-unused-imports.mjs";
 import { duplicateCssRules } from "./check-css-duplicate-rules.mjs";
 import { checkSqlMigrations, STRICT_FROM_MIGRATION } from "./check-sql-migrations.mjs";
 import { checkModuleBoundaries } from "./check-module-boundaries.mjs";
 import { compareToBudget, lifecycleShapes } from "./check-lifecycle-ratchet.mjs";
 import { checkDbSqlSchema } from "./check-db-sql-schema.mjs";
-import { checkProblemSurfaceSource } from "./check-problem-surface.mjs";
+import { checkProblemSurfaceSource, checkProblemSurfaceTree } from "./check-problem-surface.mjs";
+import {
+  computeKnipCacheFingerprint,
+  persistVerifiedKnipCache,
+  prepareVerifiedKnipWorkDirs,
+} from "./check-reachability.mjs";
 import {
   analyzeProgramHubWritePorts,
   checkHubTypecheckAndWritePorts,
@@ -250,6 +258,8 @@ test("check-hub-db-write-ports blocks unauthorized write escapes and allows sing
       const program = ts.createProgram(fileNames, {
         target: ts.ScriptTarget.ES2022,
         module: ts.ModuleKind.ESNext,
+        lib: ["lib.es2022.d.ts"],
+        types: [],
         strict: true,
         noEmit: true,
         skipLibCheck: true,
@@ -398,5 +408,204 @@ test("checkHubTypecheckAndWritePorts caches incrementally, fails closed on confi
     const writeOnly = checkHubTypecheckAndWritePorts({ rootDir: dir, cacheDir, cacheMode: "write-only" });
     assert.equal(writeOnly.ok, true);
     assert.equal(writeOnly.cacheStatus, "write-only");
+  });
+});
+
+test("check-ast-grep resolves the native binary directly without pnpm wrapper fallback", () => {
+  const inv = resolveAstGrepInvocation();
+  assert.notEqual(inv.command, "pnpm");
+  assert.deepEqual(inv.prefixArgs, []);
+  assert.equal(fs.existsSync(inv.command), true);
+});
+
+test("static per-file caches reuse clean files and fail closed on source edits, migration edits, and corruption", async () => {
+  await withTempDir("xmatrix-static-cache-", async (dir) => {
+    const cacheDir = path.join(dir, ".cache");
+    const repo = path.join(dir, "repo");
+    await writeFixtureFiles(repo, {
+      "apps/web/src/ok.ts": 'import { helper } from "./helper";\nexport const v = helper();\n',
+      "apps/web/src/helper.ts": "export const helper = () => 1;\n",
+      "packages/protocol/src/a.ts": 'import { b } from "./b.js";\nexport const a = b;\n',
+      "packages/protocol/src/b.ts": "export const b = 1;\n",
+      "packages/db/migrations/0001_init.sql": "CREATE TABLE control.items (id TEXT PRIMARY KEY, name TEXT);\n",
+      "packages/db/src/repo.ts": 'export const Q = "SELECT id, name FROM control.items; INSERT INTO control.items (id, name) VALUES ($1, $2)";\n',
+    });
+
+    // Warm all 4 pure static checks.
+    const tsFiles = [path.join(repo, "apps/web/src/ok.ts"), path.join(repo, "apps/web/src/helper.ts")];
+    assert.deepEqual(checkUnusedImportsFiles(tsFiles, { cacheDir, readOnly: false }), []);
+    assert.deepEqual(checkProblemSurfaceTree(repo, { cacheDir, readOnly: false }).violations, []);
+    assert.deepEqual(checkModuleBoundaries(repo, { cacheDir, readOnly: false }).violations, []);
+    assert.deepEqual(checkDbSqlSchema({ rootDir: repo, cacheDir, readOnly: false }).violations, []);
+
+    // Warm read-only hit stays clean.
+    assert.deepEqual(checkUnusedImportsFiles(tsFiles, { cacheDir, readOnly: true }), []);
+    assert.deepEqual(checkProblemSurfaceTree(repo, { cacheDir, readOnly: true }).violations, []);
+    assert.deepEqual(checkModuleBoundaries(repo, { cacheDir, readOnly: true }).violations, []);
+    const sqlWarm = checkDbSqlSchema({ rootDir: repo, cacheDir, readOnly: true });
+    assert.deepEqual(sqlWarm.violations, []);
+    assert.equal(sqlWarm.insertColumnsChecked, 2);
+
+    // 1. Unused import introduced in a previously cached file is caught immediately.
+    fs.writeFileSync(
+      path.join(repo, "apps/web/src/ok.ts"),
+      'import { helper, UnusedThing } from "./helper";\nexport const v = helper();\n',
+    );
+    const unusedViolations = checkUnusedImportsFiles(tsFiles, { cacheDir, readOnly: true });
+    assert.equal(unusedViolations.length, 1);
+    assert.match(unusedViolations[0], /UnusedThing/u);
+
+    // 2. Problem-surface leak introduced in a previously cached file is caught immediately.
+    fs.writeFileSync(
+      path.join(repo, "apps/web/src/ok.ts"),
+      'import { rawErrorCodeForTransport } from "@xmatrix/protocol";\nexport const leak = rawErrorCodeForTransport("x" as any);\n',
+    );
+    const psViolations = checkProblemSurfaceTree(repo, { cacheDir, readOnly: true }).violations;
+    assert.equal(psViolations[0]?.rule, "no-transport-unbox-in-web");
+
+    // 3. Cycle introduced by editing one file is caught even while sibling file hits import cache.
+    fs.writeFileSync(
+      path.join(repo, "packages/protocol/src/b.ts"),
+      'import { a } from "./a.js";\nexport const b = a;\n',
+    );
+    const mbViolations = checkModuleBoundaries(repo, { cacheDir, readOnly: true }).violations;
+    assert.equal(mbViolations[0]?.rule, "no-circular-in-core-and-protocol");
+
+    // 4. Dropping a column in SQL migrations invalidates cached SQL source files immediately.
+    fs.writeFileSync(
+      path.join(repo, "packages/db/migrations/0002_drop_name.sql"),
+      "ALTER TABLE control.items DROP COLUMN name;\n",
+    );
+    const sqlViolations = checkDbSqlSchema({ rootDir: repo, cacheDir, readOnly: true }).violations;
+    assert.equal(sqlViolations[0]?.rule, "unknown-sql-insert-column");
+
+    // 5. Corrupt cache file fails closed cleanly without throwing.
+    fs.writeFileSync(path.join(cacheDir, "static-file-cache", "unused-imports.json"), "{corrupt");
+    assert.equal(checkUnusedImportsFiles(tsFiles, { cacheDir, readOnly: true }).length, 0);
+  });
+});
+
+test("check-reachability SHA-256 Knip cache survives mtime drift, evicts edited files, ignores docs/releases, and fails closed on path/config drift", async () => {
+  await withTempDir("xmatrix-knip-cache-", async (dir) => {
+    const repo = path.join(dir, "repo");
+    const cacheDir = path.join(dir, ".cache");
+    await writeFixtureFiles(repo, {
+      "package.json": '{"name":"fixture","private":true}\n',
+      "knip.jsonc": '{"entry":["src/a.ts"]}\n',
+      "src/a.ts": "export const a = 1;\n",
+      "src/b.ts": "export const b = 2;\n",
+    });
+    execFileSync("git", ["init", "-q"], { cwd: repo });
+
+    const fp1 = computeKnipCacheFingerprint(repo, "6.12.2");
+    assert.ok(fp1);
+
+    // Seed fake Knip Maps + a glob-*.cache file that must never be persisted.
+    const workDef = path.join(dir, "seed-def");
+    const workProd = path.join(dir, "seed-prod");
+    fs.mkdirSync(workDef, { recursive: true });
+    fs.mkdirSync(workProd, { recursive: true });
+    const absA = path.join(repo, "src/a.ts");
+    const absB = path.join(repo, "src/b.ts");
+    const defMap = new Map([
+      [absA, { mtime: 1, size: 1, data: { file: "a" } }],
+      [absB, { mtime: 1, size: 1, data: { file: "b" } }],
+    ]);
+    const prodMap = new Map([[absA, { mtime: 1, size: 1, data: { file: "a-prod" } }]]);
+    fs.writeFileSync(path.join(workDef, "root--6.12.2"), serialize(defMap));
+    fs.writeFileSync(path.join(workDef, "glob-6.12.2.cache"), "stale-glob");
+    fs.writeFileSync(path.join(workProd, "root--prod-6.12.2"), serialize(prodMap));
+
+    persistVerifiedKnipCache({ cacheDir, fingerprint: fp1, workDefaultDir: workDef, workProdDir: workProd });
+    assert.equal(fs.existsSync(path.join(cacheDir, "knip", "glob-6.12.2.cache")), false);
+
+    // 1. Bumping mtime without changing bytes keeps entries verified and syncs mtime.
+    const future = new Date(Date.now() + 60_000);
+    fs.utimesSync(absA, future, future);
+    const warm1 = prepareVerifiedKnipWorkDirs({ cacheDir, fingerprint: fp1 });
+    try {
+      assert.equal(warm1.seeded, true);
+      assert.equal(warm1.verifiedCount, 3);
+      assert.equal(warm1.evictedCount, 0);
+      const restoredDef = deserialize(fs.readFileSync(path.join(warm1.workDefaultDir, "root--6.12.2")));
+      assert.equal(restoredDef.get(absA).mtime, fs.statSync(absA).mtime.getTime());
+    } finally {
+      warm1.cleanup();
+    }
+
+    // 2. Adding a docs/releases/ file does NOT invalidate fileSetDigest.
+    await writeFixtureFiles(repo, { "docs/releases/5.1.99/web.md": "# Notes\n" });
+    const fpWithReleaseNotes = computeKnipCacheFingerprint(repo, "6.12.2");
+    assert.equal(fpWithReleaseNotes.fileSetDigest, fp1.fileSetDigest);
+    assert.equal(fpWithReleaseNotes.configDigest, fp1.configDigest);
+
+    // 3. Editing src/b.ts evicts ONLY src/b.ts while keeping src/a.ts verified.
+    fs.writeFileSync(absB, "export const b = 999;\n");
+    const warm2 = prepareVerifiedKnipWorkDirs({ cacheDir, fingerprint: fpWithReleaseNotes });
+    try {
+      assert.equal(warm2.seeded, true);
+      assert.equal(warm2.verifiedCount, 2);
+      assert.equal(warm2.evictedCount, 1);
+      const restoredDef = deserialize(fs.readFileSync(path.join(warm2.workDefaultDir, "root--6.12.2")));
+      assert.equal(restoredDef.has(absA), true);
+      assert.equal(restoredDef.has(absB), false);
+    } finally {
+      warm2.cleanup();
+    }
+
+    // 4. Adding a non-release-notes file invalidates fileSetDigest (fail-closed).
+    await writeFixtureFiles(repo, { "src/c.ts": "export const c = 3;\n" });
+    const fpAdded = computeKnipCacheFingerprint(repo, "6.12.2");
+    assert.notEqual(fpAdded.fileSetDigest, fp1.fileSetDigest);
+    const coldAdded = prepareVerifiedKnipWorkDirs({ cacheDir, fingerprint: fpAdded });
+    try {
+      assert.equal(coldAdded.seeded, false);
+    } finally {
+      coldAdded.cleanup();
+    }
+    fs.unlinkSync(path.join(repo, "src/c.ts"));
+
+    // 5. Editing knip.jsonc invalidates configDigest (fail-closed).
+    fs.writeFileSync(path.join(repo, "knip.jsonc"), '{"entry":["src/a.ts","src/b.ts"]}\n');
+    const fpConfig = computeKnipCacheFingerprint(repo, "6.12.2");
+    assert.notEqual(fpConfig.configDigest, fp1.configDigest);
+    const coldConfig = prepareVerifiedKnipWorkDirs({ cacheDir, fingerprint: fpConfig });
+    try {
+      assert.equal(coldConfig.seeded, false);
+    } finally {
+      coldConfig.cleanup();
+    }
+
+    // 6. Symlinked config files are skipped via O_NOFOLLOW without failing closed,
+    // and persistVerifiedKnipCache tolerates missing work directories without existsSync.
+    let fpAfterSymlinkCheck = fpConfig;
+    if (process.platform !== "win32") {
+      const externalConfig = path.join(dir, "external-tsconfig.json");
+      fs.writeFileSync(externalConfig, '{"compilerOptions":{}}\n');
+      fs.symlinkSync(externalConfig, path.join(repo, "tsconfig.symlink.json"));
+      fs.symlinkSync(path.join(dir, "dangling-target.json"), path.join(repo, "tsconfig.dangling.json"));
+      const fpWithSymlinks = computeKnipCacheFingerprint(repo, "6.12.2");
+      assert.ok(fpWithSymlinks);
+      assert.equal(fpWithSymlinks.configDigest, fpConfig.configDigest);
+      fs.writeFileSync(externalConfig, '{"compilerOptions":{"strict":true}}\n');
+      fpAfterSymlinkCheck = computeKnipCacheFingerprint(repo, "6.12.2");
+      assert.equal(fpAfterSymlinkCheck.configDigest, fpWithSymlinks.configDigest);
+    }
+
+    const missingWorkDir = path.join(dir, "missing-work-dir");
+    persistVerifiedKnipCache({
+      cacheDir,
+      fingerprint: fpAfterSymlinkCheck,
+      workDefaultDir: workDef,
+      workProdDir: missingWorkDir,
+    });
+    const warmMissingDir = prepareVerifiedKnipWorkDirs({ cacheDir, fingerprint: fpAfterSymlinkCheck });
+    try {
+      assert.equal(warmMissingDir.seeded, true);
+      assert.equal(warmMissingDir.verifiedCount, 2);
+      assert.equal(warmMissingDir.evictedCount, 0);
+    } finally {
+      warmMissingDir.cleanup();
+    }
   });
 });

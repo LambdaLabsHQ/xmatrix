@@ -3,12 +3,13 @@
 import { memo } from "react";
 import { ChevronDown, ChevronRight, GitPullRequest } from "lucide-react";
 import { statusChipClass, statusInkClass } from "@/components/ui/status-tone";
+import { useReaderLocale } from "@/lib/onboarding-locale";
 import { cn } from "@/lib/utils";
 import { BLOCK_AUTHOR_GUTTER_FLOW_POSITION_CLASS_NAME, BlockAuthorGutter } from "./block-author-gutter";
 import { blockAuthorsOfItems } from "./block-author-gutter-model";
 import { PendingReviewsList } from "./conversation-activity-row";
 import { DOCUMENT_COLUMN_CLASS_NAME } from "./row-frames";
-import { prReviewBadgeCopy, type AutoFoldEntry } from "./timeline-auto-fold";
+import { formatPrLifecycleStatusLabel, prReviewBadgeCopy, type AutoFoldEntry } from "./timeline-auto-fold";
 
 type PrLifecycleEntry = Extract<AutoFoldEntry, { kind: "pr_lifecycle" }>;
 
@@ -25,8 +26,11 @@ export const PrLifecycleFoldRow = memo(function PrLifecycleFoldRow({
   compactLayout?: boolean;
   onToggle: (groupId: string) => void;
 }) {
-  const { ref, status, statusLabel, collapsed, items, needsAttention, reviewState, pendingReview, pendingReviews } = entry;
-  const reviewBadge = prReviewBadgeCopy(reviewState, pendingReviews?.length ?? 0);
+  const locale = useReaderLocale();
+  const zh = locale === "zh";
+  const { ref, status, collapsed, items, needsAttention, reviewState, pendingReview, pendingReviews } = entry;
+  const reviewBadge = prReviewBadgeCopy(reviewState, pendingReviews?.length ?? 0, locale);
+  const displayStatusLabel = formatPrLifecycleStatusLabel(status, entry.releaseLabel, locale);
   const unfinished = pendingReview || status === "ci_failed";
   const iconTone = status === "ci_failed" ? "alert" : (needsAttention || pendingReview) ? "attention" : "settled";
   const statusTone = status === "ci_failed" ? "alert" : needsAttention ? "attention" : "settled";
@@ -79,7 +83,7 @@ export const PrLifecycleFoldRow = memo(function PrLifecycleFoldRow({
           ) : (
             <span className="min-w-0 flex-1 truncate text-muted-foreground">{ref.repository}</span>
           )}
-          <span className={statusChipClass(statusTone, "shrink-0")}>{statusLabel}</span>
+          <span className={statusChipClass(statusTone, "shrink-0")}>{displayStatusLabel}</span>
           {reviewBadge ? (
             <span
               data-testid="pr-pending-review-badge"
@@ -90,7 +94,7 @@ export const PrLifecycleFoldRow = memo(function PrLifecycleFoldRow({
           ) : null}
           {items.length > 1 ? (
             <span className="shrink-0 text-[11px] text-muted-foreground/65">
-              {items.length} 条事件
+              {zh ? `${items.length} 条事件` : `${items.length} events`}
             </span>
           ) : null}
         </button>

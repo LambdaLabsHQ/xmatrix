@@ -14,6 +14,8 @@ export interface PublicEngagementComment {
   readonly id: string;
   readonly authorName: string;
   readonly body: string;
+  readonly quote: string | null;
+  readonly sectionHash: string | null;
   readonly createdAt: string;
 }
 
@@ -26,6 +28,19 @@ export interface PublicEngagementRead {
 
 const VALID_REACTIONS = new Set(["helpful", "insightful"]);
 const MAX_COMMENTS_RETURNED = 50;
+const SECTION_HASH_RE = /^#section:[a-z0-9_~-]{1,100}$/u;
+
+function sanitizeQuote(raw: string | null | undefined): string | null {
+  if (typeof raw !== "string") return null;
+  const clean = raw.replace(/\s+/gu, " ").trim().slice(0, 300);
+  return clean.length > 0 ? clean : null;
+}
+
+function sanitizeSectionHash(raw: string | null | undefined): string | null {
+  if (typeof raw !== "string") return null;
+  const clean = raw.trim().toLowerCase();
+  return SECTION_HASH_RE.test(clean) ? clean : null;
+}
 
 function sanitizePollId(raw: string): string {
   const clean = raw.trim().toLowerCase();
@@ -76,10 +91,12 @@ export class PostgresPublicEngagementRepository {
           comment_id: string;
           author_name: string;
           body: string;
+          quote?: string | null;
+          section_hash?: string | null;
           created_at: Date | string;
         }[] | null;
       }>({
-        name: "public_engagement_read_v1",
+        name: "public_engagement_read_v2",
         text: `WITH reactions AS (
             SELECT reaction, COUNT(*)::int AS cnt
             FROM control.public_page_reactions
@@ -103,7 +120,7 @@ export class PostgresPublicEngagementRepository {
             WHERE $3::text IS NOT NULL AND kind = $1 AND public_id = $2 AND viewer_hash = $3
             LIMIT 50
           ), comments AS (
-            SELECT comment_id, author_name, body, created_at
+            SELECT comment_id, author_name, body, quote, section_hash, created_at
             FROM control.public_page_comments
             WHERE kind = $1 AND public_id = $2 AND deleted_at IS NULL
             ORDER BY created_at DESC, comment_id DESC
@@ -114,7 +131,7 @@ export class PostgresPublicEngagementRepository {
             COALESCE((SELECT jsonb_agg(reaction) FROM viewer_reactions), '[]'::jsonb) AS viewer_reactions_json,
             COALESCE((SELECT jsonb_agg(jsonb_build_object('poll_id', poll_id, 'option_index', option_index, 'cnt', cnt)) FROM polls), '[]'::jsonb) AS polls_json,
             COALESCE((SELECT jsonb_agg(jsonb_build_object('poll_id', poll_id, 'option_index', option_index)) FROM viewer_votes), '[]'::jsonb) AS viewer_votes_json,
-            COALESCE((SELECT jsonb_agg(jsonb_build_object('comment_id', comment_id, 'author_name', author_name, 'body', body, 'created_at', created_at)) FROM comments), '[]'::jsonb) AS comments_json`,
+            COALESCE((SELECT jsonb_agg(jsonb_build_object('comment_id', comment_id, 'author_name', author_name, 'body', body, 'quote', quote, 'section_hash', section_hash, 'created_at', created_at)) FROM comments), '[]'::jsonb) AS comments_json`,
         values: [input.kind, input.publicId, viewerHash, MAX_COMMENTS_RETURNED],
         maxRows: 1,
       });
@@ -159,6 +176,8 @@ export class PostgresPublicEngagementRepository {
         id: row.comment_id,
         authorName: row.author_name,
         body: row.body,
+        quote: typeof row.quote === "string" && row.quote ? row.quote : null,
+        sectionHash: typeof row.section_hash === "string" && row.section_hash ? row.section_hash : null,
         createdAt: row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at),
       }));
 
@@ -238,6 +257,8 @@ export class PostgresPublicEngagementRepository {
     readonly publicId: string;
     readonly authorName: string;
     readonly body: string;
+    readonly quote?: string | null;
+    readonly sectionHash?: string | null;
     readonly viewerHash: string;
   }): Promise<PublicEngagementComment> {
     if (!isValidPublicShareId(input.publicId)) throw new DatabaseContractError("Invalid public share id");
@@ -248,6 +269,8 @@ export class PostgresPublicEngagementRepository {
     if (!body || [...body].length > 600) {
       throw new DatabaseContractError("Comment must be 1 to 600 characters");
     }
+    const quote = sanitizeQuote(input.quote);
+    const sectionHash = sanitizeSectionHash(input.sectionHash);
     const commentId = crypto.randomUUID();
     return this.database.transaction({ requestId, operation: "public.engagement.comment.add" }, async (tx) => {
       // Bound burst writes per visitor per public document (max 5 comments in 10 minutes).
@@ -263,17 +286,17 @@ export class PostgresPublicEngagementRepository {
         throw new DatabaseContractError("Too many comments recently; please wait a few minutes");
       }
       const rows = await tx.query<QueryResultRow & { created_at: Date | string }>({
-        name: "public_engagement_comment_insert_v1",
-        text: `INSERT INTO control.public_page_comments (comment_id, kind, public_id, author_name, body, viewer_hash)
-          VALUES ($1, $2, $3, $4, $5, $6)
+        name: "public_engagement_comment_insert_v2",
+        text: `INSERT INTO control.public_page_comments (comment_id, kind, public_id, author_name, body, quote, section_hash, viewer_hash)
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
           RETURNING created_at`,
-        values: [commentId, input.kind, input.publicId, authorName, body, viewerHash],
+        values: [commentId, input.kind, input.publicId, authorName, body, quote, sectionHash, viewerHash],
         maxRows: 1,
       });
       const createdAt = rows[0]?.created_at instanceof Date
         ? rows[0].created_at.toISOString()
         : String(rows[0]?.created_at ?? new Date().toISOString());
-      return { id: commentId, authorName, body, createdAt };
+      return { id: commentId, authorName, body, quote, sectionHash, createdAt };
     });
   }
 }

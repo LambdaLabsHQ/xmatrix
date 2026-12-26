@@ -17,6 +17,11 @@ import { messageIsSpeech, messageSpeechSql } from "./message-attention-wait.js";
 import { registrationAccess } from "./agent-registration-rows.js";
 import { registrationResourcesWithinOwnerScope } from "./registration-repository-authority.js";
 import { firstMessageSummonId, messageAuthoredForActor, authorizeMessageInvocationSelections, bodyWithoutInvocationSelections, messageSummons, prepareEditInvocationTargetsJson } from "./message-invocation-selections.js";
+import {
+  insertMessageSummonDispatchesInTx,
+  maybeAbortMessageSummonDispatchesOnTombstoneInTx,
+  maybeSyncMessageSummonDispatchesOnEditInTx,
+} from "./message-summon-dispatches.js";
 import { CHANNEL_QUIET_MESSAGE_KIND, encodeMbtSentinelJson, parseRegistrationResourceLimits, unshieldLoneSurrogatesInValue, validateRegistrationAdmission, type MessageCommitReceipt } from "@xmatrix/protocol";
 import { defaultMessagePosition, channelVisibilityScope } from "@xmatrix/protocol";
 import {
@@ -1009,6 +1014,21 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
       if (!committedFacts?.channel_id) throw msgErr(
         "message_exists", 409, "Message already exists",
       );
+      if (launch) {
+        const launchActorUserId = input.launchActorUserId ?? stopActorUserId;
+        if (launchActorUserId) {
+          await insertMessageSummonDispatchesInTx(transaction, {
+            spaceId,
+            channelId,
+            messageId,
+            actorUserId: launchActorUserId,
+            body: input.attentionBody ?? "",
+            bodyHash,
+            now: sentAt,
+            ...(invocationSelections ? { invocationSelections } : {}),
+          });
+        }
+      }
       const searchRank = bounded(committedFacts.search_rank, "searchRank");
       const hasUserAttention = [...targets.entries()].some(([subjectId, kind]) =>
         subjectId.startsWith("user:") && (kind === "mention" || kind === "reply" || kind === "broadcast"));
@@ -1065,7 +1085,7 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
       const billing = this.billing.message;
       const billed = billedAuthor(senderKind, senderId, input.senderSnapshot, runOwnerUserId);
       const admission = (await transaction.query<MessagePublishRow>({
-        name: `message_append_publish_${this.billing.id}_v4`,
+        name: `message_append_publish_${this.billing.id}_v5`,
         text: `WITH ${billing.ctes}, accepted AS MATERIALIZED (
             SELECT admission.*,$5::jsonb AS result_json FROM admission
             WHERE NOT $10 OR (${billing.accepts})
@@ -1421,6 +1441,7 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
         entityVersion,
         bodyHash,
         nextBodyText,
+        existingTargetsJson: candidate.agent_invocation_targets_json,
         ...(input.launch !== undefined ? { launch: input.launch } : {}),
         ...(input.invocationSelections !== undefined ? { invocationSelections: input.invocationSelections } : {}),
       });
@@ -1436,6 +1457,20 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
         crdtState: document?.encode(),
         nextBody: input.nextBody,
         ...(agentInvocationTargetsJson !== undefined ? { agentInvocationTargetsJson } : {}),
+      });
+      await maybeSyncMessageSummonDispatchesOnEditInTx(transaction, {
+        spaceId,
+        channelId,
+        messageId,
+        principal,
+        entityVersion,
+        bodyHash,
+        previousBody: input.previousBody,
+        nextBody: input.nextBody,
+        ...(input.launch !== undefined ? { launch: input.launch } : {}),
+        existingTargetsJson: candidate.agent_invocation_targets_json,
+        ...(agentInvocationTargetsJson !== undefined ? { nextTargetsJson: agentInvocationTargetsJson } : {}),
+        now,
       });
       if (input.recordBlockRevision === true) {
         await recordMessageBlockRevision(transaction, mutation, candidate, {
@@ -1736,6 +1771,13 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
       await applyMessageTombstoneRowUpdate(transaction, {
         spaceId, channelId, messageId, expectedVersion, entityVersion,
         kind: input.kind, now, redactedContentHash,
+      });
+      await maybeAbortMessageSummonDispatchesOnTombstoneInTx(transaction, {
+        channelId,
+        messageId,
+        existingTargetsJson: candidate.agent_invocation_targets_json,
+        previousBody: input.previousBody,
+        now,
       });
       if (input.recordBlockRevision === true) {
         await recordMessageBlockRevision(transaction, mutation, candidate, {

@@ -93,7 +93,31 @@ export function isWorkingCursorWaitingOnViewer(
 export function formatWorkingCursorAction(
   record: WorkingPresenceRecord,
   currentUserId?: string | null,
+  locale: "en" | "zh" = "zh",
 ): string {
+  if (locale === "en") {
+    const obj = (record.object ?? "").trim();
+    const hasObj = obj.length > 0;
+    switch (record.verb) {
+      case "editing": return hasObj ? `Editing · ${obj}` : "Editing";
+      case "writing": return hasObj ? `Writing · ${obj}` : "Writing";
+      case "tool": return hasObj ? obj : "Running tool";
+      case "thinking": return "Thinking";
+      case "reading": return hasObj ? `Viewing · ${obj}` : "Viewing";
+      case "waiting": {
+        if (isWorkingCursorWaitingOnViewer(record, currentUserId)) {
+          return hasObj ? `Waiting on you · ${obj}` : "Waiting on you";
+        }
+        const kind = record.waitingOn?.kind ?? "";
+        if (kind === "ci") return hasObj ? `Waiting on ${obj}` : "Waiting on CI";
+        if (kind === "agent") return hasObj ? `Waiting on ${obj}` : "Waiting on peer";
+        if (kind === "user") return hasObj ? `Waiting on others · ${obj}` : "Waiting on others";
+        return hasObj ? `Waiting on ${obj}` : "Waiting";
+      }
+      case "idle": return "Idle";
+      default: return hasObj ? `Working · ${obj}` : "Working";
+    }
+  }
   return wcFormatAction(
     record.verb,
     record.object ?? "",
@@ -406,6 +430,7 @@ export function buildOffscreenActivityItems(params: {
   readonly actorColors?: ReadonlyMap<string, string>;
   readonly anchorXByActor?: ReadonlyMap<string, number>;
   readonly resolveActor: (actor: { kind: "agent" | "user"; id: string; name?: string }) => { name: string; face: FaceOf };
+  readonly locale?: "en" | "zh";
 }): readonly OffscreenActivityItem[] {
   const {
     records,
@@ -415,6 +440,7 @@ export function buildOffscreenActivityItems(params: {
     actorColors,
     anchorXByActor,
     resolveActor,
+    locale,
   } = params;
   const byActor = new Map<string, { item: OffscreenActivityItem; verb?: string }>();
 
@@ -426,7 +452,7 @@ export function buildOffscreenActivityItems(params: {
     const displayName = resolveWorkingActorDisplayName(record, () => resolved.name);
     const waitingOnViewer = isWorkingCursorWaitingOnViewer(record, viewerUserId);
     const liveInstanceId = record.actor.kind === "agent" ? record.actor.id : undefined;
-    const action = formatWorkingCursorAction(record, viewerUserId);
+    const action = formatWorkingCursorAction(record, viewerUserId, locale);
     const preferActionFallback = record.verb === "waiting";
     const color = resolveWorkingCursorColor(
       { kind: record.actor.kind, id: record.actor.id, name: displayName },
@@ -472,7 +498,9 @@ export function buildOffscreenActivityItems(params: {
           actorId: update.actorId,
           name: resolved.name,
           face: resolved.face,
-          action: update.kind === "edited" ? "刚改了内容" : "刚发了消息",
+          action: locale === "en"
+            ? (update.kind === "edited" ? "Just edited" : "Just posted")
+            : (update.kind === "edited" ? "刚改了内容" : "刚发了消息"),
           blockId: update.blockId,
           color,
           waitingOnViewer: false,

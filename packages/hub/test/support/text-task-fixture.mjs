@@ -1,7 +1,55 @@
 import assert from "node:assert/strict";
 import { Client } from "pg";
-import * as db from "@xmatrix/db";
-import * as protocol from "@xmatrix/protocol";
+import {
+  DatabaseCircuitOpenError,
+  PageControlError,
+  PostgresPageRepository,
+  PostgresRegistrationLaunchRepository,
+  PostgresSpacePlacementDirectory,
+  capacityRejectedAtStart,
+  databaseReplayExhausted,
+  dueBriefingReaders,
+  lostBeforeCommit,
+} from "@xmatrix/db";
+const db = {
+  DatabaseCircuitOpenError,
+  PageControlError,
+  PostgresPageRepository,
+  PostgresRegistrationLaunchRepository,
+  PostgresSpacePlacementDirectory,
+  capacityRejectedAtStart,
+  databaseReplayExhausted,
+  dueBriefingReaders,
+  lostBeforeCommit,
+};
+import {
+  PAGE_BRIEFING_TONES,
+  PAGE_BRIEFING_WINDOWS,
+  PAGE_RESULT_KINDS,
+  TEXT_TASK_CLAIM_TTL_MS,
+  TEXT_TASK_INPUT_MAX_BYTES,
+  textTaskSupportsPreset,
+  pageBriefingWindow,
+  pageLineDiff,
+  postgresJsonText,
+  sha256Hex,
+  sliceCodeUnitsSafe,
+  utf8ByteLength,
+} from "@xmatrix/protocol";
+const protocol = {
+  PAGE_BRIEFING_TONES,
+  PAGE_BRIEFING_WINDOWS,
+  PAGE_RESULT_KINDS,
+  TEXT_TASK_CLAIM_TTL_MS,
+  TEXT_TASK_INPUT_MAX_BYTES,
+  textTaskSupportsPreset,
+  pageBriefingWindow,
+  pageLineDiff,
+  postgresJsonText,
+  sha256Hex,
+  sliceCodeUnitsSafe,
+  utf8ByteLength,
+};
 import { retryablePostgresFailure } from "../../src/postgres-error-classification.ts";
 import { selectLightweightTextTaskOptions } from "../../src/channel-about-policy.ts";
 import { rankAutomaticTextTaskCandidates } from "../../src/registration-launch-choice.ts";

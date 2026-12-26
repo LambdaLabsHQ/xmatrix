@@ -7,7 +7,7 @@ import ts from "typescript";
 import { fileURLToPath } from "node:url";
 
 import { checkHistoryBookPorts } from "./check-history-book-ports.mjs";
-import { partitionCachedTests } from "./test-content-cache.mjs";
+import { inspectPureGeneratedModules, partitionCachedTests } from "./test-content-cache.mjs";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -60,6 +60,8 @@ test("check-history-book-ports rejects any/unknown casts and Reflect.get bypasse
     target: ts.ScriptTarget.ES2022,
     module: ts.ModuleKind.ESNext,
     moduleResolution: ts.ModuleResolutionKind.Bundler,
+    lib: ["lib.es2022.d.ts"],
+    types: [],
     noEmit: true,
     skipLibCheck: true,
   });
@@ -87,6 +89,24 @@ test("test-content-cache defaults to fail-closed for opaque I/O and non-script w
   ]);
 });
 
+test("all consolidated MoonBit generated bundles stay sliceable per export in test-content-cache", () => {
+  const bundles = [
+    "packages/core-mbt/generated/core.js",
+    "packages/db/src/generated/db_bundle.js",
+    "packages/hub/src/generated/hub_bundle.js",
+    "packages/protocol/src/generated/protocol_bundle.js",
+    "apps/web/src/generated/web_bundle.js",
+    "scripts/generated/scripts_bundle.js",
+  ];
+  const results = inspectPureGeneratedModules(REPO_ROOT, bundles);
+  const failed = bundles.filter((bundle) => !results[bundle]);
+  assert.deepEqual(
+    failed,
+    [],
+    `Generated MoonBit bundle(s) silently fell back to whole-file hashing: ${failed.join(", ")}`,
+  );
+});
+
 test("statement: 'single_read' transactions across packages/db/src and packages/hub/src execute at most one tx.query call per path", () => {
   const roots = [
     path.join(REPO_ROOT, "packages/db/src"),
@@ -100,7 +120,7 @@ test("statement: 'single_read' transactions across packages/db/src and packages/
       else if (entry.isFile() && entry.name.endsWith(".ts") && !entry.name.endsWith(".d.ts")) {
         const src = fs.readFileSync(full, "utf8");
         if (!src.includes("single_read")) continue;
-        const sf = ts.createSourceFile(full, src, ts.ScriptTarget.ES2022, true);
+        const sf = ts.createSourceFile(full, src, ts.ScriptTarget.ES2022, false);
         const visit = (node) => {
           if (ts.isCallExpression(node) && node.arguments.length >= 2) {
             const arg0 = node.arguments[0];

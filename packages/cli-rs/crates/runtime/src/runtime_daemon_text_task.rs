@@ -1,8 +1,8 @@
 /// One bounded piece of text work for any non-PTY harness (`machine_text_task`).
 ///
-/// Harnesses with a verified stateless CLI one-shot mode (`claude`, `codex`, `grok`)
-/// run directly via stdio; every ACP harness (`backend == "acp"` or `*-acp`, including
-/// presets added via the Hub harness registry) runs an isolated single-turn ACP session
+/// Harnesses with a verified stateless CLI one-shot mode (`claude`, `codex`, `antigravity`,
+/// `grok`) run directly via stdio; every other ACP harness (`backend == "acp"` or `*-acp`,
+/// including presets added via the Hub harness registry) runs an isolated single-turn ACP session
 /// over stdio with empty client capabilities, zero MCP servers, and every tool/permission
 /// request denied.
 use crate::MutexExt;
@@ -34,6 +34,9 @@ const GROK_DISALLOWED_TOOLS: &str = "bash,read,write,edit,glob,grep,task";
 const OPENCODE_DENY_ALL_CONFIG: &str = r#"{"permission":{"*":"deny"}}"#;
 /// ACP error code indicating authentication is required before opening a session.
 const ACP_AUTH_REQUIRED_CODE: i64 = -32000;
+/// Structured NDJSON event streams (e.g. Antigravity `stream-json`) carry envelope metadata
+/// and streaming deltas ahead of the final `result.response` text (still capped at `MAX_OUTPUT_BYTES`).
+const MAX_STREAM_OUTPUT_BYTES: usize = 256 * 1024;
 
 fn outcome(
     preset_id: &str,
@@ -68,6 +71,12 @@ pub(crate) fn one_shot_args(preset_id: &str) -> Option<Vec<&'static str>> {
             "--sandbox",
             "read-only",
             "-",
+        ]),
+        "antigravity" => Some(vec![
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
         ]),
         "grok" => Some(vec!["-p", "--output-format", "plain", "--max-turns", "1"]),
         _ => None,
@@ -110,6 +119,12 @@ fn detectable_flags(preset_id: &str) -> &'static [&'static str] {
             "--config",
             "-c",
         ],
+        "antigravity" => &[
+            "--disable-slash-commands",
+            "--sandbox",
+            "--model",
+            "--effort",
+        ],
         "grok" => &[
             "--no-memory",
             "--no-subagents",
@@ -137,6 +152,7 @@ fn stateless_flags(preset_id: &str) -> &'static [&'static str] {
             "--strict-mcp-config",
         ],
         "codex" => &["--ephemeral", "--ignore-user-config"],
+        "antigravity" => &["--disable-slash-commands", "--sandbox"],
         "grok" => &[
             "--no-memory",
             "--no-subagents",
@@ -190,7 +206,7 @@ pub(crate) fn optional_override_args(
         .map(str::trim)
         .filter(|v| is_safe_option_value(v, 40));
     match preset_id {
-        "claude" => {
+        "claude" | "antigravity" => {
             push_opt(&["--model"], model);
             push_opt(&["--effort"], effort.map(str::to_string));
         }
@@ -412,6 +428,78 @@ pub(crate) async fn execute(
     }
 }
 
+pub(crate) fn stdin_payload(preset_id: &str, formatted_prompt: &str) -> String {
+    if preset_id == "antigravity" {
+        let mut line = serde_json::json!({
+            "event": "user",
+            "message": {
+                "role": "user",
+                "content": formatted_prompt,
+            }
+        })
+        .to_string();
+        line.push('\n');
+        line
+    } else {
+        formatted_prompt.to_string()
+    }
+}
+
+pub(crate) fn parse_harness_output(preset_id: &str, raw_output: &[u8]) -> Result<String, String> {
+    let text = String::from_utf8_lossy(raw_output);
+    if preset_id != "antigravity" {
+        let trimmed = text.trim().to_string();
+        if trimmed.is_empty() {
+            return Err("the harness answered nothing".to_string());
+        }
+        if trimmed.len() > MAX_OUTPUT_BYTES {
+            return Err("the answer is too long".to_string());
+        }
+        return Ok(trimmed);
+    }
+    let mut final_result: Option<serde_json::Value> = None;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if !trimmed.starts_with('{') {
+            continue;
+        }
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed)
+            && value.get("event").and_then(serde_json::Value::as_str) == Some("result")
+        {
+            final_result = Some(value);
+        }
+    }
+    let Some(envelope) = final_result else {
+        return Err("the harness answered nothing".to_string());
+    };
+    let result = envelope.get("result").unwrap_or(&envelope);
+    let status = result
+        .get("status")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+    if status != "SUCCESS" {
+        let detail = result
+            .get("error")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("the harness returned an error");
+        return Err(detail.to_string());
+    }
+    let response = result
+        .get("response")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    if response.is_empty() {
+        return Err("the harness answered nothing".to_string());
+    }
+    if response.len() > MAX_OUTPUT_BYTES {
+        return Err("the answer is too long".to_string());
+    }
+    Ok(response.to_string())
+}
+
 fn spawn_isolated_text_task_child(
     preset_id: &str,
     program: &Path,
@@ -468,11 +556,17 @@ async fn run_native_one_shot(
 ) -> Result<String, String> {
     let (mut child, mut tree, mut stdin, mut stdout) =
         spawn_isolated_text_task_child(preset_id, program, args, directory)?;
-    let prompt = prompt.to_string();
+    let payload = stdin_payload(preset_id, prompt);
+    let max_raw_bytes = if preset_id == "antigravity" {
+        MAX_STREAM_OUTPUT_BYTES
+    } else {
+        MAX_OUTPUT_BYTES
+    };
+    let preset_owned = preset_id.to_string();
     let work = async move {
         // Written and closed before reading: the harness answers only at end of input.
         stdin
-            .write_all(prompt.as_bytes())
+            .write_all(payload.as_bytes())
             .await
             .map_err(|error| format!("could not hand over the task: {error}"))?;
         drop(stdin);
@@ -487,7 +581,7 @@ async fn run_native_one_shot(
                 break;
             }
             output.extend_from_slice(&chunk[..read]);
-            if output.len() > MAX_OUTPUT_BYTES {
+            if output.len() > max_raw_bytes {
                 return Err("the answer is too long".to_string());
             }
         }
@@ -498,11 +592,7 @@ async fn run_native_one_shot(
         if !status.success() {
             return Err(format!("the harness exited with {status}"));
         }
-        let text = String::from_utf8_lossy(&output).trim().to_string();
-        if text.is_empty() {
-            return Err("the harness answered nothing".to_string());
-        }
-        Ok(text)
+        parse_harness_output(&preset_owned, &output)
     };
     match tokio::time::timeout(TASK_TIMEOUT, work).await {
         Ok(result) => result,
@@ -889,8 +979,9 @@ mod tests {
     async fn one_shot_args_flags_fencing_overrides_and_validation() {
         assert!(one_shot_args("claude").is_some_and(|a| a.contains(&"--print")));
         assert!(one_shot_args("codex").is_some_and(|a| a.first() == Some(&"exec")));
+        assert!(one_shot_args("antigravity").is_some_and(|a| a.contains(&"stream-json")));
         assert!(one_shot_args("grok").is_some_and(|a| a.contains(&"-p")));
-        assert!(one_shot_args("antigravity").is_none());
+        assert!(one_shot_args("cursor").is_none());
 
         // Every non-PTY preset in the registry resolves to either native one-shot or universal ACP.
         for preset in xmatrix_cli_agent::agent_presets() {
@@ -1027,6 +1118,37 @@ mod tests {
             )
             .is_empty()
         );
+        assert_eq!(
+            optional_override_args(
+                "antigravity",
+                &["--model", "--effort"],
+                Some("gemini-4-carbon-low"),
+                Some("low")
+            ),
+            ["--model", "gemini-4-carbon-low", "--effort", "low"]
+        );
+
+        let agy_in = stdin_payload("antigravity", "hello\nworld");
+        let agy_parsed: serde_json::Value = serde_json::from_str(agy_in.trim()).unwrap();
+        assert_eq!(agy_parsed["event"], "user");
+        assert_eq!(agy_parsed["message"]["role"], "user");
+        assert_eq!(agy_parsed["message"]["content"], "hello\nworld");
+
+        let ndjson = concat!(
+            "{\"event\":\"init\",\"conversation_id\":\"c1\"}\n",
+            "{\"event\":\"step_update\",\"step_update\":{\"text_delta\":\"hi\"}}\n",
+            "{\"event\":\"result\",\"result\":{\"status\":\"SUCCESS\",\"response\":\"{\\\"summary\\\":\\\"Ok\\\"}\\n\"}}\n"
+        );
+        assert_eq!(
+            parse_harness_output("antigravity", ndjson.as_bytes()).unwrap(),
+            "{\"summary\":\"Ok\"}"
+        );
+        let ndjson_err = "{\"event\":\"result\",\"result\":{\"status\":\"ERROR\",\"error\":\"quota exceeded\"}}\n";
+        assert_eq!(
+            parse_harness_output("antigravity", ndjson_err.as_bytes()).unwrap_err(),
+            "quota exceeded"
+        );
+        assert!(parse_harness_output("antigravity", b"{\"event\":\"init\"}\n").is_err());
 
         // Permission denial prefers an explicit reject option and falls back to cancelled.
         assert_eq!(
@@ -1090,7 +1212,7 @@ rl.on("line", (line) => {
         .unwrap();
         let node = PathBuf::from("node");
         let answer = run_acp_text_task(
-            "antigravity",
+            "opencode",
             &node,
             &[script.to_string_lossy().into_owned()],
             &dir,
@@ -1130,6 +1252,32 @@ rl.on("line", (line) => {
                 .unwrap()
                 .trim(),
             "xmatrix"
+        );
+        let agy_ok = dir.join("fake-agy-ok");
+        std::fs::write(
+            &agy_ok,
+            "#!/bin/sh\ninput=$(cat)\nprintf '%s\\n' '{\"event\":\"init\"}' '{\"event\":\"result\",\"result\":{\"status\":\"SUCCESS\",\"response\":\"{\\\"summary\\\":\\\"ok\\\"}\"}}'\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&agy_ok, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            run_native_one_shot("antigravity", &agy_ok, &[], &dir, "hi")
+                .await
+                .unwrap(),
+            "{\"summary\":\"ok\"}"
+        );
+        let agy_err = dir.join("fake-agy-err");
+        std::fs::write(
+            &agy_err,
+            "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' '{\"event\":\"result\",\"result\":{\"status\":\"ERROR\",\"error\":\"rate limited\"}}'\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&agy_err, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            run_native_one_shot("antigravity", &agy_err, &[], &dir, "hi")
+                .await
+                .unwrap_err(),
+            "rate limited"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

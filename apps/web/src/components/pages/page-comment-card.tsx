@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { Check, Loader2, Reply, Send } from "lucide-react";
 import type { PageComment } from "@/lib/pages/page-client";
 import { isImeKeyDown } from "@/lib/ime-keydown";
+import { useReaderLocale } from "@/lib/onboarding-locale";
 import { cn } from "@/lib/utils";
 import { actionClass } from "@/components/ui/action-tone";
 import { PaperPopover } from "@/components/ui/material-surfaces";
@@ -32,18 +33,19 @@ export function PageResolvingBadge({
   forceAction?: string;
   forceLabel: string;
 }) {
+  const zh = useReaderLocale() === "zh";
   return (
     <div className="flex shrink-0 items-center gap-1" data-page-resolve-state="resolving">
       <span className="inline-flex h-6 items-center gap-1 rounded-full bg-foreground/6 px-2 text-[11px] font-medium text-muted-foreground">
         <Loader2 className="size-3 animate-spin" aria-hidden="true" />
-        <span>结晶中…</span>
+        <span>{zh ? "结晶中…" : "Crystallizing…"}</span>
       </span>
       {onForceResolve && (
         <button
           type="button"
           data-action={forceAction}
           onClick={onForceResolve}
-          title="不等待 AI，直接标记为已解决"
+          title={zh ? "不等待 AI，直接标记为已解决" : "Mark resolved without waiting for AI"}
           aria-label={forceLabel}
           className="inline-flex size-6 cursor-pointer items-center justify-center rounded-full bg-foreground/6 text-muted-foreground transition hover:bg-foreground/12 hover:text-foreground"
         >
@@ -93,6 +95,7 @@ export function PageCommentCard({
   onPromote: (comment: PageComment) => Promise<void> | void;
   onOpenPromoted: (conversationId: string) => void;
 }) {
+  const zh = useReaderLocale() === "zh";
   const [replyOpen, setReplyOpen] = useState(false);
   const [replyDraft, setReplyDraft] = useState("");
   const [submittingReply, setSubmittingReply] = useState(false);
@@ -165,8 +168,10 @@ export function PageCommentCard({
         data-action="resolve-page-comment"
         disabled={resolvingPending}
         onClick={() => void onResolve(comment)}
-        title={hasAiResolver || comment.promotedConversationId ? "发起解决：让 AI 总结并结晶到页面" : "标记为已解决"}
-        aria-label="Resolve comment"
+        title={hasAiResolver || comment.promotedConversationId
+          ? (zh ? "发起解决：让 AI 总结并结晶到页面" : "Start resolving: let AI summarize and crystallize into the page")
+          : (zh ? "标记为已解决" : "Mark resolved")}
+        aria-label={zh ? "解决评论" : "Resolve comment"}
         className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground opacity-80 transition hover:bg-foreground/10 hover:text-foreground group-hover:opacity-100 disabled:pointer-events-none disabled:opacity-50"
       >
         {resolvingPending ? <Loader2 className="size-3.5 animate-spin" /> : <Check className="size-3.5" />}
@@ -321,8 +326,8 @@ export function PageCommentCard({
             autoFocus
             value={replyDraft}
             disabled={submittingReply}
-            aria-label="Reply to comment"
-            placeholder="写下回复…"
+            aria-label={zh ? "回复评论" : "Reply to comment"}
+            placeholder={zh ? "写下回复…" : "Write a reply…"}
             className="min-w-0 flex-1 bg-transparent text-[12.5px] text-foreground caret-current placeholder:text-muted-foreground focus:outline-none"
             onFocus={() => {
               editingPresenceRef.current = true;
@@ -361,7 +366,7 @@ export function PageCommentCard({
               color={localCursor.color}
               face={localCursor.face}
               editable={!submittingReply}
-              statusText="正在写"
+              statusText={zh ? "正在写" : "Writing"}
             />
           )}
           <button
@@ -369,7 +374,7 @@ export function PageCommentCard({
             data-action="submit-page-comment-reply"
             disabled={submittingReply || !replyDraft.trim()}
             onClick={() => void submitReply()}
-            aria-label="Send reply"
+            aria-label={zh ? "发送回复" : "Send reply"}
             className={actionClass({ variant: "primary", size: "icon-sm" }, "cursor-pointer")}
           >
             <Send className="size-3" aria-hidden="true" />
@@ -385,7 +390,7 @@ export function PageCommentCard({
           className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-medium text-muted-foreground transition-colors hover:bg-foreground/8 hover:text-foreground"
         >
           <Reply className="size-3" aria-hidden="true" />
-          <span>回复</span>
+          <span>{zh ? "回复" : "Reply"}</span>
         </button>
         <CommentPromoteButton
           promoted={Boolean(comment.promotedConversationId)}

@@ -41,10 +41,13 @@ const {
   addPendingMediaPlaceholders,
   attachRemovePendingMediaMeta,
   buildPageMediaInsertTransaction,
+  buildPendingMediaDecorations,
   findPendingMediaPlaceholder,
+  isSelectionAtPendingMedia,
   pageMediaOwnKey,
   pageMediaOwnSpec,
   removePendingMediaPlaceholder,
+  resolvePendingMediaTarget,
   retainPageMedia,
   updatePendingMediaProgress,
 } = require("./page-media-own.ts");
@@ -364,15 +367,53 @@ test("page-undo, page-media, embeds, reference-chips, and program-chips", () => 
   mState = mState.apply(addPendingMediaPlaceholders(mState, [
     { id: "u1", pos: 8, name: "a.png", previewUrl: "blob:a", video: false, progress: 0 },
     { id: "u2", pos: 8, name: "b.png", previewUrl: "blob:b", video: false, progress: 0 },
-  ]));
+  ], 8));
+  assert.equal(mState.selection.from, 8);
+  assert.equal(buildPendingMediaDecorations(mState).find()[0]?.spec.side, -1);
   mState = mState.apply(mState.tr.insertText("Hi", 1));
   assert.equal(findPendingMediaPlaceholder(mState, "u1")?.pos, 10);
+  // Typing immediately after paste keeps pending media BEFORE the newly typed text.
+  mState = mState.apply(mState.tr.setSelection(TextSelection.create(mState.doc, 10)));
+  assert.equal(isSelectionAtPendingMedia(mState, findPendingMediaPlaceholder(mState, "u1")), true);
+  mState = mState.apply(mState.tr.insertText("Next", 10));
+  assert.equal(findPendingMediaPlaceholder(mState, "u1")?.pos, 10);
+  assert.equal(findPendingMediaPlaceholder(mState, "u2")?.pos, 10);
+  assert.equal(isSelectionAtPendingMedia(mState, findPendingMediaPlaceholder(mState, "u1")), false);
   mState = mState.apply(updatePendingMediaProgress(mState, "u1", 65));
-  mState = mState.apply(removePendingMediaPlaceholder(mState, "u1"));
-  const { tr } = buildPageMediaInsertTransaction(mState, [img(OTHER, "b")], 10);
+  // Committing u1 preserves the user's moved typing cursor and advances concurrent u2 past u1.
+  const u1Insert = buildPageMediaInsertTransaction(mState, [img(SRC, "a")], 10, { preserveMovedSelection: true });
+  attachRemovePendingMediaMeta(u1Insert.tr, "u1");
+  mState = mState.apply(u1Insert.tr);
+  assert.equal(mState.selection.from, 15);
+  assert.equal(findPendingMediaPlaceholder(mState, "u2")?.pos, 11);
+  // Direct commit at placeholder moves caret immediately after the inserted media.
+  mState = mState.apply(mState.tr.setSelection(TextSelection.create(mState.doc, 11)));
+  const { tr } = buildPageMediaInsertTransaction(mState, [img(OTHER, "b")], 11);
   attachRemovePendingMediaMeta(tr, "u2");
   mState = mState.apply(tr);
-  assert.deepEqual(listImgs(mState.doc), ["b", "kept"]);
+  assert.equal(mState.selection.from, 12);
+  assert.deepEqual(listImgs(mState.doc), ["a", "b", "kept"]);
+
+  // at === "end" places caret immediately after inserted media paragraph; h1 targets redirect below title immediately.
+  let endSt = ed(pageSchema.nodes.doc.create(null, [h1(pageSchema.text("Title")), p(pageSchema.text("Body"))]));
+  const endTarget = resolvePendingMediaTarget(endSt.doc, endSt.selection, "end");
+  assert.deepEqual(endTarget, { pos: endSt.doc.content.size, atEnd: true, selectionPos: endSt.doc.content.size - 1 });
+  endSt = endSt.apply(addPendingMediaPlaceholders(endSt, [
+    { id: "v1", pos: endTarget.pos, atEnd: true, name: "clip.mp4", previewUrl: "blob:v", video: true, progress: 0 },
+  ], endTarget.selectionPos));
+  assert.equal(isSelectionAtPendingMedia(endSt, findPendingMediaPlaceholder(endSt, "v1")), true);
+  const endRes = buildPageMediaInsertTransaction(endSt, [img(OTHER, "clip.mp4")], "end");
+  endSt = endSt.apply(endRes.tr);
+  assert.equal(endSt.selection.from, endSt.doc.content.size - 1);
+  const h1Doc = pageSchema.nodes.doc.create(null, [h1(pageSchema.text("Title")), p(pageSchema.text("Body"))]);
+  const h1Target = resolvePendingMediaTarget(h1Doc, TextSelection.create(h1Doc, 3), null);
+  assert.equal(h1Target.pos, h1Doc.child(0).nodeSize);
+  assert.equal(h1Target.selectionPos, h1Doc.child(0).nodeSize + 1);
+  const depthZeroRes = buildPageMediaInsertTransaction(ed(h1Doc), [img(OTHER, "below")], h1Target.pos);
+  const depthZeroSt = ed(h1Doc).apply(depthZeroRes.tr);
+  assert.equal(depthZeroSt.doc.childCount, 3);
+  assert.deepEqual(listImgs(depthZeroSt.doc.child(1)), ["below"]);
+  assert.equal(depthZeroSt.selection.from, h1Target.pos + 2);
 
   const local = new Map();
   const first = retainPageMedia(local, "photo.png", () => "blob:1");
@@ -387,6 +428,11 @@ test("page-undo, page-media, embeds, reference-chips, and program-chips", () => 
     st = st.apply(buildPageMediaInsertTransaction(st, [img(OTHER, "x")], at).tr);
     assert.deepEqual([st.doc.childCount, listImgs(st.doc.child(1))], [children, ["x"]]);
   }
+  const removePendingSt = ed(pageSchema.nodes.doc.create(null, [p(pageSchema.text("X"))]));
+  const afterAdd = removePendingSt.apply(addPendingMediaPlaceholders(removePendingSt, [
+    { id: "rm", pos: 2, name: "a.png", previewUrl: "blob:a", video: false, progress: 0 },
+  ]));
+  assert.equal(findPendingMediaPlaceholder(afterAdd.apply(removePendingMediaPlaceholder(afterAdd, "rm")), "rm"), undefined);
   const hash = "c".repeat(64);
   const mediaUrl = (f) => `/api/xmatrix/spaces/sp-1/pages/pg-1/media/${encodeURIComponent(f)}`;
   assert.equal(resolvePageFileDownloadHref(`xmatrix:page-file/${hash}.pdf`, mediaUrl, "spec")?.filename, "spec.pdf");

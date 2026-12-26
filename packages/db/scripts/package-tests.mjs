@@ -37,8 +37,8 @@ const HEAVY_UNIT_FILES = new Set([
 // longest-first. Guarded by `package-tests.test.mjs` so renames/consolidations
 // cannot silently rot this table.
 export const DB_PARALLEL_FILE_WEIGHTS = Object.freeze({
-  "page-storage-postgres.test.mjs": 32,
-  "index-and-migration-postgres.test.mjs": 29,
+  "page-storage-postgres.test.mjs": 24,
+  "index-and-migration-postgres.test.mjs": 20,
   "app-postgres.test.mjs": 20,
   "account-deletion-postgres.test.mjs": 19,
   "agent-registration-launch-postgres.test.mjs": 18,
@@ -60,6 +60,7 @@ export const DB_PARALLEL_FILE_WEIGHTS = Object.freeze({
   "machine-harness-postgres.test.mjs": 4,
   "runtime-operations-postgres.test.mjs": 4,
   "instance-records-postgres.test.mjs": 3,
+  "ai-credit-ledger.test.mjs": 2,
   "consistency-wave4-postgres.test.mjs": 2,
   "norn-and-cross-space-postgres.test.mjs": 2,
   "online-index-migration.test.mjs": 1,
@@ -246,6 +247,7 @@ async function main() {
       scope: "db-unit",
       files: files.map((file) => join("packages", "db", file).replaceAll("\\", "/")),
       extraFiles: ["packages/db/scripts/package-tests.mjs"],
+      postgresDisabled: true,
     });
     const activeFiles = cachePlan.enabled
       ? cachePlan.uncachedFiles.map((file) => file.slice("packages/db/".length))

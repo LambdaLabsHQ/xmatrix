@@ -62,11 +62,27 @@ export interface BillingNotice {
   body: string;
 }
 
+/** Space subscription tier: Free ($0), Pro ($10/seat), or Business ($20/seat annual / $24 monthly). */
+export type BillingPlan = "free" | "pro" | "business";
+export type PaidBillingPlan = "pro" | "business";
+
 /** What each purchased seat and each credit pack is worth in Agent credits. */
 export interface CreditAllowance {
   perSeat: number;
   gracePerSeat: number;
   packCredits: number;
+}
+
+/** Notion-aligned dual-pool AI Credits allowance parameters for Business & Free/Pro trial. */
+export interface AiCreditAllowance {
+  businessStandardPerSeat: number;
+  businessSelectPerSeat: number;
+  trialLifetimeCredits: number;
+  monthlyPackCredits: number;
+  monthlyPackPriceCents: number;
+  permanentPackCredits: number;
+  permanentPackPriceCents: number;
+  defaultTaskCapCredits: number;
 }
 
 /** A durable write other than a Channel message. */
@@ -93,6 +109,8 @@ export interface SpaceBillingPolicy {
   readonly metered: boolean;
   /** A paid Space's monthly Agent credits, when the policy charges them. */
   readonly credits?: CreditAllowance;
+  /** Dual-pool AI Credits allowances for Built-in Doc AI and xMatrix Managed, when enabled. */
+  readonly aiCredits?: AiCreditAllowance;
   /**
    * Called in the transaction that creates a Space, before anything is
    * written; a rejection refuses it. `personalSpaceIds` are the Spaces the
@@ -128,6 +146,8 @@ export interface SpaceBillingPolicy {
       spaceId: string; now: string; kind: DurableWriteKind; author: "person" | "agent"; creditsWaived?: boolean;
       /** The person, or the Agent's owner; and the Agent's registration name (empty for a person), as for messages. */
       ownerUserId: string; authorName: string;
+      /** Page identity when committing a page revision, enabling same-author edit-session coalescing. */
+      pageId?: string;
     },
   ): Promise<BillingRejection | null>;
   /**

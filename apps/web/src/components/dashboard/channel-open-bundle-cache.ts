@@ -44,7 +44,7 @@ import {
   type PageLink,
   type PageMessageEdit,
 } from "@xmatrix/protocol";
-import { WARMUP_TAIL_HISTORY_LIMIT } from "./workspace-shell-constants";
+import { openingTailRowTarget } from "./mobile-dock-policy";
 import { pageApi, type PageDocument } from "@/lib/pages/page-client";
 import {
   hasMissingPrivateConnectorResults,
@@ -135,23 +135,27 @@ function ensureFlowSeededQueryRetention(queryClient: QueryClient, queryKey: read
  */
 const openingRowsCache = new WeakMap<
   readonly ChannelMessage[],
-  { readonly len: number; readonly firstId: string | undefined; readonly lastId: string | undefined; readonly result: boolean }
+  { readonly len: number; readonly firstId: string | undefined; readonly lastId: string | undefined; readonly target: number; readonly result: boolean }
 >();
 
-export function needsMoreOpeningRows(messages: readonly ChannelMessage[]): boolean {
-  if (messages.length < WARMUP_TAIL_HISTORY_LIMIT) return true;
+export function needsMoreOpeningRows(
+  messages: readonly ChannelMessage[],
+  targetVisibleBlocks = openingTailRowTarget(),
+): boolean {
+  const target = Math.max(1, targetVisibleBlocks);
+  if (messages.length < target) return true;
   if (messages.length >= MAX_FOLD_EXPANDED_HISTORY_LIMIT) return false;
   const firstId = messages[0]?.messageId;
   const lastId = messages[messages.length - 1]?.messageId;
   const cached = openingRowsCache.get(messages);
-  if (cached && cached.len === messages.length && cached.firstId === firstId && cached.lastId === lastId) {
+  if (cached && cached.len === messages.length && cached.firstId === firstId && cached.lastId === lastId && cached.target === target) {
     return cached.result;
   }
   const result = selectFoldAwareHistoryWindow(messages, {
-    targetVisibleBlocks: WARMUP_TAIL_HISTORY_LIMIT,
+    targetVisibleBlocks: target,
     minRawRows: messages.length,
-  }).visibleBlocks < WARMUP_TAIL_HISTORY_LIMIT;
-  openingRowsCache.set(messages, { len: messages.length, firstId, lastId, result });
+  }).visibleBlocks < target;
+  openingRowsCache.set(messages, { len: messages.length, firstId, lastId, target, result });
   return result;
 }
 
@@ -736,6 +740,63 @@ export async function prefetchMissingPageEditSnapshots(
   }
 }
 
+/**
+ * Prefetches missing or stale-behind-summary full `PageDocument`s required by
+ * inline linked Memory embeds (edit/manual/quote links), sharing the exact
+ * `currentPageDocumentQuery` key with `useConversationPages` so clicks join
+ * the in-flight read without duplicate requests or Frame-0 `page.read` stalls.
+ */
+export async function prefetchMissingLinkedPageDocuments(
+  queryClient: QueryClient,
+  userId: string | null | undefined,
+  spaceId: string | null | undefined,
+  token: string | null | undefined,
+  pageIds: readonly string[] | undefined,
+  signal?: AbortSignal,
+  continueLane?: () => boolean,
+): Promise<void> {
+  if (!userId || !spaceId || !token || !pageIds?.length || signal?.aborted) return;
+  const identity = { userId };
+  const missing: string[] = [];
+  const seen = new Set<string>();
+  for (const pageId of pageIds) {
+    if (!pageId || seen.has(pageId)) continue;
+    seen.add(pageId);
+    const summary = queryClient.getQueryData<ChannelOpenBundlePageSummary>(
+      pageReferenceSummaryQueryKey(userId, spaceId, pageId),
+    );
+    const docKey = xmatrixQueryKeys.domain(identity, "page-document", [spaceId, pageId]);
+    const state = queryClient.getQueryState<PageDocument>(docKey);
+    if (state?.data !== undefined && !olderPageHead(summary, state.data)) continue;
+    if (state?.status === "error" && state.fetchStatus !== "fetching") continue;
+    missing.push(pageId);
+  }
+  if (!missing.length) return;
+  const fetchDocument = (pageId: string) => {
+    const query = currentPageDocumentQuery(identity, spaceId, pageId, token);
+    return queryClient.prefetchQuery<PageDocument>({
+      ...query,
+      ...flowLayoutRetention,
+      staleTime: 0,
+      retry: false,
+      ...(signal
+        ? {
+            queryFn: ({ client, signal: querySignal }) =>
+              query.queryFn({ client, signal: AbortSignal.any([signal, querySignal]) }),
+          }
+        : {}),
+    });
+  };
+  if (!continueLane) {
+    await Promise.all(missing.map(fetchDocument));
+    return;
+  }
+  for (const pageId of missing) {
+    if (signal?.aborted || !continueLane()) return;
+    await fetchDocument(pageId);
+  }
+}
+
 /** Clears message-scoped sidecar bundle caches for `channelId` after a new or edited message arrives. */
 export function invalidateChannelOpenBundleSidecars(
   queryClient: QueryClient,
@@ -819,7 +880,7 @@ function collectMissingEmbedPageIds(
   const cached: string[] = [];
   for (let index = messages.length - 1; index >= 0; index--) {
     const msg = messages[index]!;
-    if (msg.recalledAt || isSpaceLiveSourceMetadata(msg.metadata) || !msg.body || !msg.body.includes("page:")) continue;
+    if (msg.recalledAt || isSpaceLiveSourceMetadata(msg.metadata) || !msg.body || !/page:/iu.test(msg.body)) continue;
     for (const span of messageReferenceSpans(msg.body)) {
       if (span.kind !== "page") continue;
       const blockId = span.blockId?.trim();
@@ -985,7 +1046,7 @@ export function snapshotPersistedOpenBundleFromCaches(input: {
   const msgNeedsDoc: boolean[] = [];
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const msg = messages[i]!;
-    if (msg.recalledAt || isSpaceLiveSourceMetadata(msg.metadata) || !msg.body || !msg.body.includes("page:")) continue;
+    if (msg.recalledAt || isSpaceLiveSourceMetadata(msg.metadata) || !msg.body || !/page:/iu.test(msg.body)) continue;
     for (const span of messageReferenceSpans(msg.body)) {
       if (span.kind !== "page") continue;
       msgPageIds.push(span.pageId);

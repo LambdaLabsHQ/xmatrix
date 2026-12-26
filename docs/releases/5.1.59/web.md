@@ -1,0 +1,1 @@
+- **Faster channel link opens and cleaner sidebar interactions.** Opening a `channel:<id>` link now overlaps history preloading with channel resolution to cut a round trip, clicking Pin or Done actions in the sidebar no longer triggers wasted background preloads, and backgrounded tabs no longer report misleading startup latency metrics.

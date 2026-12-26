@@ -108,10 +108,12 @@ test("text, HTML, naming, media, faces, identity, onboarding, and release contra
   for (const presetId of ["claude", "codex", "antigravity", "grok", "opencode", "cursor", "kimi", "gemini", "deepseek", "future-acp-harness"]) {
     assert.equal(P.parseTextTaskRequest({ requestId: `text:${presetId}`, presetId, instruction: "Summarize", input: "Hi" }).presetId, presetId);
   }
-  assert.equal(P.textTaskHarnessCapability("claude"), P.MACHINE_TEXT_TASK_CAPABILITY);
-  assert.equal(P.textTaskHarnessCapability("codex"), P.MACHINE_TEXT_TASK_CAPABILITY);
-  for (const presetId of ["antigravity", "grok", "opencode", "cursor", "kimi", "gemini", "deepseek"]) {
-    assert.equal(P.textTaskHarnessCapability(presetId), P.MACHINE_TEXT_TASK_EXTENDED_CAPABILITY);
+  assert.equal(P.textTaskRequiredCapability("claude"), P.MACHINE_TEXT_TASK_CAPABILITY);
+  assert.equal(P.textTaskRequiredCapability("codex"), P.MACHINE_TEXT_TASK_CAPABILITY);
+  assert.equal(P.textTaskRequiredCapability("antigravity"), P.MACHINE_TEXT_TASK_EXTENDED_HARNESSES_CAPABILITY);
+  assert.equal(P.textTaskRequiredCapability("grok"), P.MACHINE_TEXT_TASK_EXTENDED_HARNESSES_CAPABILITY);
+  for (const presetId of ["opencode", "cursor", "kimi", "gemini", "deepseek", "future-acp-harness"]) {
+    assert.equal(P.textTaskRequiredCapability(presetId), P.MACHINE_TEXT_TASK_UNIVERSAL_CAPABILITY);
   }
   assert.equal(P.textTaskSupportsPreset("custom"), false);
   assert.equal(P.textTaskSupportsPreset("zcode"), false);
@@ -347,6 +349,47 @@ test("channel-activity work/PR normalization, retired plans, lines, and command 
   assert.equal(merged.problem?.summary, "boom2");
   assert.equal(merged.notes?.length, 2);
   assert.equal(P.commandResultOf("invalid"), undefined);
+
+  // Problem handoff lifecycle preservation & monotonicity across live merges.
+  const handoffStart = P.mergeCommandResult(undefined, "ann-h", {
+    problem: {
+      count: 1,
+      handoff: { status: "handing_off", mode: "auto", source: "@antigravity:1", at: "2026-12-24T16:00:00Z" },
+    },
+  });
+  assert.equal(handoffStart.problem?.handoff?.status, "handing_off");
+  const handoffDone = P.mergeCommandResult(handoffStart, "ann-h", {
+    problem: {
+      count: 1,
+      retryId: "a".repeat(64),
+      handoff: {
+        status: "handed_off",
+        mode: "auto",
+        source: "@antigravity:1",
+        successorName: "Codex",
+        successorHarness: "codex",
+        successorInstanceId: "ch:2",
+        successorMachine: "Workstation",
+        at: "2026-12-24T16:00:05Z",
+      },
+    },
+  });
+  assert.equal(handoffDone.problem?.handoff?.status, "handed_off");
+  assert.equal(handoffDone.problem?.handoff?.successorName, "Codex");
+  assert.equal(handoffDone.problem?.retryId, "a".repeat(64));
+  // Out-of-order replay of handing_off or failed must never downgrade handed_off.
+  const noRegress = P.mergeCommandResults(handoffDone, handoffStart);
+  assert.equal(noRegress.problem?.handoff?.status, "handed_off");
+  assert.equal(noRegress.problem?.handoff?.successorInstanceId, "ch:2");
+  const handoffFailed = P.mergeCommandResult(undefined, "ann-h", {
+    problem: {
+      count: 1,
+      handoff: { status: "failed", mode: "auto", source: "@antigravity:1", reasonCode: "lifecycle_source_not_found", at: "2026-12-24T16:00:09Z" },
+    },
+  });
+  const noRegressFailed = P.mergeCommandResults(handoffDone, handoffFailed);
+  assert.equal(noRegressFailed.problem?.handoff?.status, "handed_off");
+  assert.equal(noRegressFailed.problem?.handoff?.successorInstanceId, "ch:2");
 });
 
 test("invocation-failure refusal notices, parsers, and message-preview formatting", () => {

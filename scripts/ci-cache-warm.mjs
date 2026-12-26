@@ -22,7 +22,9 @@ const SHARED_CONFIG_PATHS = [
 
 const NODE_CACHE_PATHS = [
   ...SHARED_CONFIG_PATHS,
+  ".jscpd.json",
   ".oxlintrc.json",
+  "knip.jsonc",
   "apps/chrome-extension",
   "apps/web/mbt",
   "apps/web/src",

@@ -85,4 +85,29 @@ test("handlePublicEngagementRoute proxies engagement routes without forwarding c
   assert.equal(forwarded[1].url, "https://hub.example.test/api/public/engagement/p/k8x4m2n9q7p2/react");
   assert.equal(forwarded[1].headers.get("cookie"), null);
   assert.equal(forwarded[1].headers.get("x-forwarded-for"), "203.0.113.7");
+
+  // Quoted passage comment forwards quote and sectionHash without cookies
+  const commentBody = JSON.stringify({
+    kind: "p",
+    publicId: "k8x4m2n9q7p2",
+    authorName: "Alice",
+    body: "Great point!",
+    quote: "highlighted passage",
+    sectionHash: "#section:overview",
+  });
+  const commentOk = await handlePublicEngagementRoute(
+    new Request("https://xmatrix.page/api/public/engagement/comments", {
+      method: "POST",
+      headers: { cookie: "better-auth.session_token=secret", "cf-connecting-ip": "203.0.113.7" },
+      body: commentBody,
+    }),
+    new URL("https://xmatrix.page/api/public/engagement/comments"),
+    "comments",
+    env,
+    { fetch: fetchImpl },
+  );
+  assert.equal(commentOk.status, 200);
+  assert.equal(forwarded[2].url, "https://hub.example.test/api/public/engagement/p/k8x4m2n9q7p2/comments");
+  assert.equal(forwarded[2].headers.get("cookie"), null);
+  assert.deepEqual(JSON.parse(forwarded[2].body), JSON.parse(commentBody));
 });

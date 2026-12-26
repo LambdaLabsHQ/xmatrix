@@ -12,7 +12,7 @@ import { ONBOARDING_COPY, type OnboardingCopy } from "./onboarding-copy";
    screens follow the person's language. A display locale they saved for the
    Space wins; otherwise the browser's first language does. */
 
-function subscribe(onChange: () => void): () => void {
+export function subscribeBrowserLanguage(onChange: () => void): () => void {
   window.addEventListener("languagechange", onChange);
   return () => window.removeEventListener("languagechange", onChange);
 }
@@ -20,13 +20,13 @@ function subscribe(onChange: () => void): () => void {
 const NOOP_SUBSCRIBE = () => () => {};
 const EMPTY_LANGUAGE = () => "";
 
-function browserLanguage(): string {
+export function readBrowserLanguage(): string {
   return navigator.languages?.[0] ?? navigator.language ?? "";
 }
 
 /** The browser's language; English while rendering on the server. */
 export function useBrowserOnboardingLocale(): OnboardingLocale {
-  return onboardingLocale(useSyncExternalStore(subscribe, browserLanguage, () => ""));
+  return onboardingLocale(useSyncExternalStore(subscribeBrowserLanguage, readBrowserLanguage, () => ""));
 }
 
 export function useOnboardingLocale(spaceId: string | null | undefined, token: string | null | undefined,
@@ -59,8 +59,8 @@ export function useReaderLocale(): OnboardingLocale {
   const fromContext = useContext(ReaderLocaleContext);
   const browser = onboardingLocale(
     useSyncExternalStore(
-      fromContext ? NOOP_SUBSCRIBE : subscribe,
-      fromContext ? EMPTY_LANGUAGE : browserLanguage,
+      fromContext ? NOOP_SUBSCRIBE : subscribeBrowserLanguage,
+      fromContext ? EMPTY_LANGUAGE : readBrowserLanguage,
       EMPTY_LANGUAGE,
     ),
   );

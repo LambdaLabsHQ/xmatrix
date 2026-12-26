@@ -163,7 +163,7 @@
     "client_bundle_grace": {
       "kind": "wait_for_open_bundle",
       "minFixedUs": 0,
-      "baseUpperUs": 500000,
+      "baseUpperUs": 1200000,
       "queueWaitUs": 0,
       "perItemUs": 0,
       "itemDim": "none",

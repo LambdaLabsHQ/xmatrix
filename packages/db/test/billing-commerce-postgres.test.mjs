@@ -197,9 +197,16 @@ integration("complimentary Pro grants & itemized Free/Pro billing usage breakdow
     await addUsage(lastMonth, "free", "user", "ada", "", "message", 3);
     await addUsage(month, "free", "user", "ada", "", "page_revision", 2);
     await addUsage(month, "free", "agent", "bo", "codex", "message", 4);
+    await run(`INSERT INTO data.account_free_credit_state (owner_user_id,period_start,credits_used,version,created_at,updated_at)
+      VALUES ('ada',$1::date,11,1,now(),now())`, [month]);
     const free = await billing.readSpaceBilling({ requestId: randomUUID(), spaceId: uSpace, actorUserId: "ada", itemize: { creditsWaived: false } });
     assert.equal(free.billing.usage.meter, "free");
-    assert.deepEqual(free.billing.usage.items.map((i) => [i.kind, i.ownerName, i.name, i.messages, i.pageRevisions, i.units]), [["user", "Ada", "", 3, 2, 5], ["agent", "bo@example.com", "codex", 4, 0, 4]]);
+    assert.equal(free.billing.freeUsage.used, 11);
+    assert.equal(free.billing.freeUsage.remaining, 489);
+    assert.equal(free.billing.freeUsage.scope, "account");
+    assert.equal(free.billing.freeUsage.periodStart, month);
+    assert.equal(free.billing.usage.otherSpacesUsed, 5, "credits from other Free Spaces are aggregated without cross-Space metadata");
+    assert.deepEqual(free.billing.usage.items.map((i) => [i.kind, i.ownerName, i.name, i.messages, i.pageRevisions, i.units]), [["agent", "bo@example.com", "codex", 4, 0, 4], ["user", "Ada", "", 0, 2, 2]]);
     assert.equal((await read(uSpace, "ada")).billing.usage, undefined);
 
     await run(`INSERT INTO data.space_billing_subscriptions (space_id,billing_owner_user_id,provider_customer_id,provider_subscription_id,provider_price_id,plan,status,seat_quantity,provider_event_created_at,version,created_at,updated_at) VALUES ($1,'ada','cus_usage',$1,'price_test','pro','active',2,now(),1,now(),now())`, [uSpace]);

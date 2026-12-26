@@ -1,6 +1,31 @@
 import assert from "node:assert/strict";
 import { Hono } from "hono";
-import * as protocol from "@xmatrix/protocol";
+import {
+  HUB_ROUTES as __proto_HUB_ROUTES,
+  REPOSITORY_ACCESS_UNAVAILABLE,
+  appViewAddress as __proto_appViewAddress,
+  deriveHumanConnectionUrl,
+  githubRepositoryReference,
+  parseAutoLaunchTags,
+  repositoryAccessUnavailableDetail,
+  sha256Hex,
+  stableMachineDaemonId,
+  utf8ByteLength,
+  withMachineSpawnHarness,
+} from "@xmatrix/protocol";
+const protocol = {
+  HUB_ROUTES: __proto_HUB_ROUTES,
+  REPOSITORY_ACCESS_UNAVAILABLE,
+  appViewAddress: __proto_appViewAddress,
+  deriveHumanConnectionUrl,
+  githubRepositoryReference,
+  parseAutoLaunchTags,
+  repositoryAccessUnavailableDetail,
+  sha256Hex,
+  stableMachineDaemonId,
+  utf8ByteLength,
+  withMachineSpawnHarness,
+};
 import { HUB_ROUTES, appViewAddress } from "@xmatrix/protocol";
 import * as db from "../../db/dist/index.js";
 import { AppControlError, ControlError, PostgresAppCredentialRepository, PostgresAppRepository } from "../../db/dist/index.js";

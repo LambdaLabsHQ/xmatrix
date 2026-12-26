@@ -14,8 +14,9 @@ import {
   parseHarnessActionRequest, parseHarnessActionResult, parseRoutingQuotaProbeRequest,
   parseRoutingQuotaProbeResponse, QuotaProbeValidationError, MACHINE_WORKTREE_ACTION_CAPABILITY,
   parseWorktreeActionRequest, parseWorktreeActionResult, WORKTREE_ACTION_CLAIM_TTL_MS,
-  MACHINE_TEXT_TASK_CAPABILITY, MACHINE_TEXT_TASK_EXTENDED_CAPABILITY, parseTextTaskRequest, parseTextTaskResult,
-  TEXT_TASK_CLAIM_TTL_MS, TEXT_TASK_V1_HARNESSES, textTaskHarnessCapability,
+  MACHINE_TEXT_TASK_CAPABILITY, MACHINE_TEXT_TASK_EXTENDED_HARNESSES_CAPABILITY, MACHINE_TEXT_TASK_UNIVERSAL_CAPABILITY,
+  parseTextTaskRequest, parseTextTaskResult, TEXT_TASK_CLAIM_TTL_MS,
+  TEXT_TASK_V1_HARNESSES, TEXT_TASK_EXTENDED_V1_HARNESSES, textTaskRequiredCapability,
   MACHINE_SLEEP_CAPABILITY, MACHINE_LOG_EXCERPT_CAPABILITY, parseLogExcerptRequest, parseLogExcerptResult,
   LOG_EXCERPT_CLAIM_TTL_MS, MACHINE_CODEX_VOICE_CAPABILITY, parseCodexVoiceRequest, parseCodexVoiceResult,
   CODEX_VOICE_CLAIM_TTL_MS, machineNotAnsweringDetail, parseMachineCliUpdateStatus, stableMachineDaemonId,
@@ -122,14 +123,14 @@ export function codexVoiceFailedAtSql(owner: string, machine: string): string {
 
 const ISSUED_PARSED_COMMANDS: Record<string, {
   envelopeType: string; allowedKeys: readonly string[]; parse: (payload: Record<string, unknown>) => { requestId: string };
-  invalidCode: string; invalidMessage: string; queryName: string; capability: string;
+  invalidCode: string; invalidMessage: string; queryName: string; capability: string | ((payload: Record<string, unknown>) => string);
   unavailableCode: string; unavailableMessage: string;
 }> = {
   text_task: {
     envelopeType: "machine_text_task",
     allowedKeys: ["type", "requestId", "presetId", "instruction", "input", "model", "effort"],
     parse: parseTextTaskRequest, invalidCode: "invalid_text_task", invalidMessage: "Text task is invalid",
-    queryName: "machine_text_task_daemon_v1", capability: MACHINE_TEXT_TASK_CAPABILITY,
+    queryName: "machine_text_task_daemon_v1", capability: (p) => textTaskRequiredCapability(String(p.presetId ?? "")),
     unavailableCode: "text_task_unavailable",
     unavailableMessage: "The Machine is offline or its xMatrix daemon cannot take text tasks yet",
   },
@@ -1035,7 +1036,7 @@ export class PostgresMachineControlRepository {
     }
     const parsedCommand = ISSUED_PARSED_COMMANDS[commandType];
     if (parsedCommand) {
-      let parsed: { requestId: string; presetId?: string };
+      let parsed: { requestId: string };
       try {
         parsed = parsedCommand.parse(payload);
         if (payload.type !== parsedCommand.envelopeType || parsed.requestId !== controlId ||
@@ -1048,15 +1049,8 @@ export class PostgresMachineControlRepository {
         throw new MachineControlError(parsedCommand.invalidCode, 400, message);
       }
       await requireOnlineDaemonCapability(tx, ownerUserId, machineId, parsedCommand.queryName,
-        parsedCommand.capability, parsedCommand.unavailableCode, parsedCommand.unavailableMessage);
-      if (commandType === "text_task" && parsed.presetId) {
-        const harnessCap = textTaskHarnessCapability(parsed.presetId);
-        if (harnessCap !== parsedCommand.capability) {
-          await requireOnlineDaemonCapability(tx, ownerUserId, machineId, "machine_text_task_extended_daemon_v1",
-            harnessCap, parsedCommand.unavailableCode,
-            "Update this machine's xMatrix daemon before running text tasks on this harness");
-        }
-      }
+        typeof parsedCommand.capability === "function" ? parsedCommand.capability(payload) : parsedCommand.capability,
+        parsedCommand.unavailableCode, parsedCommand.unavailableMessage);
     }
     if (commandType === "sleep" || commandType === "recover_reply") {
       throwGate(validateIssueSleepOrRecoverPayload(commandType, JSON.stringify(payload)));
@@ -1286,8 +1280,10 @@ export class PostgresMachineControlRepository {
           (command.payload_json->>'action'<>'logout' OR $19::boolean) AND
           (command.payload_json->>'action'<>'quota_reset' OR $20::boolean)))
         AND (command.command_type<>'worktree_action' OR $11::boolean)
-        AND (command.command_type<>'text_task' OR ($12::boolean AND
-          (command.payload_json->>'presetId'=ANY($22::text[]) OR $23::boolean)))
+        AND (command.command_type<>'text_task' OR ($12::boolean AND (
+          command.payload_json->>'presetId'=ANY($22::text[]) OR
+          ($23::boolean AND command.payload_json->>'presetId'=ANY($24::text[])) OR
+          $25::boolean)))
         AND (command.command_type<>'sleep' OR $13::boolean)
         AND (command.command_type<>'log_excerpt' OR $17::boolean)
         AND (command.command_type<>'codex_voice' OR $18::boolean)
@@ -1302,7 +1298,8 @@ export class PostgresMachineControlRepository {
         hasCap(MACHINE_LOG_EXCERPT_CAPABILITY), hasCap(MACHINE_CODEX_VOICE_CAPABILITY),
         hasCap(MACHINE_HARNESS_LOGOUT_CAPABILITY), hasCap(MACHINE_HARNESS_QUOTA_RESET_CAPABILITY),
         hasCap(MACHINE_HARNESS_LOGIN_ACCOUNT_CAPABILITY), [...TEXT_TASK_V1_HARNESSES],
-        hasCap(MACHINE_TEXT_TASK_EXTENDED_CAPABILITY),
+        hasCap(MACHINE_TEXT_TASK_EXTENDED_HARNESSES_CAPABILITY), [...TEXT_TASK_EXTENDED_V1_HARNESSES],
+        hasCap(MACHINE_TEXT_TASK_UNIVERSAL_CAPABILITY),
       ], 5);
     const commands = [];
     for (const row of rows) {

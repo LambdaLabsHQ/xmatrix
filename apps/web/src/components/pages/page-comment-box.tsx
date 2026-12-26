@@ -12,6 +12,7 @@ import type { InlineCommentAnchorAlignment } from "@/components/dashboard/inline
 import { inlineCommentCardChrome, type CommentThreadLocalCursor } from "@/components/dashboard/reduction-request-card";
 import { cn } from "@/lib/utils";
 import { isImeKeyDown } from "@/lib/ime-keydown";
+import { useReaderLocale } from "@/lib/onboarding-locale";
 import { LocalHumanInputCursor } from "./local-human-input-cursor";
 
 /** What a conversation's composer completes from, used by the Page editor's inline `@` co-writer completion. */
@@ -79,6 +80,7 @@ export function PageCommentBox({
     onSend({ body: typed });
   };
 
+  const zh = useReaderLocale() === "zh";
   return (
     <PaperPopover
       className={cn("page-comment-box", chrome.className, "p-2")}
@@ -101,8 +103,8 @@ export function PageCommentBox({
           rows={1}
           autoFocus
           value={text}
-          aria-label="Comment"
-          placeholder="写下评论…（Enter 发送，Shift+Enter 换行）"
+          aria-label={zh ? "评论" : "Comment"}
+          placeholder={zh ? "写下评论…（Enter 发送，Shift+Enter 换行）" : "Write a comment… (Enter to send, Shift+Enter for newline)"}
           className="min-h-9 max-h-44 min-w-0 flex-1 resize-none bg-transparent px-1.5 py-1.5 text-[13px] leading-5 text-foreground caret-current placeholder:text-muted-foreground focus:outline-none"
           onFocus={() => onPresenceChange?.("editing")}
           onChange={(event) => {
@@ -134,14 +136,14 @@ export function PageCommentBox({
             color={localCursor.color}
             face={localCursor.face}
             editable
-            statusText="正在写"
+            statusText={zh ? "正在写" : "Writing"}
           />
         )}
         <button
           type="button"
           disabled={!canSend}
-          title="Comment"
-          aria-label="Send comment"
+          title={zh ? "评论" : "Comment"}
+          aria-label={zh ? "发送评论" : "Send comment"}
           onClick={submit}
           className={actionClass({ variant: "primary", size: "icon-sm" }, "mb-0.5 cursor-pointer")}
         >

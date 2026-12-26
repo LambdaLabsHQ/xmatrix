@@ -600,6 +600,8 @@ function useLiveBlockBindings(props: LiveBlockEditorProps) {
   const [mentionFacePortals] = useState(() => new LiveBlockPortalRegistry<FaceOf>("live-mention-face", faceIdentityKey));
   const mentionFacePortalEntries = useSyncExternalStore(mentionFacePortals.subscribe, mentionFacePortals.snapshot, mentionFacePortals.snapshot);
   const readerLocale = useReaderLocale();
+  const readerLocaleRef = useRef(readerLocale);
+  readerLocaleRef.current = readerLocale;
   const [armedDelete, setArmedDelete] = useState<LiveBlockArmedDeleteState | null>(null);
   const armedDeleteRef = useRef<LiveBlockArmedDeleteState | null>(null);
   const setArmedDeleteState = (next: LiveBlockArmedDeleteState | null) => {
@@ -1012,6 +1014,7 @@ function useLiveBlockBindings(props: LiveBlockEditorProps) {
     mentionFacePortals,
     mentionFacePortalEntries,
     readerLocale,
+    readerLocaleRef,
     armedDelete,
     armedDeleteRef,
     setArmedDeleteState,
@@ -1457,9 +1460,9 @@ function LiveBlockEditorActive(props: LiveBlockEditorProps) {
               onOpenLink: () => b.setLinkDraft(b.selectionBar!.link ?? ""),
             } : null}
             primaryAction={b.selectionBar.showComment && props.onStartComment ? {
-              label: "Comment",
-              ariaLabel: "评论",
-              title: "评论",
+              label: b.readerLocale === "zh" ? "评论" : "Comment",
+              ariaLabel: b.readerLocale === "zh" ? "评论" : "Comment",
+              title: b.readerLocale === "zh" ? "评论" : "Comment",
               dataAction: "start-reduction-request",
               onClick: () => startComment("selection"),
             } : null}
@@ -1480,8 +1483,8 @@ function LiveBlockEditorActive(props: LiveBlockEditorProps) {
               || (props.mode === "insert" && b.isEmptyDoc)
               || (props.startsConversation && !props.crdtSession),
             )}
-            typingStatusText={props.mode === "edit" ? "正在改" : "正在写"}
-            idleStatusText={props.mode === "edit" ? "在看" : "正在写"}
+            typingStatusText={props.mode === "edit" ? (b.readerLocale === "zh" ? "正在改" : "Editing") : (b.readerLocale === "zh" ? "正在写" : "Writing")}
+            idleStatusText={props.mode === "edit" ? (b.readerLocale === "zh" ? "在看" : "Viewing") : (b.readerLocale === "zh" ? "正在写" : "Writing")}
           />
         )}
       </div>

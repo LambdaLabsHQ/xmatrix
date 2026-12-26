@@ -17,7 +17,10 @@ import {
   channelFrameRequiredVersion, isCachedHistoryStaleForChannel,
 } from "./channel-history-warmup";
 import { createRecentFlowEditSyncPool, prefetchVerifiedOpeningPageEdits } from "./departed-flow-edits";
-import { hasOpeningContext, hasOpeningMemory, openingContextStatus, openingEditIds, openingTailEdits } from "./channel-opening-context";
+import {
+  hasOpeningContext, hasOpeningMemory, openingContextStatus, openingEditIds,
+  openingInlineLinkedPageIds, openingTailEdits,
+} from "./channel-opening-context";
 import {
   needsHistoryPrefix, startChannelHistoryRead, type ChannelHistoryReadContext,
 } from "./channel-history-read";
@@ -29,7 +32,8 @@ import { createPresentedChannelTail } from "./presented-channel-tail";
 import { createFastChannelSwitchStore } from "./fast-channel-switch-stage";
 import { useMachineDaemonLoad } from "./use-machine-daemon-load";
 import {
-  advanceOpeningFrameVisit, applyChannelOpenBundleToCaches, prefetchMissingPageEditSnapshots,
+  advanceOpeningFrameVisit, applyChannelOpenBundleToCaches,
+  prefetchMissingLinkedPageDocuments, prefetchMissingPageEditSnapshots,
   hydrateMissingWindowLayoutDeps, invalidateChannelOpenBundleSidecars,
   needsMoreOpeningRows, seedBundledPageEdits, seedEmptyConversationMemory, purgeProvisionalChannelSidecars,
   type PinnedOpeningFrameVisit,
@@ -239,6 +243,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
   }, [realtimeChannels]);
 
   const historyPreloadRef = useRef(new ChannelHistoryPreload<Awaited<ReturnType<typeof fetchChannelHistory>>>());
+  const [selectedOpeningPreloadTick, setSelectedOpeningPreloadTick] = useState(0);
   const setChannelsRef = useRef<((updater: (current: LiveChannel[]) => LiveChannel[]) => void) | null>(null);
   const historyPreloadKey = useCallback(
     (accessToken: string, channelId: string) => ss.ssBuildHistoryPreloadKey(authenticatedUserId ?? undefined, accessToken, channelId),
@@ -321,9 +326,15 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
           userId: authenticatedUserId, token, channelId, messages: heldWindow.messages,
         });
       }
+      const linkedPageIds = openingInlineLinkedPageIds(
+        queryClient, authenticatedUserId, channelSpaceId, channelId, heldWindow, openingContext,
+      );
+      if (linkedPageIds.length > 0) {
+        void prefetchMissingLinkedPageDocuments(queryClient, authenticatedUserId, channelSpaceId, token, linkedPageIds);
+      }
       return;
     }
-    historyPreloadRef.current.start(key, async (signal, warmup) => {
+    const started = historyPreloadRef.current.start(key, async (signal, warmup) => {
       const page = warmup
         ? await untilCallerAborts(warmup, signal)
         : await fetchChannelHistory(token, channelId, { limit: INITIAL_HISTORY_LIMIT, priority, includeOpenBundle: true, signal });
@@ -335,19 +346,50 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
         queryClient, userId: authenticatedUserId, spaceId, channelId, token, messages: page.messages,
         channel: latestContext.channel, spaceMetadata: latestContext.spaceMetadata, signal,
       });
-      if (page.messages.length > 0 && selectedChannelIdRef.current !== channelId) {
-        if (!warmup && priority === "auto" && spaceId && page.contentRevision !== undefined
-          && page.openBundle?.pageEdits?.spaceId === spaceId && !historyBook.get(channelId)?.provisional) {
+      if (page.messages.length > 0 && spaceId && !historyBook.get(channelId)?.provisional) {
+        const linkedPageIds = openingInlineLinkedPageIds(
+          queryClient, authenticatedUserId, spaceId, channelId, page, latestContext,
+        );
+        if (linkedPageIds.length > 0) {
+          if (selectedChannelIdRef.current === channelId || priority !== "auto") {
+            void prefetchMissingLinkedPageDocuments(queryClient, authenticatedUserId, spaceId, token, linkedPageIds, signal);
+          } else if (!warmup) {
+            void prefetchMissingLinkedPageDocuments(
+              queryClient, authenticatedUserId, spaceId, token, linkedPageIds,
+              signal, () => canPrefetchInBackground() && selectedChannelIdRef.current !== channelId
+                && !historyBook.hasLocalChanges(channelId) && !isCachedHistoryStaleForChannel(page, mergeChannelHighWater(channelId, undefined)),
+            );
+          }
+        }
+      }
+      if (page.messages.length > 0 && spaceId && page.contentRevision !== undefined
+        && page.openBundle?.pageEdits?.spaceId === spaceId && !historyBook.get(channelId)?.provisional) {
+        const tailEdits = openingTailEdits(queryClient, authenticatedUserId, channelId, page, latestContext);
+        if (selectedChannelIdRef.current === channelId || priority !== "auto") {
+          // Foreground /open hit Hub's historical revision cap: start parallel
+          // base fetches immediately so PageEditCard joins them instead of
+          // starting a serial Wave-2 waterfall after React mounts.
+          void prefetchMissingPageEditSnapshots(queryClient, authenticatedUserId, spaceId, token, tailEdits, signal);
+        } else if (!warmup) {
           void prefetchMissingPageEditSnapshots(
-            queryClient, authenticatedUserId, spaceId, token, openingTailEdits(queryClient, authenticatedUserId, channelId, page, latestContext),
+            queryClient, authenticatedUserId, spaceId, token, tailEdits,
             signal, () => canPrefetchInBackground() && selectedChannelIdRef.current !== channelId
               && !historyBook.hasLocalChanges(channelId) && !isCachedHistoryStaleForChannel(page, mergeChannelHighWater(channelId, undefined)),
           );
         }
+      }
+      if (page.messages.length > 0 && selectedChannelIdRef.current !== channelId) {
         prewarmTimelineHandlerRef.current?.(channelId, page.messages);
       }
       return page;
     });
+    if (
+      started
+      && selectedChannelIdRef.current === channelId
+      && !hasOpeningContext(queryClient, authenticatedUserId, channelSpaceId, channelId, heldWindow, openingContext)
+    ) {
+      setSelectedOpeningPreloadTick((tick) => tick + 1);
+    }
   }, [applyFetchedChannelSidecars, realtimeChannels, historyBook, authenticatedUserId, mergeChannelHighWater, historyPreloadKey, openingContextForChannel, queryClient, token]);
 
   const authoritativeHistoryHeadRef = useRef<Map<string, number>>(new Map());
@@ -422,10 +464,19 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
           signal,
         });
         const spaceId = applyFetchedChannelSidecars(channelId, page, channelSnapshot?.spaceId ?? routeSpaceIdRef.current);
+        const latestContext = openingContextForChannel(channelId);
         await hydrateMissingWindowLayoutDeps({
           queryClient, userId: authenticatedUserId, spaceId, channelId, token: accessToken,
-          messages: page.messages, prepending: scope.isOlderPageQuery, signal,
+          messages: page.messages, channel: latestContext.channel, spaceMetadata: latestContext.spaceMetadata,
+          prepending: scope.isOlderPageQuery && channelSwitchTimingRef.current?.channelId !== channelId, signal,
         });
+        if (!scope.isOlderPageQuery && authenticatedUserId && spaceId && page.messages.length > 0
+          && page.contentRevision !== undefined && page.openBundle?.pageEdits?.spaceId === spaceId) {
+          void prefetchMissingPageEditSnapshots(
+            queryClient, authenticatedUserId, spaceId, accessToken,
+            openingTailEdits(queryClient, authenticatedUserId, channelId, page, latestContext), signal,
+          );
+        }
         return page;
       },
       initialPageParam: null,
@@ -461,7 +512,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       ));
     }
     return page;
-  }, [applyFetchedChannelSidecars, realtimeChannels, authenticatedUserId, historyBook, mergeChannelHighWater, historyPreloadKey, noteAuthoritativeHistoryHead, queryClient]);
+  }, [applyFetchedChannelSidecars, realtimeChannels, authenticatedUserId, historyBook, mergeChannelHighWater, historyPreloadKey, noteAuthoritativeHistoryHead, openingContextForChannel, queryClient]);
 
   const timelineActiveRef = useRef(true);
   const timelinePinnedToBottomRef = useRef(true);
@@ -1013,14 +1064,19 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     if (plan.adoptSettledPreload && settledPreload) {
       applyChannelHistory(requireSnapshot(settledPreload), "merge", historyBook.baseAtRead(channelId, catalogVersion));
     }
-    channelSwitchTimingRef.current = {
-      userId: authenticatedUserId ?? null,
-      channelId,
-      cache: plan.cache as ChannelSwitchCache,
-      startedAt: now,
-      checkpointClosed: plan.checkpointClosed,
-      ...(plan.hasMessagesMsZero ? { messagesMs: 0 } : {}),
-    };
+    if (plan.recordTiming) {
+      channelSwitchTimingRef.current = {
+        userId: authenticatedUserId ?? null,
+        channelId,
+        cache: plan.cache as ChannelSwitchCache,
+        startedAt: now,
+        checkpointClosed: plan.checkpointClosed,
+        ...(plan.hasMessagesMsZero ? { messagesMs: 0 } : {}),
+      };
+    } else {
+      channelSwitchTimingRef.current = null;
+    }
+    return plan.cache as ChannelSwitchCache;
   }, [applyChannelHistory, authenticatedUserId, channelsRef, historyBook, historyPreloadKey, holdProductTailCachePersistForSwitch, mergeChannelHighWater, openingContextForChannel, preloadChannelHistory, queryClient, realtimeChannels, token]);
 
   const openProvisionalChannel = useCallback((channelId: string) => {
@@ -1213,7 +1269,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       const plan = ss.ssPlanPointerRowIntent({
         eventKind: "over", channelId, pointerType: event.pointerType,
         button: event.button, metaKey: event.metaKey, ctrlKey: event.ctrlKey, shiftKey: event.shiftKey, altKey: event.altKey,
-        switchTimingIsHitForChannel: false,
+        isRowAction: false, switchTimingIsHitForChannel: false,
       });
       if (plan.clearDwell) clearTimeout(dwell);
       if (plan.scheduleDwellPreload) dwell = setTimeout(() => preloadChannelHistory(channelId, "auto"), CHANNEL_ROW_INTENT_DWELL_MS);
@@ -1221,17 +1277,19 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     const onPointerDown = (event: PointerEvent) => {
       const channelId = rowChannelId(event.target);
       if (!channelId) return;
+      const isRowAction = event.target instanceof Element && Boolean(event.target.closest("[data-channel-row-action='true']"));
       const prePlan = ss.ssPlanPointerRowIntent({
         eventKind: "down", channelId, pointerType: event.pointerType,
         button: event.button, metaKey: event.metaKey, ctrlKey: event.ctrlKey, shiftKey: event.shiftKey, altKey: event.altKey,
-        switchTimingIsHitForChannel: false,
+        isRowAction, switchTimingIsHitForChannel: false,
       });
-      if (prePlan.noteSwitchIntent) noteChannelSwitchIntent(channelId, true);
-      const isHit = channelSwitchTimingRef.current?.channelId === channelId && channelSwitchTimingRef.current.cache === "hit";
+      const intentCache = prePlan.noteSwitchIntent ? noteChannelSwitchIntent(channelId, true) : undefined;
+      const isHit = intentCache === "hit"
+        || (channelSwitchTimingRef.current?.channelId === channelId && channelSwitchTimingRef.current.cache === "hit");
       const postPlan = ss.ssPlanPointerRowIntent({
         eventKind: "down", channelId, pointerType: event.pointerType,
         button: event.button, metaKey: event.metaKey, ctrlKey: event.ctrlKey, shiftKey: event.shiftKey, altKey: event.altKey,
-        switchTimingIsHitForChannel: isHit,
+        isRowAction, switchTimingIsHitForChannel: isHit,
       });
       if (postPlan.preloadImmediately) preloadChannelHistory(channelId);
     };
@@ -1400,6 +1458,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
   useEffect(() => startHumanRelay({
     onFocusHistoryApplied, productTailCacheHydratedStampsRef, channelLive,
     isWarmingFlow: (channelId) => recentFlowSyncPoolRef.current?.has(channelId) ?? false,
+    hasPendingOpeningBundle: (channelId) => Boolean(tokenRef.current && historyPreloadRef.current.hasPendingBundle(historyPreloadKey(tokenRef.current, channelId))),
     hasToken, user, relayReconnectAttemptRef, queryClient, realtimeChannels, realtimeAgents,
     invalidateAgentTraceChannels, clearChannelHistory, invalidateStaleChannelHistory, eventsRef, viewRef, setEventsState, relayPushConnectedRef,
     humanHistoryFallback, setAgentTraceReplicas, agentTraceTargetRef, cancelAgentTraceHistoryBootstrap,
@@ -1421,7 +1480,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     noteAuthoritativeHistoryHead, getAuthoritativeHistoryHead, noteConsecutiveSequenceHead, observeChannelReadSequence,
     queueChannelTimelineScroll, recordHistoryTailBase, reconcileAgentTraceChannelAccess, humanHistoryFallback, tailContiguity,
     onFocusHistoryApplied, productTailCacheHydratedStampsRef, queryClient, realtimeAgents, realtimeChannels,
-    observeCatalogHighWater, scheduleProductTailCachePersist, setChannels, hasToken, user, markNativeMessageNotified, channelLive,
+    observeCatalogHighWater, scheduleProductTailCachePersist, setChannels, hasToken, historyPreloadKey, user, markNativeMessageNotified, channelLive,
   ]);
 
   useEffect(() => { if (token && !relayPushConnectedRef.current) humanConnectionRef.current?.replace(); }, [token]);
@@ -1619,9 +1678,14 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
   const requiredContentRevision = channelOpeningVisitRef.current.pinned.contentRevision;
   const currentVisitId = channelOpeningVisitRef.current.visitId;
   const openingBundle = useMemo(() => {
-    if (!token || !selectedChannelId || !historyBook.get(selectedChannelId)?.messages.length) return;
+    if (!token || !selectedChannelId) return;
     return historyPreloadRef.current.openingBundle(historyPreloadKey(token, selectedChannelId));
-  }, [historyBook, historyPreloadKey, selectedChannelId, token]);
+  // `selectedOpeningPreloadTick` only bumps when an active channel missing opening
+  // context starts its initial `/open` in `useEffect`. Attaching at entry even when
+  // `heldMessageCount === 0` prevents standalone `page.links` / `memory-cursor-trail`
+  // waterfalls from racing an in-flight `/open` during cold `miss` switches.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [historyPreloadKey, selectedChannelId, selectedOpeningPreloadTick, token]);
   const awaitingBundle = useSyncExternalStore(
     openingBundle?.subscribe ?? noBundleSubscription, openingBundle?.pending ?? noPendingBundle, noPendingBundle,
   );
@@ -1667,6 +1731,29 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     return channelSwitchScaleOf(approxCount);
   }, [channelsRef, historyBook]);
 
+  const cancelActiveChannelSwitchTiming = useCallback(() => {
+    const active = channelSwitchTimingRef.current;
+    if (!active) return;
+    active.checkpointClosed = true;
+    channelSwitchTimingRef.current = null;
+  }, []);
+
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      if (document.hidden) cancelActiveChannelSwitchTiming();
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("pagehide", cancelActiveChannelSwitchTiming);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("pagehide", cancelActiveChannelSwitchTiming);
+    };
+  }, [cancelActiveChannelSwitchTiming]);
+
+  useEffect(() => {
+    if (view !== "messages") cancelActiveChannelSwitchTiming();
+  }, [cancelActiveChannelSwitchTiming, view]);
+
   useEffect(() => {
     const active = channelSwitchTimingRef.current;
     const plan = ss.ssPlanSwitchCheckpointArm({
@@ -1678,7 +1765,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     });
     if (plan.action === "skip" || !active || !token || !authenticatedUserId) return;
     const close = () => { active.checkpointClosed = true; };
-    if (plan.action === "close_immediately") { close(); return; }
+    if (plan.action === "close_immediately") { cancelActiveChannelSwitchTiming(); return; }
     const timer = setTimeout(() => {
       if (active !== channelSwitchTimingRef.current || active.checkpointClosed || document.hidden) return;
       close();
@@ -1702,19 +1789,30 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
         messagesMs: active.messagesMs, waitingMs: stalled.waitingMs,
       });
     }, plan.waitMs);
-    document.addEventListener("visibilitychange", close, { once: true });
-    return () => { clearTimeout(timer); document.removeEventListener("visibilitychange", close); };
-  }, [authenticatedUserId, channelsRef, currentVisitId, hasToken, historyBook, openingContextForChannel, queryClient, selectedChannelId, switchScale, token, view]);
+    return () => { clearTimeout(timer); };
+  }, [authenticatedUserId, cancelActiveChannelSwitchTiming, channelsRef, currentVisitId, hasToken, historyBook, openingContextForChannel, queryClient, selectedChannelId, switchScale, token, view]);
 
   const completeChannelSwitchTiming = useCallback((channelId: string) => {
     const active = channelSwitchTimingRef.current;
-    if (!active || active.channelId !== channelId || typeof performance === "undefined") return;
+    const hasPerf = typeof performance !== "undefined";
+    const plan = ss.ssPlanChannelSwitchComplete({
+      hasActive: Boolean(active),
+      activeChannelId: active?.channelId ?? "",
+      targetChannelId: channelId,
+      hasPerf,
+      documentHidden: typeof document !== "undefined" && document.hidden,
+      view: viewRef.current,
+      nowMs: hasPerf ? performance.now() : 0,
+      startedAtMs: active?.startedAt ?? 0,
+    });
+    if (!plan.shouldClear || !active) return;
     channelSwitchTimingRef.current = null;
+    if (!plan.shouldReport) return;
     reportChannelSwitchTiming(token, {
-      cache: active.cache, visibleMs: Math.max(0, performance.now() - active.startedAt),
+      cache: active.cache, visibleMs: plan.visibleMs,
       messagesMs: active.messagesMs, scale: switchScale(channelId),
     });
-  }, [switchScale, token]);
+  }, [switchScale, token, viewRef]);
 
   const openingFrameVersion = useMemo(() => {
     if (!selectedChannelId || mobileListFixture) return undefined;

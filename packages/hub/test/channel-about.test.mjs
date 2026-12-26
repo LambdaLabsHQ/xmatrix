@@ -1,9 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { MessageAuthorityError, PostgresMachineControlRepository, PostgresSpaceControlRepository, RegistrationAccessError, RuntimeControlError } from "@xmatrix/db";
+import { ControlError, MessageAuthorityError, PostgresMachineControlRepository, PostgresSpaceControlRepository, RegistrationAccessError, RuntimeControlError } from "@xmatrix/db";
 import { sendErrorReports } from "@xmatrix/protocol/error-reporting";
+import {
+  MACHINE_TEXT_TASK_CAPABILITY, MACHINE_TEXT_TASK_EXTENDED_HARNESSES_CAPABILITY,
+  MACHINE_TEXT_TASK_UNIVERSAL_CAPABILITY, parseTextTaskRequest, parseTextTaskResult,
+  textTaskRequiredCapability, textTaskSupportsPreset,
+} from "@xmatrix/protocol";
 import { AgentLaunchHandoverUnavailable } from "../src/agent-launch-coordinator-wake.ts";
-import { channelAboutAnswer, channelAboutBehind, channelAboutInput, channelAboutInstruction, channelAboutRequest } from "../src/channel-about.ts";
+import { channelAboutAnswer, channelAboutBehind, channelAboutInput, channelAboutInstruction, channelAboutRequest, syncAutomaticNameByFirstMessageEdit } from "../src/channel-about.ts";
 import { channelAboutTriggerDelayMs, isSubstantiveChannelEdit, selectLightweightTextTaskOptions, shouldGenerateChannelName } from "../src/channel-about-policy.ts";
 import { mangledChannelAboutText } from "../src/channel-about-text.ts";
 import { publishHumanChannelCatalogChangedToSessions } from "../src/connections/human/registry.ts";
@@ -298,4 +303,134 @@ test("dispatchProductMessageLaunches: refusal notices, retries, auto-summon gati
   await summonFirstMessageHarness({ env: {}, channelId: "ch", messageId: "first", actorUserId: "author", harness: "codex", scheduleBackground: bg }, deps);
   assert.equal(appended[1].cmd.body, "@codex");
   await assert.rejects(summonFirstMessageHarness({ env: {}, channelId: "ch", messageId: "first", actorUserId: "author", harness: "codex" }, { ...deps, append: async () => new Response("{}", { status: 503 }) }), /append failed \(503\)/u);
+});
+
+test("text-task protocol supports all non-PTY/ACP harnesses with three-tier daemon capability gating", () => {
+  assert.equal(textTaskRequiredCapability("claude"), MACHINE_TEXT_TASK_CAPABILITY);
+  assert.equal(textTaskRequiredCapability("codex"), MACHINE_TEXT_TASK_CAPABILITY);
+  assert.equal(textTaskRequiredCapability("antigravity"), MACHINE_TEXT_TASK_EXTENDED_HARNESSES_CAPABILITY);
+  assert.equal(textTaskRequiredCapability("grok"), MACHINE_TEXT_TASK_EXTENDED_HARNESSES_CAPABILITY);
+  for (const presetId of ["opencode", "cursor", "deepseek", "kimi", "gemini", "future-acp-harness"]) {
+    assert.equal(textTaskRequiredCapability(presetId), MACHINE_TEXT_TASK_UNIVERSAL_CAPABILITY);
+  }
+  for (const presetId of ["claude", "codex", "antigravity", "grok", "opencode", "cursor", "deepseek", "kimi", "gemini"]) {
+    assert.equal(textTaskSupportsPreset(presetId), true);
+    assert.equal(parseTextTaskRequest({ requestId: "req-1", presetId, instruction: "Summarize", input: "hello" }).presetId, presetId);
+    assert.equal(parseTextTaskResult({ presetId, status: "completed", text: "{\"summary\":\"ok\"}" }, { presetId }).status, "completed");
+  }
+  assert.equal(textTaskSupportsPreset("custom"), false);
+  assert.equal(textTaskSupportsPreset("zcode"), false);
+  assert.throws(() => parseTextTaskRequest({ requestId: "req-1", presetId: "custom", instruction: "Summarize", input: "hello" }), /no supported harness/u);
+});
+
+test("syncAutomaticNameByFirstMessageEdit keeps provisional live-Flow title in sync without clobbering human or About titles", async (t) => {
+  const env = {
+    RELAY_POSTGRES: { connectionString: "postgres://authority.invalid/xmatrix" },
+    RELAY_POSTGRES_SHARD_ID: "shard-0",
+  };
+  let currentChannel = { id: "ch-1", spaceId: "space-1", name: "我们", mode: "open", metadata: { autoName: true } };
+  let readCount = 0;
+  const mutations = [];
+  const catalogPublishes = [];
+  let mutateError = null;
+  t.mock.method(PostgresSpaceControlRepository.prototype, "resolveChannelSpaceId", async () => "space-1");
+  t.mock.method(PostgresSpaceControlRepository.prototype, "getChannel", async () => {
+    readCount += 1;
+    return { channel: currentChannel };
+  });
+  t.mock.method(PostgresSpaceControlRepository.prototype, "mutateChannel", async (input) => {
+    if (mutateError) throw mutateError;
+    mutations.push(input);
+    currentChannel = { ...currentChannel, name: input.name };
+    return { entityVersion: 2 };
+  });
+  t.mock.method(PostgresSpaceControlRepository.prototype, "channelCatalogChangeAudiences", async () => [
+    { spaceId: "space-1", revision: 1, recipientUserIds: ["u-1"] },
+  ]);
+  const deps = {
+    publishCatalogChanges: async (changes) => { catalogPublishes.push(changes); },
+    fanoutSpaceFlowEvent: async () => {},
+  };
+
+  // 1) Partial first-pause prefix ("我们") updated when user completes message #1.
+  await syncAutomaticNameByFirstMessageEdit(env, {
+    channelId: "ch-1", spaceId: "space-1", messageId: "m-1", entityVersion: 2,
+    previousBody: "我们", body: "我们的额度耗尽自动 handoff 的机制好像失效了？", actorUserId: "u-1",
+  }, deps);
+  assert.equal(mutations.length, 1);
+  assert.equal(mutations[0].name, "我们的额度耗尽自动 handoff 的机制好像失效了？");
+  assert.equal(mutations[0].automaticName, true);
+  assert.equal(mutations[0].expectedRevision, 0);
+  assert.equal(mutations[0].commandId, "first-message-name:m-1:v2");
+  assert.equal(catalogPublishes.length, 1);
+
+  // 2) Short typo correction ("summary 没有，合作者都是" -> "summary 没有，合作者丢失").
+  currentChannel = { id: "ch-1", spaceId: "space-1", name: "summary 没有，合作者都是", mode: "open", metadata: { autoName: true, metadataRevision: 1 } };
+  await syncAutomaticNameByFirstMessageEdit(env, {
+    channelId: "ch-1", spaceId: "space-1", messageId: "m-1", entityVersion: 3,
+    previousBody: "summary 没有，合作者都是", body: "summary 没有，合作者丢失", actorUserId: "u-1",
+  }, deps);
+  assert.equal(mutations.length, 2);
+  assert.equal(mutations[1].name, "summary 没有，合作者丢失");
+  assert.equal(mutations[1].expectedRevision, 1);
+
+  // 3) Image-first message followed by text adds a meaningful provisional title.
+  currentChannel = { id: "ch-1", spaceId: "space-1", name: "image.png", mode: "open", metadata: { autoName: true } };
+  await syncAutomaticNameByFirstMessageEdit(env, {
+    channelId: "ch-1", spaceId: "space-1", messageId: "m-1", entityVersion: 4,
+    previousBody: "![image.png](xmatrix:channel-media/abc.png)",
+    body: "![image.png](xmatrix:channel-media/abc.png)\n\n这些标题能不能修复下",
+    actorUserId: "u-1",
+  }, deps);
+  assert.equal(mutations.length, 3);
+  assert.equal(mutations[2].name, "这些标题能不能修复下");
+
+  // 4) Unchanged first-line edit (editing body after the first line / 60-char prefix) short-circuits with zero DB reads.
+  const readsBeforeShortCircuit = readCount;
+  await syncAutomaticNameByFirstMessageEdit(env, {
+    channelId: "ch-1", spaceId: "space-1", messageId: "m-1", entityVersion: 5,
+    previousBody: "这些标题能不能修复下\n第一段", body: "这些标题能不能修复下\n第一段补充更多细节", actorUserId: "u-1",
+  }, deps);
+  assert.equal(readCount, readsBeforeShortCircuit);
+  assert.equal(mutations.length, 3);
+
+  // 5) Mention-only or blank edit never degrades title to "New conversation".
+  await syncAutomaticNameByFirstMessageEdit(env, {
+    channelId: "ch-1", spaceId: "space-1", messageId: "m-1", entityVersion: 6,
+    previousBody: "我们", body: "@antigravity machine:build01", actorUserId: "u-1",
+  }, deps);
+  assert.equal(mutations.length, 3);
+
+  // 6) Human-named channel (no autoName) is never renamed.
+  currentChannel = { id: "ch-1", spaceId: "space-1", name: "人工命名", mode: "open", metadata: {} };
+  await syncAutomaticNameByFirstMessageEdit(env, {
+    channelId: "ch-1", spaceId: "space-1", messageId: "m-1", entityVersion: 7,
+    previousBody: "我们", body: "新的正文内容", actorUserId: "u-1",
+  }, deps);
+  assert.equal(mutations.length, 3);
+
+  // 7) Channel already named/summarized by About (summarySource or autoNameSettled) is never overwritten.
+  for (const metadata of [
+    { autoName: true, summarySource: { author: { kind: "task", agentName: "antigravity" }, generatedAt: "2026-12-24T13:00:00Z", throughSequence: 1 } },
+    { autoName: true, autoNameSettled: true },
+  ]) {
+    currentChannel = { id: "ch-1", spaceId: "space-1", name: "AI 归纳标题", mode: "open", metadata };
+    await syncAutomaticNameByFirstMessageEdit(env, {
+      channelId: "ch-1", spaceId: "space-1", messageId: "m-1", entityVersion: 8,
+      previousBody: "我们", body: "新的正文内容", actorUserId: "u-1",
+    }, deps);
+  }
+  assert.equal(mutations.length, 3);
+
+  // 8) Concurrent 409 conflict or non-admin 403 is ignored cleanly without throwing.
+  currentChannel = { id: "ch-1", spaceId: "space-1", name: "我们", mode: "open", metadata: { autoName: true } };
+  for (const status of [409, 403]) {
+    mutateError = new ControlError("conflict_or_forbidden", status, "ignored");
+    await syncAutomaticNameByFirstMessageEdit(env, {
+      channelId: "ch-1", spaceId: "space-1", messageId: "m-1", entityVersion: 9,
+      previousBody: "我们", body: "完整问题内容", actorUserId: "u-1",
+    }, deps);
+  }
+  mutateError = null;
+  assert.equal(mutations.length, 3);
 });

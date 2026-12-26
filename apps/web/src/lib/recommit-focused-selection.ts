@@ -14,7 +14,10 @@
  */
 export function recommitFocusedSelection(root: HTMLElement): void {
   const first = root.firstElementChild;
-  if (!(first instanceof HTMLElement) || first.contentEditable !== "false") return;
+  const leadingUneditable = first instanceof HTMLElement
+    && (first.contentEditable === "false"
+      || (first.firstElementChild instanceof HTMLElement && first.firstElementChild.contentEditable === "false"));
+  if (!leadingUneditable) return;
   const selection = root.ownerDocument.getSelection();
   if (!selection || selection.rangeCount === 0 || !selection.isCollapsed) return;
   const { anchorNode, anchorOffset } = selection;

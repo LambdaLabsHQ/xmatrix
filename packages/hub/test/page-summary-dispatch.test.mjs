@@ -1,7 +1,35 @@
 import assert from "node:assert/strict";
 import { Client } from "pg";
-import * as db from "@xmatrix/db";
-import * as protocol from "@xmatrix/protocol";
+import {
+  PageControlError,
+  PostgresPageRepository,
+} from "@xmatrix/db";
+const db = {
+  PageControlError,
+  PostgresPageRepository,
+};
+import {
+  MACHINE_TEXT_TASK_CAPABILITY,
+  MACHINE_TEXT_TASK_EXTENDED_HARNESSES_CAPABILITY,
+  MACHINE_TEXT_TASK_UNIVERSAL_CAPABILITY,
+  PAGE_RESULT_KINDS,
+  TEXT_TASK_INPUT_MAX_BYTES,
+  pageLineDiff,
+  postgresJsonText,
+  sliceCodeUnitsSafe,
+  utf8ByteLength,
+} from "@xmatrix/protocol";
+const protocol = {
+  MACHINE_TEXT_TASK_CAPABILITY,
+  MACHINE_TEXT_TASK_EXTENDED_HARNESSES_CAPABILITY,
+  MACHINE_TEXT_TASK_UNIVERSAL_CAPABILITY,
+  PAGE_RESULT_KINDS,
+  TEXT_TASK_INPUT_MAX_BYTES,
+  pageLineDiff,
+  postgresJsonText,
+  sliceCodeUnitsSafe,
+  utf8ByteLength,
+};
 
 import { connectionString, integration, savepointDatabase } from "../../db/test/postgres-database.fixture.mjs";
 import { loadCommonJsSourceModule } from "./support/commonjs-source-module.mjs";
@@ -216,19 +244,32 @@ integration("textTaskMachines reuses automatic routing exclusions, verified quot
     assert.deepEqual(await list(), [machineId("5-healthy"), machineId("4-unmeasured")],
       "a newer completed text task clears the breaker");
 
-    // Extended harnesses (antigravity/grok/opencode/cursor) require machine_text_task_v2 so
-    // older daemons carrying only machine_text_task_v1 never receive unsupported one-shot tasks.
+    // Extended harnesses (antigravity/grok) require machine_text_task_extended_v1, and universal
+    // ACP harnesses (opencode/cursor/etc.) require machine_text_task_v2 so older daemons never
+    // receive unsupported tasks.
     await seedRegistration({
       name: "6-v1-antigravity", harness: "antigravity", quota: { remaining: 100 },
       capabilities: [protocol.MACHINE_TEXT_TASK_CAPABILITY],
     });
     await seedRegistration({
-      name: "7-v2-antigravity", harness: "antigravity", quota: { remaining: 100 },
-      capabilities: [protocol.MACHINE_TEXT_TASK_CAPABILITY, protocol.MACHINE_TEXT_TASK_EXTENDED_CAPABILITY],
+      name: "7-ext-antigravity", harness: "antigravity", quota: { remaining: 100 },
+      capabilities: [protocol.MACHINE_TEXT_TASK_CAPABILITY, protocol.MACHINE_TEXT_TASK_EXTENDED_HARNESSES_CAPABILITY],
+    });
+    await seedRegistration({
+      name: "8-ext-opencode", harness: "opencode", quota: { remaining: 100 },
+      capabilities: [protocol.MACHINE_TEXT_TASK_CAPABILITY, protocol.MACHINE_TEXT_TASK_EXTENDED_HARNESSES_CAPABILITY],
+    });
+    await seedRegistration({
+      name: "9-v2-opencode", harness: "opencode", quota: { remaining: 100 },
+      capabilities: [protocol.MACHINE_TEXT_TASK_CAPABILITY, protocol.MACHINE_TEXT_TASK_EXTENDED_HARNESSES_CAPABILITY, protocol.MACHINE_TEXT_TASK_UNIVERSAL_CAPABILITY],
     });
     const chosenAfterExtended = await list();
-    assert.ok(chosenAfterExtended.includes(machineId("7-v2-antigravity")),
-      "v2-capable daemon offers extended text-task harnesses");
+    assert.ok(chosenAfterExtended.includes(machineId("7-ext-antigravity")),
+      "extended_v1-capable daemon offers antigravity text tasks");
     assert.equal(chosenAfterExtended.includes(machineId("6-v1-antigravity")), false,
-      "v1-only daemon is excluded for extended text-task harnesses");
+      "v1-only daemon is excluded for antigravity text tasks");
+    assert.equal(chosenAfterExtended.includes(machineId("8-ext-opencode")), false,
+      "extended_v1-only daemon is excluded for universal ACP harnesses");
+    assert.ok(chosenAfterExtended.includes(machineId("9-v2-opencode")),
+      "v2-capable daemon offers universal ACP text-task harnesses");
   }));

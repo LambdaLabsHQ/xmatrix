@@ -8,12 +8,15 @@ import { utf8ByteLength as bytes } from "./hex.js";
  * channel, so a task is isolated from every other and from the Space.
  */
 export const MACHINE_TEXT_TASK_CAPABILITY = "machine_text_task_v1";
-
+/** Daemons advertising this capability also execute one-shot text tasks on Antigravity and Grok. */
+export const MACHINE_TEXT_TASK_EXTENDED_HARNESSES_CAPABILITY = "machine_text_task_extended_v1";
 /** Advertised by daemons that can run isolated text tasks on any non-PTY harness (native one-shot or ACP). */
-export const MACHINE_TEXT_TASK_EXTENDED_CAPABILITY = "machine_text_task_v2";
+export const MACHINE_TEXT_TASK_UNIVERSAL_CAPABILITY = "machine_text_task_v2";
 
 /** Harnesses supported by legacy daemons carrying only `machine_text_task_v1`. */
 export const TEXT_TASK_V1_HARNESSES: readonly string[] = ["claude", "codex"];
+/** Additional harnesses supported by daemons carrying `machine_text_task_extended_v1`. */
+export const TEXT_TASK_EXTENDED_V1_HARNESSES: readonly string[] = ["antigravity", "grok"];
 
 const SAFE_TEXT_TASK_HARNESS_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/u;
 
@@ -26,11 +29,11 @@ export function textTaskSupportsPreset(presetId: string): boolean {
   return preset ? preset.backend !== "pty" : true;
 }
 
-/** The daemon capability required to run isolated text tasks on `harness`. */
-export function textTaskHarnessCapability(harness: string): string {
-  return TEXT_TASK_V1_HARNESSES.includes(harness)
-    ? MACHINE_TEXT_TASK_CAPABILITY
-    : MACHINE_TEXT_TASK_EXTENDED_CAPABILITY;
+/** The daemon capability required to execute a text task on `harness`. */
+export function textTaskRequiredCapability(harness: string): string {
+  if (TEXT_TASK_V1_HARNESSES.includes(harness)) return MACHINE_TEXT_TASK_CAPABILITY;
+  if (TEXT_TASK_EXTENDED_V1_HARNESSES.includes(harness)) return MACHINE_TEXT_TASK_EXTENDED_HARNESSES_CAPABILITY;
+  return MACHINE_TEXT_TASK_UNIVERSAL_CAPABILITY;
 }
 
 export const TEXT_TASK_INSTRUCTION_MAX_BYTES = 4 * 1024;

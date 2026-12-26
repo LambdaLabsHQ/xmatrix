@@ -9,6 +9,7 @@ import { paragraphJoin } from "@/components/document/document-range";
 import { useDocumentTransactions } from "@/components/document/use-document-transactions";
 import { useFlowAllSelection } from "@/components/document/use-flow-all-selection";
 import { ErrorSlip } from "@/components/ui/error-notice";
+import { useReaderLocale } from "@/lib/onboarding-locale";
 import { cn } from "@/lib/utils";
 import {
   type FaceOf,
@@ -73,7 +74,7 @@ import { PrLifecycleFoldRow } from "./timeline-auto-fold-rows";
 import { buildTimelineMobileCaretSignature, buildTimelineMobileCursorRailItems } from "./timeline-mobile-cursor-rail";
 import { mayStartCommand } from "./timeline-precompute-cache";
 import { isStopCommand, messageAnchorId } from "./timeline-view-model";
-import { stalledTurnNoticeInfoOf } from "./turn-failure";
+import { resolveUsageLimitHandoffLiveState, stalledTurnNoticeInfoOf, type UsageLimitHandoffLiveState } from "./turn-failure";
 import { useChannelInlineComments } from "./use-channel-inline-comments";
 import { type useDocumentViewport } from "./use-document-viewport";
 import { TIMELINE_ARRIVAL_FRESH_MS, type MountedMessageRowProps, type useFlowDocument } from "./use-flow-document";
@@ -134,6 +135,7 @@ interface TimelineVirtualRowProps {
   readonly stalledSettled: boolean | undefined;
   readonly stalledCanStop: boolean | undefined;
   readonly stalledAddress: string | undefined;
+  readonly handoffLiveState: UsageLimitHandoffLiveState | undefined;
   readonly insideFold?: boolean;
   readonly blockFoldExpanded?: boolean;
   readonly renderConnectorGroup?: MountedMessageRowProps["renderConnectorGroup"];
@@ -272,6 +274,7 @@ export function useDocumentRows(
     prewarmBlockCrdt,
     liveEditCrdtConfig,
     continuedTurnFailures,
+    handoffSuccessorReplies,
     rows,
     liveInstanceById,
     stalledInstanceIds,
@@ -531,6 +534,7 @@ export function useDocumentRows(
     return { name, face };
   }, [cursorDirectory]);
 
+  const readerLocale = useReaderLocale();
   const offscreenItemsFor = useCallback((direction: "above" | "below") => buildOffscreenActivityItems({
     records: direction === "above" ? cursorPartition.above : cursorPartition.below,
     recentUpdates: recentOffscreenUpdates,
@@ -539,7 +543,8 @@ export function useDocumentRows(
     actorColors: workingCursorColors,
     anchorXByActor: cursorPartition.anchorXByActor,
     resolveActor: resolveOffscreenActor,
-  }), [cursorPartition.above, cursorPartition.below, cursorPartition.anchorXByActor, recentOffscreenUpdates, viewerUserId, workingCursorColors, resolveOffscreenActor]);
+    locale: readerLocale,
+  }), [cursorPartition.above, cursorPartition.below, cursorPartition.anchorXByActor, readerLocale, recentOffscreenUpdates, viewerUserId, workingCursorColors, resolveOffscreenActor]);
   const aboveOffscreenItems = useMemo(() => offscreenItemsFor("above"), [offscreenItemsFor]);
   const belowOffscreenItems = useMemo(() => offscreenItemsFor("below"), [offscreenItemsFor]);
 
@@ -559,6 +564,7 @@ export function useDocumentRows(
   const mobileCursorRailItems = useMemo<readonly MobileCursorRailItem[]>(() => buildTimelineMobileCursorRailItems({
     enabled: mobileCursorRailEnabled,
     viewerUserId,
+    locale: readerLocale,
     aboveOffscreenItems,
     belowOffscreenItems,
     agentCursorsByBlock,
@@ -572,7 +578,7 @@ export function useDocumentRows(
     localCrdtUserColor,
     resolveOffscreenActor,
     resolveRemoteDraftPresentation,
-  }), [aboveOffscreenItems, agentCursorsByBlock, belowOffscreenItems, commentCursorsByThread, cursorDirectory, humanCursorsByBlock, liveBlockDrafts, localCrdtUserColor, mobileCaretPositions, mobileCursorRailEnabled, resolveOffscreenActor, resolveRemoteDraftPresentation, tailAgentCursors, viewerUserId, workingCursorColors]);
+  }), [aboveOffscreenItems, agentCursorsByBlock, belowOffscreenItems, commentCursorsByThread, cursorDirectory, humanCursorsByBlock, liveBlockDrafts, localCrdtUserColor, mobileCaretPositions, mobileCursorRailEnabled, readerLocale, resolveOffscreenActor, resolveRemoteDraftPresentation, tailAgentCursors, viewerUserId, workingCursorColors]);
 
   const handleMobileRailJump = useCallback((item: MobileCursorRailItem) => {
     closeCursorPopover();
@@ -601,6 +607,7 @@ export function useDocumentRows(
     readonly humanRecords: ReturnType<typeof humanCursorsByBlock.get>;
     readonly row: TimelineItem;
     readonly viewerUserId: string | null | undefined;
+    readonly readerLocale: "en" | "zh";
     readonly workingCursorColors: typeof workingCursorColors;
     readonly cursorDirectory: typeof cursorDirectory;
     readonly cursorAssignment: ReturnType<typeof resolveBlockCursorAssignment> | undefined;
@@ -617,7 +624,7 @@ export function useDocumentRows(
     const cached = cursorAssignmentCacheRef.current.get(message.id);
     if (
       cached && cached.agentCursors === blockAgentSlots && cached.humanRecords === blockHumanRecords
-      && cached.row === message && cached.viewerUserId === viewerUserId
+      && cached.row === message && cached.viewerUserId === viewerUserId && cached.readerLocale === readerLocale
       && cached.workingCursorColors === workingCursorColors && cached.cursorDirectory === cursorDirectory
     ) {
       return {
@@ -628,7 +635,7 @@ export function useDocumentRows(
     }
     const cursorAssignment = resolveBlockCursorAssignment({
       row: message, agentCursors: blockAgentSlots, humanRecords: blockHumanRecords,
-      viewerUserId, workingCursorColors, cursorDirectory,
+      viewerUserId, workingCursorColors, cursorDirectory, locale: readerLocale,
     });
     const blockSelections = cursorAssignment.blockPresenceRecords?.length
       ? collaborativeSelectionsForBlock(cursorAssignment.blockPresenceRecords, {
@@ -644,13 +651,14 @@ export function useDocumentRows(
       humanRecords: blockHumanRecords,
       row: message,
       viewerUserId,
+      readerLocale,
       workingCursorColors,
       cursorDirectory,
       cursorAssignment: stableAssignment,
       blockSelections: stableSelections,
     });
     return { messageKey, cursorAssignment: stableAssignment, blockSelections: stableSelections };
-  }, [agentCursorsByBlock, cursorDirectory, hostRowIdByBlockKey, humanCursorsByBlock, resolveCursorActorName, viewerUserId, workingCursorColors]);
+  }, [agentCursorsByBlock, cursorDirectory, hostRowIdByBlockKey, humanCursorsByBlock, readerLocale, resolveCursorActorName, viewerUserId, workingCursorColors]);
 
   const handleTimelineAttachedCursorClick = useCallback(
     (cursor: BlockAttachedCursorItem, event: ReactMouseEvent<HTMLButtonElement>) => handleCursorFlagClick(toCursorFlagActor(cursor), event),
@@ -916,6 +924,7 @@ export function useDocumentRows(
               onJumpToMessage={callbacks.onJumpToMessage}
               turnContinued={rp.turnContinued}
               stalledNoticeState={stalledNoticeState}
+              handoffLiveState={rp.handoffLiveState}
               prReviewStates={rp.prReviewStatesForRow}
               renderConnectorGroup={rp.renderConnectorGroup}
               blockFoldExpanded={blockFoldExpanded}
@@ -1098,6 +1107,15 @@ export function useDocumentRows(
     const stalledInfo = stalledTurnNoticeInfoOf(message.metadata);
     const liveMatch = stalledInfo?.instanceId ? liveInstanceById.get(stalledInfo.instanceId) : undefined;
     const isLiveStalled = Boolean(stalledInfo?.instanceId && stalledInstanceIds.has(stalledInfo.instanceId));
+    const problemHandoff = (message.problem?.latest ?? message).problemUpdate?.handoff;
+    const successorLive = problemHandoff?.successorInstanceId
+      ? liveInstanceById.get(problemHandoff.successorInstanceId)
+      : undefined;
+    const handoffLiveState = resolveUsageLimitHandoffLiveState(
+      problemHandoff,
+      successorLive,
+      handoffSuccessorReplies.get(message.id),
+    );
     return {
       index, message, messageKey, isWorkRow, attachedWorkRow,
       arrivedFresh: !message.writing && arrivedAt.size > 0 && Date.now() - (arrivedAt.get(message.id) ?? 0) < TIMELINE_ARRIVAL_FRESH_MS,
@@ -1122,6 +1140,7 @@ export function useDocumentRows(
       stalledAddress: stalledInfo
         ? (stalledInfo.address ?? (liveMatch ? `@${liveMatch.agentName}${liveMatch.channelInstanceId ? `:${liveMatch.channelInstanceId}` : ""}` : undefined))
         : undefined,
+      handoffLiveState,
       insideFold,
       blockFoldExpanded: Boolean(message.messageId && expandedAutoFoldIds.has(blockFoldGroupId(message.messageId))),
       renderConnectorGroup,
@@ -1129,7 +1148,7 @@ export function useDocumentRows(
     };
   }, [
     activeLiveEdit?.blockId, activeLiveInsert, arrivedAt, continuedTurnFailures, expandedAutoFoldIds,
-    flowAllSelected, focusedLiveBlockId, inlineComments.threadById, inlineComments.threadsByTarget,
+    flowAllSelected, focusedLiveBlockId, handoffSuccessorReplies, inlineComments.threadById, inlineComments.threadsByTarget,
     inlineMemoryEmbedsByMessage, isRowJumpHighlighted, linkedMemoryAssignment.byMessageId, liveBlockDrafts,
     liveInsertVisualAnchorId, liveInstanceById, nextTimelineFirstItemIndex, pageEditsByMessage, prReviewStates,
     remoteInsertDraftsMap, renderInlineCommentSlot, renderMemoizedLeafRow, resolveRowCommentState,

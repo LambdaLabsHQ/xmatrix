@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import * as protocol from "@xmatrix/protocol";
+import {
+  formatInlineCommentBlock,
+} from "@xmatrix/protocol";
+const protocol = {
+  formatInlineCommentBlock,
+};
 import { lockFlowCommentAnchorsInTx } from "@xmatrix/db";
 import { integration } from "../../db/test/postgres-database.fixture.mjs";
 import { messageMutationActor } from "../src/agent-run-channel-delegation.ts";

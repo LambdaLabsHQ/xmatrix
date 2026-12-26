@@ -16,6 +16,7 @@
  *
  * Runs offline in <500ms with zero live PostgreSQL instance required.
  */
+import { createHash } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { argv, exit } from "node:process";
@@ -23,6 +24,12 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 
 import { walkFiles } from "./check-declarative-control-invariants.mjs";
+import {
+  isStaticCacheReadOnly,
+  openStaticFileCache,
+  resolveStaticCacheDir,
+  sha256Text,
+} from "./static-file-cache.mjs";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const CONSTRAINT_KW = /^(?:CONSTRAINT|PRIMARY|UNIQUE|CHECK|FOREIGN|EXCLUDE)\b/iu;
@@ -188,6 +195,18 @@ export function buildSchemaFromMigrations(migrationsDir) {
   return schema;
 }
 
+function hashMigrationsDir(migrationsDir) {
+  const h = createHash("sha256");
+  const files = readdirSync(migrationsDir).filter((f) => f.endsWith(".sql")).sort();
+  for (const file of files) {
+    h.update(file);
+    h.update("\0");
+    h.update(readFileSync(join(migrationsDir, file)));
+    h.update("\0");
+  }
+  return h.digest("hex");
+}
+
 export function checkDbSqlSchema({
   rootDir = REPO_ROOT,
   migrationsDir = join(rootDir, "packages", "db", "migrations"),
@@ -195,35 +214,67 @@ export function checkDbSqlSchema({
     join(rootDir, "packages", "db", "src"),
     join(rootDir, "packages", "hub", "src"),
   ],
+  cacheDir = resolveStaticCacheDir(),
+  readOnly = isStaticCacheReadOnly(),
 } = {}) {
   const schema = buildSchemaFromMigrations(migrationsDir);
   const isProdTs = (name) => /\.(?:ts|tsx)$/u.test(name) && !/\.(?:test|spec|d)\./u.test(name);
   const files = sourceDirs.flatMap((dir) => walkFiles(dir, isProdTs, SKIP_DIRS));
+  const cache = openStaticFileCache({
+    scriptPath: fileURLToPath(import.meta.url),
+    name: "db-sql-schema",
+    cacheDir,
+    readOnly,
+    extraParts: [ts.version, hashMigrationsDir(migrationsDir)],
+  });
   const violations = [];
   let tableRefsChecked = 0;
   let insertColumnsChecked = 0;
   let updateColumnsChecked = 0;
   let conflictColumnsChecked = 0;
 
-  const checkSetCols = (table, cols, setClause, rel, line, rule) => {
-    for (const col of extractSetColumns(setClause)) {
-      updateColumnsChecked += 1;
-      if (!cols.has(col)) {
-        violations.push({
-          file: rel,
-          line,
-          rule,
-          message: `UPDATE '${table}' SET references unknown column '${col}'.`,
-        });
-      }
-    }
-  };
-
   for (const full of files) {
     const sourceText = readFileSync(full, "utf8");
     if (!SCHEMA_QUALIFIED_CANDIDATE_RE.test(sourceText)) continue;
     const rel = relative(rootDir, full).replaceAll("\\", "/");
+    const digest = cache.enabled ? sha256Text(sourceText) : null;
+    const hit = digest ? cache.cached.get(rel) : null;
+    if (
+      hit &&
+      hit.sha256 === digest &&
+      Number.isInteger(hit.tableRefsChecked) &&
+      Number.isInteger(hit.insertColumnsChecked) &&
+      Number.isInteger(hit.updateColumnsChecked) &&
+      Number.isInteger(hit.conflictColumnsChecked)
+    ) {
+      tableRefsChecked += hit.tableRefsChecked;
+      insertColumnsChecked += hit.insertColumnsChecked;
+      updateColumnsChecked += hit.updateColumnsChecked;
+      conflictColumnsChecked += hit.conflictColumnsChecked;
+      cache.nextEntries.set(rel, hit);
+      continue;
+    }
+
     const sf = ts.createSourceFile(full, sourceText, ts.ScriptTarget.Latest, true);
+    const fileViolations = [];
+    let fileTableRefs = 0;
+    let fileInsertCols = 0;
+    let fileUpdateCols = 0;
+    let fileConflictCols = 0;
+
+    const checkSetCols = (table, cols, setClause, line, rule) => {
+      for (const col of extractSetColumns(setClause)) {
+        fileUpdateCols += 1;
+        if (!cols.has(col)) {
+          fileViolations.push({
+            file: rel,
+            line,
+            rule,
+            message: `UPDATE '${table}' SET references unknown column '${col}'.`,
+          });
+        }
+      }
+    };
 
     function visit(node) {
       let text = null;
@@ -246,9 +297,9 @@ export function checkDbSqlSchema({
           // Skip incomplete identifier prefixes directly preceding `${...}` in a template literal.
           if (isPrefixFragment && matchEnd === text.length) continue;
           const ref = m[1].toLowerCase();
-          tableRefsChecked += 1;
+          fileTableRefs += 1;
           if (!schema.has(ref)) {
-            violations.push({
+            fileViolations.push({
               file: rel,
               line,
               rule: "unknown-sql-table",
@@ -267,9 +318,9 @@ export function checkDbSqlSchema({
             for (const rawCol of m[2].split(",")) {
               const col = rawCol.trim().replace(/^"|"$/gu, "").toLowerCase();
               if (!col) continue;
-              insertColumnsChecked += 1;
+              fileInsertCols += 1;
               if (!cols.has(col)) {
-                violations.push({
+                fileViolations.push({
                   file: rel,
                   line,
                   rule: "unknown-sql-insert-column",
@@ -283,9 +334,9 @@ export function checkDbSqlSchema({
               for (const rawTarget of conflictMatch[1].split(",")) {
                 const token = rawTarget.trim().split(/\s+/u)[0]?.replace(/^"|"$/gu, "").toLowerCase() ?? "";
                 if (!token || !/^[a-z_][a-z0-9_]*$/u.test(token)) continue;
-                conflictColumnsChecked += 1;
+                fileConflictCols += 1;
                 if (!cols.has(token)) {
-                  violations.push({
+                  fileViolations.push({
                     file: rel,
                     line,
                     rule: "unknown-sql-conflict-column",
@@ -297,7 +348,7 @@ export function checkDbSqlSchema({
             const doUpdateMatch = /\bDO\s+UPDATE\s+SET\s+/iu.exec(stmtTail);
             if (doUpdateMatch) {
               const setClause = extractSetClause(stmtTail, doUpdateMatch.index + doUpdateMatch[0].length);
-              checkSetCols(table, cols, setClause, rel, line, "unknown-sql-update-column");
+              checkSetCols(table, cols, setClause, line, "unknown-sql-update-column");
             }
           }
 
@@ -308,7 +359,7 @@ export function checkDbSqlSchema({
             const cols = schema.get(table);
             if (!cols) continue;
             const setClause = extractSetClause(text, m.index + m[0].length);
-            checkSetCols(table, cols, setClause, rel, line, "unknown-sql-update-column");
+            checkSetCols(table, cols, setClause, line, "unknown-sql-update-column");
           }
         }
       }
@@ -317,7 +368,26 @@ export function checkDbSqlSchema({
     }
 
     visit(sf);
+    tableRefsChecked += fileTableRefs;
+    insertColumnsChecked += fileInsertCols;
+    updateColumnsChecked += fileUpdateCols;
+    conflictColumnsChecked += fileConflictCols;
+    if (fileViolations.length === 0) {
+      if (digest) {
+        cache.nextEntries.set(rel, {
+          sha256: digest,
+          tableRefsChecked: fileTableRefs,
+          insertColumnsChecked: fileInsertCols,
+          updateColumnsChecked: fileUpdateCols,
+          conflictColumnsChecked: fileConflictCols,
+        });
+      }
+    } else {
+      violations.push(...fileViolations);
+    }
   }
+
+  if (violations.length === 0) cache.save();
 
   return {
     liveTables: schema.size,

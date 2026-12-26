@@ -12,8 +12,8 @@ import { cn } from "@/lib/utils";
 import { Face } from "./face";
 import {
   FLEET_MATRIX_CELL_CLASS, FLEET_MATRIX_CELL_LINE_CLASS, FLEET_MATRIX_CELL_TD_CLASS,
-  FLEET_MATRIX_COLUMN_COMPACT_WIDTH_CLASS, FLEET_MATRIX_COLUMN_FILLER_WIDTH_CLASS,
   FLEET_MATRIX_COLUMN_HEADING_CLASS, FLEET_MATRIX_COLUMN_NAME_CLASS, FLEET_MATRIX_COLUMN_TH_CLASS,
+  FLEET_MATRIX_COLUMN_WIDTH_CLASS,
   FLEET_MATRIX_MACHINE_LABEL_CLASS, FLEET_MATRIX_MACHINE_TH_CLASS, FLEET_MATRIX_ROW_TH_CLASS,
   FLEET_MATRIX_SCROLL_CLASS, FLEET_MATRIX_TABLE_CLASS, FLEET_MATRIX_WRAPPER_CLASS,
 } from "./fleet-matrix-frames";
@@ -47,6 +47,16 @@ export function tightest(usage: Extract<FleetMatrixCell, { kind: "agent" }>["usa
   return usage.length ? [usage.reduce((worst, reading) => (reading.percent > worst.percent ? reading : worst))] : [];
 }
 
+/** The extra line under a cell's label when its activity says more than the label. */
+export function cellDetailLine(cell: Pick<Extract<FleetMatrixCell, { kind: "agent" }>, "label" | "detail" | "state" | "working">): string | null {
+  const detail = cell.detail.trim();
+  if (!detail) return null;
+  const working = /^(?:\d+ working|Working) in (.+)$/u.exec(detail);
+  if (working) return `in ${working[1]}`;
+  if (cell.state === "running" && cell.working === 0) return null;
+  return detail === cell.label.trim() ? null : detail;
+}
+
 export function FleetCellBusyReadout({ busy }: { busy: string }) {
   return (
     <span className="flex w-full min-w-0 items-center gap-1.5 text-xs font-semibold">
@@ -57,7 +67,7 @@ export function FleetCellBusyReadout({ busy }: { busy: string }) {
 }
 
 export function FleetCellAgentReadout({ cell }: { cell: Extract<FleetMatrixCell, { kind: "agent" }> }) {
-  const meter = tightest(cell.usage);
+  const detail = cellDetailLine(cell);
   return (
     <>
       <span className={cn(
@@ -78,11 +88,21 @@ export function FleetCellAgentReadout({ cell }: { cell: Extract<FleetMatrixCell,
           {cell.account}
         </span>
       )}
-      {meter.length > 0 && (
+      {detail && (
+        <span
+          data-testid="fleet-cell-detail"
+          className="block w-full whitespace-normal text-[11px] leading-tight text-muted-foreground [overflow-wrap:anywhere]"
+          title={cell.detail}
+        >
+          {detail}
+        </span>
+      )}
+      {cell.usage.length > 0 && (
         <MachineLoadGlanceBars
-          glance={meter}
+          glance={cell.usage}
           testId="agent-usage-glance"
           fullWidth
+          stacked
           label={cell.usage.map((r) => r.detail).join(", ")}
         />
       )}
@@ -126,12 +146,11 @@ export function FleetMatrix({
   const table = useRef<HTMLDivElement | null>(null);
   const [choosingColumn, setChoosingColumn] = useState(false);
   const [scrollEdge, setScrollEdge] = useState({ left: false, right: false });
-  const hasFiller = columns.length <= 6;
   const sticky = cn(
     "sticky left-0 z-10 bg-[var(--app-panel-paper,var(--background))] transition-[background-color,box-shadow]",
     scrollEdge.left && "shadow-[inset_-1px_0_0_color-mix(in_oklab,var(--foreground)_10%,transparent),8px_0_16px_-10px_rgb(0_0_0/0.14)]",
   );
-  const span = columns.length + 1 + (addColumn ? 1 : 0) + (hasFiller ? 1 : 0);
+  const span = columns.length + 1 + (addColumn ? 1 : 0) + 1;
   const selectedId = selected ? cellId(selected) : null;
 
   useEffect(() => {
@@ -173,7 +192,7 @@ export function FleetMatrix({
                 return (
                   <th key={column.harness} scope="col" className={cn(
                     FLEET_MATRIX_COLUMN_TH_CLASS,
-                    hasFiller ? FLEET_MATRIX_COLUMN_FILLER_WIDTH_CLASS : FLEET_MATRIX_COLUMN_COMPACT_WIDTH_CLASS,
+                    FLEET_MATRIX_COLUMN_WIDTH_CLASS,
                   )}>
                     {column.onOpen ? (
                       <button type="button" onClick={column.onOpen} data-testid="fleet-agent-column" title={column.summary}
@@ -207,13 +226,13 @@ export function FleetMatrix({
                   </button>
                 </th>
               )}
-              {hasFiller && <th aria-hidden="true" className="w-full border-b border-foreground/10" />}
+              <th aria-hidden="true" className="border-b border-foreground/10" />
             </tr>
           </thead>
           <tbody>
             {rows.map((row, index) => (
               <FleetMatrixRowLines key={row.key} row={row} columns={columns} sticky={sticky} span={span}
-                hasAddColumn={Boolean(addColumn)} hasFiller={hasFiller} selectedId={selectedId}
+                hasAddColumn={Boolean(addColumn)} selectedId={selectedId}
                 onSelect={onSelect} label={row.group && row.group !== rows[index - 1]?.group ? row.group : null} />
             ))}
             {addRow && (
@@ -264,9 +283,9 @@ export function FleetMatrix({
   );
 }
 
-function FleetMatrixRowLines({ row, columns, sticky, span, hasAddColumn, hasFiller, label, selectedId, onSelect }: {
+function FleetMatrixRowLines({ row, columns, sticky, span, hasAddColumn, label, selectedId, onSelect }: {
   row: FleetMatrixRow; columns: FleetMatrixColumn[]; sticky: string; span: number;
-  hasAddColumn: boolean; hasFiller: boolean; label: string | null;
+  hasAddColumn: boolean; label: string | null;
   selectedId: string | null; onSelect: (cell: FleetMatrixCellKey | null) => void;
 }) {
   return (
@@ -294,7 +313,7 @@ function FleetMatrixRowLines({ row, columns, sticky, span, hasAddColumn, hasFill
           );
         })}
         {hasAddColumn && <td className="border-b border-foreground/10" />}
-        {hasFiller && <td aria-hidden="true" className="border-b border-foreground/10" />}
+        <td aria-hidden="true" className="border-b border-foreground/10" />
       </tr>
     </>
   );

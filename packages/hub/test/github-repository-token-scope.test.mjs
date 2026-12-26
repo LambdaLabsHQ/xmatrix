@@ -1,7 +1,28 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Hono } from "hono";
-import * as protocol from "@xmatrix/protocol";
+import {
+  CONNECTOR_RECEIPT_FIXES_KEY,
+  PRIVATE_CONNECTOR_RESULT,
+  appResultRetentionNotice,
+  connectorReceiptBody,
+  connectorReceiptFixesOf,
+  connectorReceiptMessageId,
+  parseConnectorReceipt,
+  plainRecord,
+  utf8ByteLength,
+} from "@xmatrix/protocol";
+const protocol = {
+  CONNECTOR_RECEIPT_FIXES_KEY,
+  PRIVATE_CONNECTOR_RESULT,
+  appResultRetentionNotice,
+  connectorReceiptBody,
+  connectorReceiptFixesOf,
+  connectorReceiptMessageId,
+  parseConnectorReceipt,
+  plainRecord,
+  utf8ByteLength,
+};
 import { ControlError } from "../../db/src/control-error.ts";
 
 import * as appConnectors from "../src/app-connectors.ts";

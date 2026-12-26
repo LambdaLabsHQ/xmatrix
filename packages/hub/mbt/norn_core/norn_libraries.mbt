@@ -197,7 +197,31 @@ fn static_event_manifests() -> Array[(String, Array[Json])] {
     }),
     summary_event_json("commerce"),
   ]
+  let xmatrix_events : Array[Json] = [
+    Json::object({
+      "kind": Json::string("performance.channel_switch_alert"),
+      "fields": Json::array([
+        field_spec_json("alertKind", "string", true),
+        field_spec_json("incidentId", "string", true),
+        field_spec_json("device", "string", true),
+        field_spec_json("cache", "string", true),
+        field_spec_json("reason", "string", true),
+        field_spec_json("slowCount", "int", true),
+        field_spec_json("worstMs", "int", true),
+        field_spec_json("recentP50Ms", "int", true),
+        field_spec_json("baselineMedianMs", "int", true),
+        field_spec_json("affectedUsers", "int", true),
+        field_spec_json("appVersions", "string", true),
+        field_spec_json("hubVersions", "string", true),
+        field_spec_json("recoveryVerified", "bool", true),
+        field_spec_json("recoverySampleCount", "int", true),
+        field_spec_json("recoveryP50Ms", "int", true),
+        field_spec_json("summary", "string", true),
+      ]),
+    }),
+  ]
   [
+    ("xmatrix", xmatrix_events),
     ("github", gh_events),
     ("gmail", gmail_events),
     ("webhook", [summary_event_json("delivery")]),

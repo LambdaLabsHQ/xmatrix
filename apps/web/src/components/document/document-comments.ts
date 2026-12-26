@@ -17,6 +17,57 @@ export function applySavedComment(
   return comments.map((comment, i) => i === index ? saved : comment);
 }
 
+export interface PendingCommentSubmission {
+  readonly existingIds: ReadonlySet<string>;
+  readonly body: string;
+  readonly attachmentCount: number;
+  readonly authorUserId?: string;
+}
+
+export interface PendingCommentDraftSubmission extends PendingCommentSubmission {
+  readonly blockId: string;
+  readonly crossSource?: boolean;
+}
+
+/** True when a live refresh already landed the thread created by an in-flight submit. */
+export function hasLandedPendingCommentThread(
+  threads: Iterable<InlineCommentThread<TimelineItem>>,
+  pending: PendingCommentDraftSubmission,
+): boolean {
+  for (const thread of threads) {
+    if (thread.legacy || pending.existingIds.has(thread.id)) continue;
+    if (!pending.crossSource && thread.blockId !== pending.blockId) continue;
+    if (thread.parsed.content.trim() !== pending.body) continue;
+    if ((thread.root.attachments?.length ?? 0) !== pending.attachmentCount) continue;
+    if (thread.root.senderKind && thread.root.senderKind !== "user") continue;
+    if (pending.authorUserId && thread.root.senderId && thread.root.senderId !== pending.authorUserId) continue;
+    return true;
+  }
+  return false;
+}
+
+/** True when a live refresh already landed the reply created by an in-flight submit. */
+export function hasLandedPendingCommentReply(
+  entries: ReadonlyArray<{
+    readonly id: string;
+    readonly body?: string;
+    readonly senderKind?: "user" | "agent" | "system" | "app";
+    readonly senderId?: string;
+    readonly attachments?: readonly unknown[];
+  }>,
+  pending: PendingCommentSubmission,
+): boolean {
+  for (const item of entries) {
+    if (pending.existingIds.has(item.id)) continue;
+    if ((item.body ?? "").trim() !== pending.body) continue;
+    if ((item.attachments?.length ?? 0) !== pending.attachmentCount) continue;
+    if (item.senderKind && item.senderKind !== "user") continue;
+    if (pending.authorUserId && item.senderId && item.senderId !== pending.authorUserId) continue;
+    return true;
+  }
+  return false;
+}
+
 function entry(item: ChannelDocumentCommentReply): TimelineItem {
   const name = item.authorLabel;
   return {
@@ -37,6 +88,7 @@ export function projectDocumentComments(
   base: InlineCommentCollection<TimelineItem>,
   blocks: ReadonlyMap<string, TimelineItem>,
   comments: readonly ChannelDocumentCommentView[],
+  locale: "en" | "zh" = "en",
 ): InlineCommentCollection<TimelineItem> {
   if (!comments.length) return base;
   const threadById = new Map(base.threadById);
@@ -58,7 +110,7 @@ export function projectDocumentComments(
       : undefined;
     const end = pageId ? placement?.end : endBlockId && endBlockId !== blockId ? host.body.length : endCharOffset;
     const quote = comment.sourceSpans?.map(span => span.quote).join(CHANNEL_DOCUMENT_SEPARATOR)
-      || comment.quote || "（原文已修改）";
+      || comment.quote || (locale === "zh" ? "（原文已修改）" : "(Original text edited)");
     const range = start !== undefined && end !== undefined && start >= 0 && end > start
       ? { start, end } : undefined;
     // The editor resolves its anchor inside the first block only. Keep the

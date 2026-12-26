@@ -3194,3 +3194,249 @@ test "document work delivery, targeted receipt exclusivity, and mention resoluti
   assert_eq(bare_unknown.resolution_kind, 0)
   assert_eq(@core.ordinal_mention_conflict_immunity_holds(3, false, false), true)
 }
+
+///|
+test "free monthly collaboration credits snapshot and cross-space attribution" {
+  // Prior UTC month resets cleanly to 0 used and full limit.
+  let rolled = @core.free_allowance_snapshot(202611, 202612, 500, 500)
+  assert_eq(rolled.used, 0)
+  assert_eq(rolled.remaining, 500)
+  assert_eq(rolled.exhausted, false)
+  assert_eq(rolled.warning_level, 0)
+
+  // Missing row (period 0) also starts fresh.
+  let fresh = @core.free_allowance_snapshot(0, 202612, 0, 500)
+  assert_eq(fresh.used, 0)
+  assert_eq(fresh.remaining, 500)
+  assert_eq(fresh.warning_level, 0)
+
+  // Healthy (> 20% remaining).
+  let healthy = @core.free_allowance_snapshot(202612, 202612, 399, 500)
+  assert_eq(healthy.used, 399)
+  assert_eq(healthy.remaining, 101)
+  assert_eq(healthy.exhausted, false)
+  assert_eq(healthy.warning_level, 0)
+
+  // Low warning boundary (exactly 20% remaining: 100 * 5 <= 500).
+  let low = @core.free_allowance_snapshot(202612, 202612, 400, 500)
+  assert_eq(low.used, 400)
+  assert_eq(low.remaining, 100)
+  assert_eq(low.exhausted, false)
+  assert_eq(low.warning_level, 1)
+
+  // Exhausted at and above limit.
+  let full = @core.free_allowance_snapshot(202612, 202612, 500, 500)
+  assert_eq(full.remaining, 0)
+  assert_eq(full.exhausted, true)
+  assert_eq(full.warning_level, 2)
+  let over = @core.free_allowance_snapshot(202612, 202612, 520, 500)
+  assert_eq(over.remaining, 0)
+  assert_eq(over.exhausted, true)
+  assert_eq(over.warning_level, 2)
+
+  // Attribution split conserves total across Spaces and clamps read skew.
+  let split = @core.free_usage_attribution_split(120, 45)
+  assert_eq(split.this_space_used, 45)
+  assert_eq(split.other_spaces_used, 75)
+  let skewed = @core.free_usage_attribution_split(10, 15)
+  assert_eq(skewed.this_space_used, 15)
+  assert_eq(skewed.other_spaces_used, 0)
+}
+
+///|
+test "billing_proration: mid-month seat expansion conservation and clamping" {
+  // Effective allowance subtracts withholding and clamps at zero.
+  let eff_normal = @core.billing_effective_seat_allowance(3, 5000, 2500, 4000, 2000)
+  assert_eq(eff_normal.included, 11000)
+  assert_eq(eff_normal.grace, 5500)
+  let eff_clamped = @core.billing_effective_seat_allowance(1, 5000, 2500, 9999, 9999)
+  assert_eq(eff_clamped.included, 0)
+  assert_eq(eff_clamped.grace, 0)
+
+  // Mid-month increase: 1 -> 3 seats with 50% of UTC month left grants +5000 included, +2500 grace.
+  let mid_inc = @core.billing_prorate_seat_change(1, 3, 500, 0, 0, 5000, 2500)
+  assert_eq(mid_inc.added_included, 5000)
+  assert_eq(mid_inc.added_grace, 2500)
+  assert_eq(mid_inc.next_included_withheld, 5000)
+  assert_eq(mid_inc.next_grace_withheld, 2500)
+
+  // Increase with over-large prior withholding clamps prior before adding unearned delta.
+  let clamped_inc = @core.billing_prorate_seat_change(1, 2, 200, 9000, 5000, 5000, 2500)
+  assert_eq(clamped_inc.added_included, 1000)
+  assert_eq(clamped_inc.added_grace, 500)
+  assert_eq(clamped_inc.next_included_withheld, 9000)
+  assert_eq(clamped_inc.next_grace_withheld, 4500)
+
+  // Decrease or unchanged seat count adds 0 and clamps withholding to new raw cap.
+  let dec_keep = @core.billing_prorate_seat_change(3, 2, 500, 2000, 1000, 5000, 2500)
+  assert_eq(dec_keep.added_included, 0)
+  assert_eq(dec_keep.added_grace, 0)
+  assert_eq(dec_keep.next_included_withheld, 2000)
+  assert_eq(dec_keep.next_grace_withheld, 1000)
+  let dec_clamp = @core.billing_prorate_seat_change(3, 1, 500, 12000, 6000, 5000, 2500)
+  assert_eq(dec_clamp.added_included, 0)
+  assert_eq(dec_clamp.added_grace, 0)
+  assert_eq(dec_clamp.next_included_withheld, 5000)
+  assert_eq(dec_clamp.next_grace_withheld, 2500)
+}
+
+///|
+test "ai_dual_pool_snapshot covers rollover, same-month, non-business, and clamped bounds" {
+  let rollover = @core.ai_dual_pool_snapshot(
+    true, 2, 1500, 500, 202611, 202612, 900, 300, 600, 400, 1200, 100, 50, 35,
+  )
+  assert_eq(rollover.standard_included, 3000)
+  assert_eq(rollover.standard_used, 0)
+  assert_eq(rollover.standard_remaining, 3000)
+  assert_eq(rollover.select_included, 1000)
+  assert_eq(rollover.select_used, 0)
+  assert_eq(rollover.select_remaining, 1000)
+  assert_eq(rollover.monthly_pack_balance, 0)
+  assert_eq(rollover.monthly_pack_used, 0)
+  assert_eq(rollover.permanent_pack_balance, 1200)
+  assert_eq(rollover.permanent_pack_used, 0)
+  assert_eq(rollover.trial_remaining, 15)
+
+  let same_month = @core.ai_dual_pool_snapshot(
+    true, 1, 1500, 500, 202612, 202612, 1600, 550, 400, 600, 800, 200, 50, 60,
+  )
+  assert_eq(same_month.standard_remaining, 0)
+  assert_eq(same_month.select_remaining, 0)
+  assert_eq(same_month.monthly_pack_balance, 400)
+  assert_eq(same_month.monthly_pack_used, 600)
+  assert_eq(same_month.permanent_pack_used, 200)
+  assert_eq(same_month.trial_remaining, 0)
+
+  let non_business = @core.ai_dual_pool_snapshot(
+    false, 1, 1500, 500, 202612, 202612, 100, 50, 0, 0, 0, 0, 50, 10,
+  )
+  assert_eq(non_business.standard_included, 0)
+  assert_eq(non_business.select_included, 0)
+  assert_eq(non_business.trial_remaining, 40)
+}
+
+///|
+test "ai_dual_pool_reserve_plan covers every allow and reject branch" {
+  let denied_select = @core.ai_dual_pool_reserve_plan(
+    false, true, 10, 250, 50, 0, 0, 0,
+  )
+  assert_eq(denied_select.allowed, false)
+  assert_eq(denied_select.reject_code, 1)
+
+  let denied_trial = @core.ai_dual_pool_reserve_plan(
+    false, false, 20, 250, 10, 0, 0, 0,
+  )
+  assert_eq(denied_trial.allowed, false)
+  assert_eq(denied_trial.reject_code, 2)
+  assert_eq(denied_trial.remaining_after, 10)
+
+  let ok_trial = @core.ai_dual_pool_reserve_plan(
+    false, false, 20, 250, 50, 0, 0, 0,
+  )
+  assert_eq(ok_trial.allowed, true)
+  assert_eq(ok_trial.pool_code, 0)
+  assert_eq(ok_trial.from_trial, 20)
+  assert_eq(ok_trial.remaining_after, 30)
+
+  let denied_biz_auto = @core.ai_dual_pool_reserve_plan(
+    true, false, 200, 250, 0, 50, 40, 30,
+  )
+  assert_eq(denied_biz_auto.allowed, false)
+  assert_eq(denied_biz_auto.reject_code, 3)
+  assert_eq(denied_biz_auto.pool_code, 1)
+  assert_eq(denied_biz_auto.remaining_after, 120)
+
+  let denied_biz_select = @core.ai_dual_pool_reserve_plan(
+    true, true, 200, 250, 0, 50, 40, 30,
+  )
+  assert_eq(denied_biz_select.allowed, false)
+  assert_eq(denied_biz_select.reject_code, 3)
+  assert_eq(denied_biz_select.pool_code, 2)
+
+  let included_only_select = @core.ai_dual_pool_reserve_plan(
+    true, true, 50, 250, 0, 100, 60, 200,
+  )
+  assert_eq(included_only_select.allowed, true)
+  assert_eq(included_only_select.pool_code, 2)
+  assert_eq(included_only_select.from_included, 50)
+  assert_eq(included_only_select.from_monthly_pack, 0)
+  assert_eq(included_only_select.from_permanent_pack, 0)
+
+  let monthly_covers = @core.ai_dual_pool_reserve_plan(
+    true, false, 80, 250, 0, 30, 100, 200,
+  )
+  assert_eq(monthly_covers.allowed, true)
+  assert_eq(monthly_covers.pool_code, 1)
+  assert_eq(monthly_covers.from_included, 30)
+  assert_eq(monthly_covers.from_monthly_pack, 50)
+  assert_eq(monthly_covers.from_permanent_pack, 0)
+
+  let waterfall = @core.ai_dual_pool_reserve_plan(
+    true, false, 150, 250, 0, 40, 60, 200,
+  )
+  assert_eq(waterfall.allowed, true)
+  assert_eq(waterfall.pool_code, 1)
+  assert_eq(waterfall.from_included, 40)
+  assert_eq(waterfall.from_monthly_pack, 60)
+  assert_eq(waterfall.from_permanent_pack, 50)
+  assert_eq(waterfall.remaining_after, 150)
+
+  let shared_only = @core.ai_dual_pool_reserve_plan(
+    true, true, 80, 250, 0, 0, 30, 100,
+  )
+  assert_eq(shared_only.allowed, true)
+  assert_eq(shared_only.pool_code, 3)
+  assert_eq(shared_only.from_included, 0)
+  assert_eq(shared_only.from_monthly_pack, 30)
+  assert_eq(shared_only.from_permanent_pack, 50)
+}
+
+///|
+test "ai_dual_pool_finalize_plan covers every settlement, refund, and rollover branch" {
+  let capped = @core.ai_dual_pool_finalize_plan(0, 40, 60, 50, 999, 0, true)
+  assert_eq(capped.settled_credits, 150)
+  assert_eq(capped.refunded_credits, 0)
+
+  let partial_perm = @core.ai_dual_pool_finalize_plan(0, 40, 60, 50, 130, 0, true)
+  assert_eq(partial_perm.settled_credits, 130)
+  assert_eq(partial_perm.refund_to_permanent, 20)
+  assert_eq(partial_perm.refund_to_monthly_pack, 0)
+  assert_eq(partial_perm.refund_to_included, 0)
+
+  let partial_monthly = @core.ai_dual_pool_finalize_plan(
+    0, 40, 60, 50, 80, 0, true,
+  )
+  assert_eq(partial_monthly.settled_credits, 80)
+  assert_eq(partial_monthly.refund_to_permanent, 50)
+  assert_eq(partial_monthly.refund_to_monthly_pack, 20)
+  assert_eq(partial_monthly.refund_to_included, 0)
+
+  let same_month = @core.ai_dual_pool_finalize_plan(0, 40, 60, 50, 30, 0, true)
+  assert_eq(same_month.settled_credits, 30)
+  assert_eq(same_month.refunded_credits, 120)
+  assert_eq(same_month.refund_to_permanent, 50)
+  assert_eq(same_month.refund_to_monthly_pack, 60)
+  assert_eq(same_month.refund_to_included, 10)
+  assert_eq(same_month.expired_forfeited_refund, 0)
+
+  let cross_month = @core.ai_dual_pool_finalize_plan(0, 40, 60, 50, 30, 0, false)
+  assert_eq(cross_month.settled_credits, 30)
+  assert_eq(cross_month.refund_to_permanent, 50)
+  assert_eq(cross_month.refund_to_monthly_pack, 0)
+  assert_eq(cross_month.refund_to_included, 0)
+  assert_eq(cross_month.refunded_credits, 50)
+  assert_eq(cross_month.expired_forfeited_refund, 70)
+
+  let ambiguous = @core.ai_dual_pool_finalize_plan(20, 0, 0, 0, 0, 2, true)
+  assert_eq(ambiguous.settled_credits, 20)
+  assert_eq(ambiguous.refunded_credits, 0)
+
+  let partial_trial = @core.ai_dual_pool_finalize_plan(20, 0, 0, 0, 8, 0, true)
+  assert_eq(partial_trial.settled_credits, 8)
+  assert_eq(partial_trial.refund_to_trial, 12)
+
+  let failed_trial = @core.ai_dual_pool_finalize_plan(20, 0, 0, 0, 15, 1, false)
+  assert_eq(failed_trial.settled_credits, 0)
+  assert_eq(failed_trial.refund_to_trial, 20)
+  assert_eq(failed_trial.refunded_credits, 20)
+}

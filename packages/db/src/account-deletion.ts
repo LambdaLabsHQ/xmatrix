@@ -162,6 +162,9 @@ export class PostgresAccountDeletionRepository {
                 ) OR EXISTS (
                   SELECT 1 FROM data.space_credit_purchases cp
                   WHERE cp.space_id = s.space_id AND cp.status IN ('pending', 'created') AND cp.expires_at > clock_timestamp()
+                ) OR EXISTS (
+                  SELECT 1 FROM data.space_ai_credit_pack_purchases aip
+                  WHERE aip.space_id = s.space_id AND aip.status IN ('pending', 'created') AND aip.expires_at > clock_timestamp()
                 )) AS "hasPendingCheckout"
               FROM data.spaces s
               WHERE s.owner_user_id = $1

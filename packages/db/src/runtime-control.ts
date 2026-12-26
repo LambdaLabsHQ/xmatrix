@@ -742,8 +742,13 @@ export class PostgresRuntimeRepository {
       error: (code, status) => new RuntimeControlError(code, status, "Registration no longer authorizes this Run") });
     await execQuery(tx, "runtime_instance_connect_online_v2",
       "UPDATE data.instances SET status='online',rest_state=NULL,rest_reason=NULL,version=version+1,updated_at=$2 WHERE instance_id=$1", [instanceId, at]);
-    if (plan.advance_run) await execQuery(tx, "runtime_instance_connect_run_v1",
-      "UPDATE data.runs SET status='running',version=version+1,updated_at=$2 WHERE run_id=$1", [current.run_id, at]);
+    if (plan.advance_run) {
+      await execQuery(tx, "runtime_instance_connect_run_v1",
+        "UPDATE data.runs SET status='running',version=version+1,updated_at=$2 WHERE run_id=$1", [current.run_id, at]);
+      await execQuery(tx, "runtime_instance_connect_reborn_v1",
+        `UPDATE data.agent_reborn_intents SET state='spawned',lease_until=NULL,lease_owner=NULL,updated_at=$2
+          WHERE successor_run_id=$1 AND state='prepared'`, [current.run_id, at]);
+    }
     if (plan.advance_launch) await execQuery(tx, "runtime_instance_connect_launch_v1",
       `UPDATE data.agent_launches SET state='connected', retryable=FALSE,daemon_offline=FALSE,error_stage=NULL,error_code=NULL,error_message=NULL,
         lease_owner=NULL,lease_until=NULL, version=version+1,updated_at=$2,connected_at=COALESCE(connected_at,$2),
@@ -1181,8 +1186,10 @@ export class PostgresRuntimeRepository {
         await queryRequired(tx, "runtime_handoff_rest_stop_source_v1",
           "SELECT instance_id FROM data.instances WHERE instance_id=$1 AND run_id=$2 AND channel_id=$3 FOR UPDATE", [handoffInstanceId, handoffRunId, channelId],
           () => new RuntimeControlError("reborn_source_changed", 409, "Handoff source was replaced"));
-        if (await queryOne(tx, "runtime_handoff_rest_stop_pending_v1",
-          "SELECT intent_id FROM data.agent_reborn_intents WHERE source_instance_id=$1 AND channel_id=$2 AND state IN ('waiting','prepared') LIMIT 1", [handoffInstanceId, channelId])) {
+        if (await queryOne(tx, "runtime_handoff_rest_stop_pending_v2",
+          `SELECT intent_id FROM data.agent_reborn_intents
+            WHERE source_instance_id=$1 AND channel_id=$2 AND state IN ('waiting','prepared')
+              AND NOT (state='prepared' AND successor_run_id=$3) LIMIT 1`, [handoffInstanceId, channelId, handoffRunId])) {
           throw new RuntimeControlError("reborn_pending", 409, "Handoff source is already continuing");
         }
       }

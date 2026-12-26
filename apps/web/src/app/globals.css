@@ -1736,8 +1736,8 @@ html[data-overlay-scrollbars] ::-webkit-scrollbar {
     -webkit-tap-highlight-color: transparent;
     --mobile-horizontal-padding: 1rem;
     --mobile-content-inset: calc(var(--mobile-horizontal-padding) + 0.875rem);
-    --mobile-topbar-safe-top: env(safe-area-inset-top, 0px);
-    --mobile-bottom-safe: env(safe-area-inset-bottom, 0px);
+    --mobile-topbar-safe-top: var(--android-safe-area-top, env(safe-area-inset-top, 0px));
+    --mobile-bottom-safe: var(--android-safe-area-bottom, env(safe-area-inset-bottom, 0px));
     --mobile-dock-float-offset: 1.25rem;
     --mobile-topbar-height: 3.75rem;
     --mobile-topbar-offset: var(--mobile-topbar-safe-top);
@@ -1746,7 +1746,7 @@ html[data-overlay-scrollbars] ::-webkit-scrollbar {
     --app-wood-plank-shadow: 0 12px 22px -12px oklch(0 0 0 / 0.5);
     --app-wood-plank-cast: var(--app-wood-plank-rim), var(--app-wood-plank-shadow);
     --app-mobile-dock-band: calc(var(--mobile-dock-float-offset) + 4.75rem + var(--mobile-bottom-safe));
-    --mobile-dock-row-width: calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 2 * var(--mobile-horizontal-padding));
+    --mobile-dock-row-width: calc(100vw - var(--android-safe-area-left, env(safe-area-inset-left, 0px)) - var(--android-safe-area-right, env(safe-area-inset-right, 0px)) - 2 * var(--mobile-horizontal-padding));
     --mobile-dock-height: 4rem;
     min-width: 0;
     touch-action: pan-y;
@@ -2236,7 +2236,7 @@ html[data-overlay-scrollbars] ::-webkit-scrollbar {
     gap: 0.125rem !important;
     height: var(--mobile-topbar-space) !important;
     margin-inline: 0 !important;
-    padding: var(--mobile-topbar-safe-top) max(var(--mobile-horizontal-padding), env(safe-area-inset-right, 0px)) 0 max(var(--mobile-horizontal-padding), env(safe-area-inset-left, 0px)) !important;
+    padding: var(--mobile-topbar-safe-top) max(var(--mobile-horizontal-padding), var(--android-safe-area-right, env(safe-area-inset-right, 0px))) 0 max(var(--mobile-horizontal-padding), var(--android-safe-area-left, env(safe-area-inset-left, 0px))) !important;
     border: 0 !important;
     border-radius: 0 !important;
     isolation: isolate !important;

@@ -10,7 +10,10 @@ export const FLEET_HERO_SUMMARY_CLASS = "mt-1.5 text-sm text-muted-foreground";
 
 export const FLEET_MATRIX_WRAPPER_CLASS = "relative -mx-2";
 export const FLEET_MATRIX_SCROLL_CLASS = "app-fleet-matrix overflow-x-auto";
-export const FLEET_MATRIX_TABLE_CLASS = "w-full border-separate border-spacing-0 text-sm";
+/* Fixed layout keeps the column widths fixed no matter how long a cell's text
+   is; rows grow vertically instead, and the trailing filler column absorbs any
+   spare width (it collapses to zero when the columns overflow and scroll). */
+export const FLEET_MATRIX_TABLE_CLASS = "w-full table-fixed border-separate border-spacing-0 text-sm";
 
 export const FLEET_MATRIX_MACHINE_TH_CLASS =
   "w-56 min-w-[12.5rem] max-w-[16rem] border-b border-foreground/10 pb-2.5 pl-2 pr-3 text-left align-bottom";
@@ -19,8 +22,7 @@ export const FLEET_MATRIX_MACHINE_LABEL_CLASS =
 
 export const FLEET_MATRIX_COLUMN_TH_CLASS =
   "border-b border-foreground/10 px-0.5 pb-1.5 text-left align-bottom font-normal";
-export const FLEET_MATRIX_COLUMN_FILLER_WIDTH_CLASS = "w-[7.5rem] min-w-[6.75rem]";
-export const FLEET_MATRIX_COLUMN_COMPACT_WIDTH_CLASS = "min-w-[5.75rem]";
+export const FLEET_MATRIX_COLUMN_WIDTH_CLASS = "w-[9.5rem]";
 export const FLEET_MATRIX_COLUMN_HEADING_CLASS = "flex w-full min-w-0 flex-col items-start gap-1.5 px-2 py-1.5";
 export const FLEET_MATRIX_COLUMN_NAME_CLASS = "block w-full truncate text-[13px] font-semibold tracking-[-0.01em]";
 
@@ -29,10 +31,10 @@ export const FLEET_MATRIX_MACHINE_NAME_CLASS =
   "block truncate text-[15px] font-semibold leading-snug tracking-[-0.01em] text-foreground";
 export const FLEET_MATRIX_MACHINE_FACTS_CLASS = "mt-0.5 block truncate text-xs leading-tight text-muted-foreground";
 
-export const FLEET_MATRIX_ROW_TH_CLASS = "border-b border-foreground/10 py-1 pr-3 text-left align-middle font-normal";
-export const FLEET_MATRIX_CELL_TD_CLASS = "border-b border-foreground/10 px-0.5 py-1 align-middle";
+export const FLEET_MATRIX_ROW_TH_CLASS = "border-b border-foreground/10 py-2.5 pr-3 text-left align-middle font-normal";
+export const FLEET_MATRIX_CELL_TD_CLASS = "border-b border-foreground/10 px-0.5 py-2 align-middle";
 export const FLEET_MATRIX_CELL_CLASS =
-  "flex min-h-12 w-full min-w-0 flex-col justify-center gap-1 rounded-md px-2 py-1.5 text-left transition-colors";
+  "flex min-h-[5.5rem] w-full min-w-0 flex-col justify-center gap-1.5 rounded-md px-2 py-2 text-left transition-colors";
 export const FLEET_MATRIX_CELL_LINE_CLASS = "flex w-full min-w-0 items-center gap-1.5 text-[12.5px] leading-snug";
 
 export const MOBILE_FLEET_LIST_CONTAINER_CLASS =

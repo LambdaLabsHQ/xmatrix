@@ -235,6 +235,8 @@ test "norn_libraries covers built-in libraries, manifests, action statements, an
     "{\"id\":\"emptyapp\",\"actions\":[]}" +
     "]"
   let manifests = @norn_core.build_connector_event_manifests_json(providers)
+  assert_true(manifests.contains("\"app\":\"xmatrix\""))
+  assert_true(manifests.contains("\"performance.channel_switch_alert\""))
   assert_true(manifests.contains("\"app\":\"github\""))
   assert_true(manifests.contains("\"app\":\"customapp\""))
   assert_true(manifests.contains("\"name\":\"rows\""))

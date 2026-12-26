@@ -638,9 +638,23 @@ pub(crate) fn is_real_vendor_launcher(cmd: &str, expected_stem: &str) -> bool {
         || (expected_stem == "claude" && matches!(stem.as_str(), "claude" | "claude_code"))
 }
 
-/// Decide whether a cold-start `XMATRIX_INITIAL_MESSAGE` came from a human user
-/// (excluding system, norn, scheduled, GitHub/app, page-update, and agent turns).
+/// Decide whether a cold-start or resumed `XMATRIX_INITIAL_MESSAGE` came from a
+/// human user (excluding system, norn, scheduled, GitHub/app, page-update, and
+/// agent turns).
+#[cfg(test)]
 pub(crate) fn initial_message_is_human(prompt: &str, message_id: Option<&str>) -> bool {
+    initial_message_is_human_with_author(prompt, message_id, None)
+}
+
+/// Decide whether a launch message came from a human user. Uses the Hub-framed
+/// turn header when present; falls back to the DB-frozen `author_kind` when
+/// `launch-context` was skipped (e.g. `resume: true` resting wakes) or
+/// unavailable, provided the message carries non-empty body text.
+pub(crate) fn initial_message_is_human_with_author(
+    prompt: &str,
+    message_id: Option<&str>,
+    author_kind: Option<&str>,
+) -> bool {
     let Some(id) = message_id.map(str::trim).filter(|id| !id.is_empty()) else {
         return false;
     };
@@ -664,12 +678,17 @@ pub(crate) fn initial_message_is_human(prompt: &str, message_id: Option<&str>) -
         .lines()
         .find(|line| !line.trim().is_empty())
         .unwrap_or("");
-    // A quoted user header inside an agent's body must not arm the check.
-    first_line.starts_with("xMatrix channel ")
-        && first_line
+    if first_line.starts_with("xMatrix channel ") {
+        // A quoted user header inside an agent's body must not arm the check.
+        return first_line
             .split_once(" from ")
             .and_then(|(_, author)| author.split_once(" ["))
-            .is_some_and(|(_, tag)| tag.starts_with("user]:") || tag.starts_with("user] editedBy="))
+            .is_some_and(|(_, tag)| {
+                tag.starts_with("user]:") || tag.starts_with("user] editedBy=")
+            });
+    }
+    !first_line.is_empty()
+        && author_kind.is_some_and(|kind| kind.trim().eq_ignore_ascii_case("user"))
 }
 
 fn read_state(path: &Path) -> error::Result<FirstDocGateState> {
@@ -1010,6 +1029,32 @@ mod tests {
             Some("norn:1")
         ));
         assert!(!initial_message_is_human("plain text", Some("m1")));
+        // Resumed wakes (and launch-context fallbacks) have raw body text and rely on DB-frozen author_kind.
+        assert!(initial_message_is_human_with_author(
+            "plain text",
+            Some("m1"),
+            Some("user")
+        ));
+        assert!(!initial_message_is_human_with_author(
+            "   \n  ",
+            Some("m1"),
+            Some("user")
+        ));
+        assert!(!initial_message_is_human_with_author(
+            "plain text",
+            Some("m1"),
+            Some("agent")
+        ));
+        assert!(!initial_message_is_human_with_author(
+            "plain text",
+            Some("norn:1"),
+            Some("user")
+        ));
+        assert!(!initial_message_is_human_with_author(
+            "xMatrix channel ch-1 #4 messageId=m1 deliveredAt=2026-12-23T21:00:00Z from codex:1 [agent]:hello",
+            Some("m1"),
+            Some("user")
+        ));
     }
 
     #[test]

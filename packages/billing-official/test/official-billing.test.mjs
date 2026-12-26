@@ -63,11 +63,11 @@ test("a new Space starts its Free message count at zero", async () => {
   assert.deepEqual(tx.calls[0].values, ["space-1", NOW]);
 });
 
-test("the Free message counter advances in the publishing statement, without a held row lock", () => {
+test("the Free account credit counter advances in the publishing statement, without a held row lock", () => {
   const { ctes, accepts } = spaceBilling.message;
-  assert.match(ctes, /free_message_count=free_message_count\+1/u);
-  assert.match(ctes, new RegExp(`free_message_count<${FREE_SPACE_MESSAGE_LIMIT}`, "u"));
-  assert.match(ctes, /RETURNING free_message_count/u);
+  assert.match(ctes, /INSERT INTO data\.account_free_credit_state/u);
+  assert.match(ctes, new RegExp(`<${FREE_SPACE_MESSAGE_LIMIT}`, "u"));
+  assert.match(ctes, /RETURNING credits_used AS free_message_count/u);
   assert.match(ctes, /admission AS MATERIALIZED/u);
   assert.doesNotMatch(ctes, /FOR UPDATE/u);
   assert.match(accepts, /seat_count<=seat_quantity/u);
@@ -76,7 +76,11 @@ test("the Free message counter advances in the publishing statement, without a h
 test("an unpublished billable message names why", () => {
   const reject = (row) => spaceBilling.message.rejection(row, { now: NOW })?.code ?? null;
   assert.equal(reject({ status: null, prior_free_message_count: 499, free_message_count: 500 }), null);
-  assert.equal(reject({ status: null, prior_free_message_count: 500, free_message_count: null }), "payment_required");
+  assert.equal(reject({ status: null, prior_free_message_count: 500, free_message_count: null, free_coalesced: true }), null);
+  const exhausted = spaceBilling.message.rejection({ status: null, prior_free_message_count: 500, free_message_count: null }, { now: NOW });
+  assert.equal(exhausted?.code, "payment_required");
+  assert.equal(exhausted?.details?.resetsOn, "2026-11-01");
+  assert.equal(exhausted?.details?.scope, "account");
   assert.equal(reject({ status: null, prior_free_message_count: null, free_message_count: null }),
     "billing_usage_unavailable");
   assert.equal(reject({ status: "active", seat_count: 4, seat_quantity: 3 }), "billing_seat_limit");

@@ -52,6 +52,10 @@ export interface HandoffSuccessor {
   selectionIndex?: number;
   /** Admission proving this handoff is an authorized quota-retry replay. */
   quotaRetry?: AgentQuotaRetryAdmission;
+  /** True when Hub itself initiated this handoff because the source hit a provider usage limit. */
+  usageLimitHandoff?: boolean;
+  /** Turn-failure notice id to attach quota-retry recovery onto when no successor can start. */
+  recoverySourceMessageId?: string;
 }
 
 type Dependencies = {
@@ -110,7 +114,13 @@ export function handoffSuccessorPrompt(input: { channelId: string; sourceAddress
  * Only the source's own registration is excluded.
  */
 export async function launchHandoffSuccessor(env: Env, input: HandoffSuccessor,
-  dependencies: Dependencies = {}): Promise<{ agentName: string }> {
+  dependencies: Dependencies = {}): Promise<{
+  agentName: string;
+  instanceId?: string;
+  runId?: string;
+  harness?: string;
+  machineName?: string;
+}> {
   const { repository, directory } = input;
   const hasSourceSite = Boolean(repository || directory);
   // A handoff transfers an existing repository or registered directory intact;
@@ -167,25 +177,57 @@ export async function launchHandoffSuccessor(env: Env, input: HandoffSuccessor,
     // The pick is a registration launch, not a continuation. Drawing it on the
     // handoff message is what lets `@auto` show the parameters Jev chose.
     presentationMessageId: input.sourceMessageId,
-    runMetadata: { handoffSourceInstanceId: input.sourceInstanceId,
-      ...(input.sourceMention ? { sourceMention: input.sourceMention } : {}) },
+    runMetadata: {
+      handoffSourceInstanceId: input.sourceInstanceId,
+      ...(input.recoverySourceMessageId ? { usageLimitFailureMessageId: input.recoverySourceMessageId } : {}),
+      ...(input.sourceMention ? { sourceMention: input.sourceMention } : {}),
+    },
   }).catch(async (error: unknown) => {
     const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
-    if (!input.harness && ["registration_quota_exhausted", "registration_not_found", "registration_daemon_offline", "registration_harness_unavailable"].includes(String(code))) {
+    if (!input.harness && USAGE_LIMIT_RECOVERY_REFUSAL_CODES.has(String(code))) {
       await (dependencies.recover ?? offerUsageLimitRecovery)(env, { channelId: input.channelId, actorUserId: input.actorUserId,
-        sourceMessageId: input.sourceMessageId, sourceMention: input.sourceMention ?? input.sourceAddress,
+        sourceMessageId: input.recoverySourceMessageId ?? input.sourceMessageId, sourceMention: input.sourceMention ?? input.sourceAddress,
         sourceRunId: input.sourceRunId, sourceInstanceId: input.sourceInstanceId });
     }
     throw error;
   });
-  return { agentName: launched.agentName };
+  return {
+    agentName: launched.agentName,
+    ...(launched.instanceId ? { instanceId: launched.instanceId } : {}),
+    ...(launched.runId ? { runId: launched.runId } : {}),
+    ...(launched.harness ? { harness: launched.harness } : {}),
+    ...(launched.machineName ? { machineName: launched.machineName } : {}),
+  };
 }
+
+/** Codes for which an automatic `@auto` handoff with no successor offers quota recovery on the source. */
+export const USAGE_LIMIT_RECOVERY_REFUSAL_CODES = new Set([
+  "registration_quota_exhausted", "registration_not_found", "registration_daemon_offline",
+  "registration_harness_unavailable", "registration_machine_not_auto_assigned", "registration_directory_unavailable",
+]);
 
 /** Codes that say no registration can take the work now; anything else is a fault, not an answer. */
 const NO_SUCCESSOR_CODES = new Set(["registration_quota_exhausted", "registration_not_found", "registration_daemon_offline",
   "registration_harness_unavailable", "registration_machine_unavailable", "registration_machine_not_auto_assigned",
   "registration_model_unavailable", "registration_effort_unavailable", "registration_parameter_unavailable",
   "registration_capability_unavailable", "registration_directory_unavailable", "invalid_registration_repository"]);
+
+/** Expected operational refusal codes when Hub attempts an automatic usage-limit handoff (warn, never Sentry error). */
+export const EXPECTED_USAGE_LIMIT_HANDOFF_REFUSAL_CODES = new Set([
+  ...USAGE_LIMIT_RECOVERY_REFUSAL_CODES,
+  ...NO_SUCCESSOR_CODES,
+  "handoff_kept_quota_exhausted",
+  "handoff_kept_placement_quota_exhausted",
+  "handoff_kept_placement",
+  "handoff_kept_unavailable",
+  "handoff_same_agent",
+  "handoff_location_conflict",
+  "handoff_source_not_transferable",
+  "handoff_source_stop_unavailable",
+  "handoff_source_stop_pending",
+  "lifecycle_source_not_found",
+  "instance_not_found",
+]);
 
 /**
  * The successor's launch conditions, checked before the source stops: the
@@ -217,7 +259,7 @@ async function successorConditions(env: Env, input: HandoffSuccessor, body: stri
     const decision = classifyHandoffPrecheckRefusal({
       refusalCode: error.code,
       hasExplicitPlacement: Boolean(authored.machine || authored.pwd),
-      isUsageLimitHandoff: isUsageLimitHandoffMessage(input.sourceMessageId),
+      isUsageLimitHandoff: input.usageLimitHandoff === true || isUsageLimitHandoffMessage(input.sourceMessageId),
     });
     if (decision.action === "proceed_stop_then_offer") return authored;
 

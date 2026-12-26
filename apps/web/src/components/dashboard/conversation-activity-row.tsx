@@ -7,6 +7,7 @@ import {
   MessageSquare, Timer, type LucideIcon, type LucideProps,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { useReaderLocale } from "@/lib/onboarding-locale";
 import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { statusChipClass, statusInkClass, type StatusTone } from "@/components/ui/status-tone";
 import { useNow } from "./agent-work-intent";
@@ -34,7 +35,8 @@ import type { GitHubSlipEntry, TimelineItem } from "./workspace-shell-message-mo
 import {
   channelActivityLine, githubWorkflowRunEntryStatusLabel, githubWorkflowRunGroupStateLabel,
   type ChannelActivity, type GitHubPullRequestFact, type GitHubPullRequestPendingReview,
-  type GitHubWorkflowRunRef,
+  type GitHubWorkflowRunGroupEntry, type GitHubWorkflowRunGroupState, type GitHubWorkflowRunRef,
+  type OnboardingLocale,
 } from "@xmatrix/protocol";
 
 const CI_RUNNING_SPINNER_CLASS = "app-ci-spinner animate-[invocation-spin_1.2s_linear_infinite] motion-reduce:animate-none";
@@ -106,22 +108,25 @@ function FailedChecksSummary({ label, checks, more, superseded, zh }: {
 }
 
 function PullRequestStep({ item, superseded }: { item: TimelineItem; superseded?: boolean }) {
+  const locale = useReaderLocale();
+  const zh = locale === "zh";
   const activity = timelineItemActivity(item);
   const fact = timelineItemGitHubFact(item);
   const runningCiStartedAt = activity?.kind !== "pull_request" && fact?.event === "status" && fact.latestCi?.state === "running"
     ? pullRequestRunningCiStartedAt(fact.latestCi, item) : undefined;
   const now = useNow(1_000, Boolean(runningCiStartedAt));
-  if (activity?.kind === "pull_request") return <>opened by {item.author}</>;
+  if (activity?.kind === "pull_request") return <>{zh ? `${item.author} 发起` : `opened by ${item.author}`}</>;
   if (!fact) return null;
   switch (fact.event) {
-    case "ci_passed": return <>CI passed</>;
+    case "ci_passed": return <>{zh ? "CI 通过" : "CI passed"}</>;
     case "ci_failed": return <FailedChecksSummary
-      label="CI failed"
+      label={zh ? "CI 失败" : "CI failed"}
       checks={fact.failed}
       more={fact.more}
       superseded={superseded}
+      zh={zh}
     />;
-    case "merged": case "closed": return <>{fact.event}{fact.actor && ` by ${fact.actor}`}</>;
+    case "merged": case "closed": return <>{zh ? (fact.event === "merged" ? "已合并" : "已关闭") : fact.event}{fact.actor && (zh ? ` (${fact.actor})` : ` by ${fact.actor}`)}</>;
     case "status": {
       const ci = fact.latestCi;
       const parts: ReactNode[] = [];
@@ -136,22 +141,22 @@ function PullRequestStep({ item, superseded }: { item: TimelineItem; superseded?
               title={runningCiStartedAt ? formatMessageDateTime(runningCiStartedAt) : undefined}
               className={statusInkClass("attention", "tabular-nums")}
             >
-              CI ({sha}) 运行中{elapsed ? ` · ${elapsed}` : ""}
+              {zh ? `CI (${sha}) 运行中` : `CI (${sha}) running`}{elapsed ? ` · ${elapsed}` : ""}
             </span>,
           );
-        } else if (ci.state === "passed") parts.push(<span key="ci">CI ({sha}) 通过</span>);
+        } else if (ci.state === "passed") parts.push(<span key="ci">{zh ? `CI (${sha}) 通过` : `CI (${sha}) passed`}</span>);
         else parts.push(<FailedChecksSummary
           key="ci"
-          label={`CI (${sha}) 失败`}
+          label={zh ? `CI (${sha}) 失败` : `CI (${sha}) failed`}
           checks={ci.failed ?? []}
           more={ci.more ?? 0}
           superseded={superseded}
-          zh
+          zh={zh}
         />);
       }
-      if (fact.state === "merged") parts.push(<span key="end">已合并{fact.actor ? ` (${fact.actor})` : ""}</span>);
-      else if (fact.state === "closed") parts.push(<span key="end">已关闭{fact.actor ? ` (${fact.actor})` : ""}</span>);
-      else if (fact.state === "released") parts.push(<span key="end">{fact.releaseLabel ? `已发布 ${fact.releaseLabel}` : "已发布"}</span>);
+      if (fact.state === "merged") parts.push(<span key="end">{zh ? "已合并" : "Merged"}{fact.actor ? ` (${fact.actor})` : ""}</span>);
+      else if (fact.state === "closed") parts.push(<span key="end">{zh ? "已关闭" : "Closed"}{fact.actor ? ` (${fact.actor})` : ""}</span>);
+      else if (fact.state === "released") parts.push(<span key="end">{fact.releaseLabel ? (zh ? `已发布 ${fact.releaseLabel}` : `Released ${fact.releaseLabel}`) : (zh ? "已发布" : "Released")}</span>);
       if (parts.length === 0) return null;
       return <>{parts.map((part, idx) => <Fragment key={idx}>{idx > 0 && " · "}{part}</Fragment>)}</>;
     }
@@ -253,6 +258,8 @@ export function PendingReviewsList({ items, className }: {
   items: readonly GitHubPullRequestPendingReview[];
   className?: string
 }) {
+  const locale = useReaderLocale();
+  const zh = locale === "zh";
   if (items.length === 0) return null;
   return (
     <ul
@@ -274,7 +281,11 @@ export function PendingReviewsList({ items, className }: {
               aria-hidden="true"
               className="mt-[6px] size-1.5 shrink-0 self-start rounded-full bg-[var(--m-ink-attention,var(--accent))]"
             />
-            <span className={statusInkClass("attention", "shrink-0 text-[11.5px] font-medium")}>{item.kind === "changes_requested" ? "请求修改" : "审查意见"}</span>
+            <span className={statusInkClass("attention", "shrink-0 text-[11.5px] font-medium")}>
+              {item.kind === "changes_requested"
+                ? (zh ? "请求修改" : "Changes requested")
+                : (zh ? "审查意见" : "Review comment")}
+            </span>
             <span className="shrink-0 font-medium text-foreground">{item.actor}</span>
             {shortLoc && <code
               title={fullLoc}
@@ -293,7 +304,7 @@ export function PendingReviewsList({ items, className }: {
   );
 }
 
-function collapsedSlipSummaryLabel(entries: readonly GitHubSlipEntry[]): string {
+function collapsedSlipSummaryLabel(entries: readonly GitHubSlipEntry[], locale: OnboardingLocale = "en"): string {
   const refs: string[] = [];
   let allMergedPrs = true;
   for (const entry of entries) {
@@ -309,14 +320,23 @@ function collapsedSlipSummaryLabel(entries: readonly GitHubSlipEntry[]): string 
     }
   }
   const preview = refs.slice(0, 5).join(", ") + (refs.length > 5 ? ` +${refs.length - 5}` : "");
-  if (allMergedPrs && refs.length > 0) return `较早 ${entries.length} 个已合并 PR（${preview}）`;
-  return refs.length > 0 ? `较早 ${entries.length} 项（${preview}）` : `较早 ${entries.length} 项`;
+  if (locale === "zh") {
+    if (allMergedPrs && refs.length > 0) return `较早 ${entries.length} 个已合并 PR（${preview}）`;
+    return refs.length > 0 ? `较早 ${entries.length} 项（${preview}）` : `较早 ${entries.length} 项`;
+  }
+  if (allMergedPrs && refs.length > 0) {
+    return `${entries.length} earlier merged ${entries.length === 1 ? "PR" : "PRs"} (${preview})`;
+  }
+  const noun = entries.length === 1 ? "item" : "items";
+  return refs.length > 0 ? `${entries.length} earlier ${noun} (${preview})` : `${entries.length} earlier ${noun}`;
 }
 
 export function PullRequestSlip({ entries, reviewStatesByPr }: {
   entries: readonly GitHubSlipEntry[];
   reviewStatesByPr?: ReadonlyMap<string, PrReviewState>
 }) {
+  const locale = useReaderLocale();
+  const zh = locale === "zh";
   const pullRequests = entries
     .filter((e): e is Extract<GitHubSlipEntry, { kind: "pull_request" }> => e.kind === "pull_request")
     .map((e) => `#${e.ref.number}`).join(" ");
@@ -338,7 +358,7 @@ export function PullRequestSlip({ entries, reviewStatesByPr }: {
     const hasPending = pendingReviews.length > 0;
     const reviewState: PrReviewState = state.ended ? "settled" : hasPending ? "changes_requested" : (state.reviewState ?? reviewStatesByPr?.get(prFactKey(ref)) ?? "pending_review");
     const pendingReview = reviewState === "pending_review" || reviewState === "changes_requested" || hasPending;
-    const reviewBadge = prReviewBadgeCopy(reviewState, pendingReviews.length);
+    const reviewBadge = prReviewBadgeCopy(reviewState, pendingReviews.length, locale);
     const headTone: StatusTone = state.tone === "alert" ? "alert" : !state.ended && (hasPending || (pendingReview && state.icon === GitPullRequest)) ? "attention" : state.tone;
     const steps = items.filter(isPullRequestStep);
     const resolvedCount = !hasPending ? (state.resolvedReviewCount ?? 0) : 0;
@@ -380,7 +400,12 @@ export function PullRequestSlip({ entries, reviewStatesByPr }: {
                 {idx > 0 && " · "}<PullRequestStep item={i} superseded={idx < lastVerdict} />
               </span>
             ))}
-            {resolvedCount > 0 && <span data-testid="pr-resolved-reviews-note">{steps.length > 0 && " · "}已解决 {resolvedCount} 条审查</span>}
+            {resolvedCount > 0 && (
+              <span data-testid="pr-resolved-reviews-note">
+                {steps.length > 0 && " · "}
+                {zh ? `已解决 ${resolvedCount} 条审查` : `${resolvedCount} resolved ${resolvedCount === 1 ? "review" : "reviews"}`}
+              </span>
+            )}
           </p>
         )}
         <PendingReviewsList items={pendingReviews} className={CONNECTOR_RECEIPT_DETAIL_CLASS} />
@@ -399,7 +424,7 @@ export function PullRequestSlip({ entries, reviewStatesByPr }: {
           >
             <summary className="flex cursor-pointer list-none items-center gap-[7px] py-0.5 text-[12.5px] text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
               <ChevronRight aria-hidden="true" className="size-[15px] shrink-0 opacity-75 transition-transform group-open/collapsed:rotate-90" />
-              <span className="min-w-0 truncate">{collapsedSlipSummaryLabel(collapsedEntries)}</span>
+              <span className="min-w-0 truncate">{collapsedSlipSummaryLabel(collapsedEntries, locale)}</span>
             </summary>
             <div className="mt-2.5 flex flex-col gap-2.5 border-l border-border/50 pl-3">{collapsedEntries.map(renderEntry)}</div>
           </details>
@@ -439,13 +464,37 @@ function workflowStatusVisual(status: string): {
   };
 }
 
+function localizeWorkflowGroupState(state: GitHubWorkflowRunGroupState, locale: OnboardingLocale): string {
+  if (locale === "zh") return githubWorkflowRunGroupStateLabel(state);
+  switch (state) {
+    case "running": return "Running";
+    case "passed": return "Passed";
+    case "failed": return "Failed";
+    case "cancelled": return "Cancelled";
+  }
+}
+
+function localizeWorkflowEntryStatus(entry: GitHubWorkflowRunGroupEntry, locale: OnboardingLocale): string {
+  if (locale === "zh") return githubWorkflowRunEntryStatusLabel(entry);
+  if (entry.replacedByRunId) return "Superseded";
+  switch (entry.status) {
+    case "running": return "Running";
+    case "passed": return "Passed";
+    case "failed": return "Failed";
+    case "cancelled": return "Cancelled";
+    default: return githubWorkflowRunEntryStatusLabel(entry);
+  }
+}
+
 function WorkflowRunEntry({ item, timed, className }: { item: TimelineItem; timed: boolean; className?: string }) {
+  const locale = useReaderLocale();
+  const zh = locale === "zh";
   const fact = timelineItemWorkflowRun(item);
   const now = useNow(1_000, fact?.kind === "group" && fact.state === "running");
   if (!fact) return null;
   if (fact.kind === "group") {
     const vis = workflowStatusVisual(fact.state);
-    const stateText = githubWorkflowRunGroupStateLabel(fact.state);
+    const stateText = localizeWorkflowGroupState(fact.state, locale);
     const primary = fact.runs[fact.runs.length - 1];
     const showRuns = (fact.commitSha || fact.runs.length > 1) && fact.runs.length > 0;
     const headStartedAt = vis.running && !showRuns && primary ? workflowRunEntryStartedAt(primary, item, fact.runs.length) : undefined;
@@ -461,7 +510,7 @@ function WorkflowRunEntry({ item, timed, className }: { item: TimelineItem; time
         >
           {fact.commitSha ? (
             <>Commit <code className="inline-flex items-center rounded-[5px]! bg-foreground/[0.06] px-1.5 py-[1px] font-mono text-[12px] font-medium leading-[1.35] text-foreground/85">{fact.commitSha}</code></>
-          ) : primary ? <WorkflowRunLink repository={fact.repository} run={primary} /> : <span>工作流</span>}
+          ) : primary ? <WorkflowRunLink repository={fact.repository} run={primary} /> : <span>{zh ? "工作流" : "Workflow"}</span>}
           {vis.running ? (
             <span
               data-workflow-elapsed={headElapsed}
@@ -478,7 +527,7 @@ function WorkflowRunEntry({ item, timed, className }: { item: TimelineItem; time
           <div className={cn(CONNECTOR_RECEIPT_DETAIL_CLASS, "mt-1.5 flex flex-col gap-1")}>
             {fact.runs.map((entry) => {
               const ev = workflowStatusVisual(entry.status);
-              const statusLabel = githubWorkflowRunEntryStatusLabel(entry);
+              const statusLabel = localizeWorkflowEntryStatus(entry, locale);
               const entryStartedAt = ev.running ? workflowRunEntryStartedAt(entry, item, fact.runs.length) : undefined;
               const entryElapsed = entryStartedAt ? formatGitHubRunningElapsed(entryStartedAt, now) : undefined;
               return (

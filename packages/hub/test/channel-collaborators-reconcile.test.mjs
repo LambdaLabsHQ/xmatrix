@@ -3,7 +3,20 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { test } from "node:test";
 import { Hono } from "hono";
-import * as protocol from "@xmatrix/protocol";
+import {
+  CHANNEL_CONTROL_CONTRACT,
+  CHANNEL_CREATE_KEY_HEADER,
+  HUB_ROUTES,
+  channelCreateId,
+  sha256Hex,
+} from "@xmatrix/protocol";
+const protocol = {
+  CHANNEL_CONTROL_CONTRACT,
+  CHANNEL_CREATE_KEY_HEADER,
+  HUB_ROUTES,
+  channelCreateId,
+  sha256Hex,
+};
 import {
   reconcileBirthplaceBlockDeleted,
   reconcileBirthplaceSummonEditDelta,
@@ -199,6 +212,7 @@ test("inline collaborator fence, birthplace edit/delete deltas, imperative actio
   assert.match(reconcileSrc, /if \(instanceId !== callerInstanceId \|\| requestIds\.length === 0\) return;/u);
   assert.match(reconcileSrc, /frameOnly:\s*true/u);
   assert.match(reconcileSrc, /const sourceRepository = metaStr\("remoteRepo"\) \?\? metaStr\("checkoutRepo"\);/u);
+  assert.match(reconcileSrc, /usageLimitHandoff:\s*true,\s*recoverySourceMessageId:\s*usageLimitFailureMessageId/u);
 });
 
 test("reconcile & agent-launch HTTP routes enforce Agent Run delegation, Human-only imperative actions, and trusted selfInstanceId", async () => {

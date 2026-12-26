@@ -14,6 +14,7 @@ import {
 import { formatPageAwarenessActivity } from "@/components/pages/page-cursor-dom";
 import { PageEditor, type PageEditorSession } from "@/components/pages/page-editor";
 import { PageHeader } from "@/components/pages/page-header";
+import { ReaderLocaleContext } from "@/lib/onboarding-locale";
 import { editPageMarkdown } from "@/lib/pages/page-markdown-edit";
 import { pageMentions, type PageReferenceTargets } from "@/components/pages/page-reference-chips";
 import { caretAfterInFragment } from "./live-page-preview-caret";
@@ -291,7 +292,7 @@ export function LivePagePreview({ width, padding }: { width?: string; padding?: 
         face: writerFace(writer),
         color: writer.color,
         active,
-        statusText: formatPageAwarenessActivity(activity),
+        statusText: formatPageAwarenessActivity(activity, false, "en"),
         blockId: writer.block,
         direction: measured.direction,
         targetY: measured.targetY,
@@ -301,6 +302,7 @@ export function LivePagePreview({ width, padding }: { width?: string; padding?: 
   }, [isMobileViewport, mobileCaretPositions, states]);
 
   return (
+    <ReaderLocaleContext.Provider value="en">
     <div ref={setHost} className="site-live-page xmatrix-app flex h-full min-h-0 w-full flex-col" inert>
       <DocumentSurface
         className="relative min-h-0 flex-1 overflow-hidden"
@@ -366,5 +368,6 @@ export function LivePagePreview({ width, padding }: { width?: string; padding?: 
         </div>
       </DocumentSurface>
     </div>
+    </ReaderLocaleContext.Provider>
   );
 }

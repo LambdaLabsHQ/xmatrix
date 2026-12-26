@@ -59,6 +59,7 @@ import { commentableTableCell, DocumentTableToolbar, measureTableToolbarPosition
 import { APP_CONNECTORS } from "@/lib/app-connectors";
 import { useAuthToken } from "@/lib/auth-context";
 import { faceDirectory } from "@/lib/faces/face-directory";
+import { useReaderLocale } from "@/lib/onboarding-locale";
 import type { ChannelReference } from "@/components/dashboard/message-reference-catalog";
 import {
   channelReferenceCandidates, pageReferenceCandidates, sectionReferenceCandidates, type ReferenceCandidate,
@@ -74,7 +75,7 @@ import { LocalHumanEditorCursor } from "./local-human-editor-cursor";
 import { resolveWorkingCursorColor } from "../dashboard/working-cursor-state";
 import type { ReadGitHubFile } from "./page-github-file-embeds";
 import {
-  insertPageMediaFiles, PAGE_MEDIA_ACCEPT, resolvePageFileDownloadHref, type LocalMedia, type PageMediaInsertAt, type PageMediaUrl, type UploadPageMedia,
+  insertPageMediaFiles, PAGE_MEDIA_ACCEPT, pageMediaOwnKey, resolvePageFileDownloadHref, type LocalMedia, type PageMediaInsertAt, type PageMediaUrl, type UploadPageMedia,
 } from "./page-media";
 import { referencesKey, type PageReferenceTargets } from "./page-reference-chips";
 import type { PageCommentComposerContext, PageCommentText } from "./page-comment-box";
@@ -522,12 +523,14 @@ export function PageEditor(props: PageEditorProps) {
   const localCursorSyncRef = useRef<(() => void) | null>(null);
   const spaceId = useContext(FaceSpaceContext);
   const authToken = useAuthToken();
+  const readerLocale = useReaderLocale();
 
   const live = {
     props,
     visible,
     spaceId,
     token: authToken,
+    readerLocale,
     parseRecentDiffDoc: (source: string) =>
       documentSessionPool?.pool.getOrParseDoc(source, markdownToPageDoc) ?? markdownToPageDoc(source),
     recentDiffInit: {
@@ -914,7 +917,7 @@ export function PageEditor(props: PageEditorProps) {
   useEffect(() => {
     const current = view.current;
     if (current && !current.isDestroyed) current.dispatch(current.state.tr.setMeta(yCursorPluginKey, { awarenessUpdated: true }));
-  }, [inlineCommentState.openCommentIds, cursorPresence, cursorFace]);
+  }, [inlineCommentState.openCommentIds, cursorPresence, cursorFace, readerLocale]);
 
   useLayoutEffect(() => {
     if (!host.current) return;
@@ -1033,6 +1036,7 @@ export function PageEditor(props: PageEditorProps) {
             focusConversation: (conversationId) => liveRef.current.props.onFocusConversation?.(conversationId),
             cursorPresence: () => liveRef.current.props.cursorPresence ?? (() => "active"),
             cursorAppearance: () => cursorAppearanceRef.current,
+            cursorLocale: () => liveRef.current.readerLocale,
             readGitHubFile: () => liveRef.current.props.readGitHubFile,
             references: () => referenceTargets.current,
             uploadMedia: () => liveRef.current.props.uploadMedia,
@@ -1057,7 +1061,9 @@ export function PageEditor(props: PageEditorProps) {
         if (this.isDestroyed || imeGuard.deferTransaction(tr, this, PAGE_DEFERRABLE_IME_KEYS)) return;
         const applied = applyDocumentTransaction(this, tr);
         if (!applied) return;
-        if (applied.docChanged || applied.selectionSet) localCursorSyncRef.current?.();
+        if (applied.docChanged || applied.selectionSet || applied.transactions.some((a) => a.getMeta(pageMediaOwnKey) !== undefined)) {
+          localCursorSyncRef.current?.();
+        }
         if (applied.docChanged) {
           readBlocks(this);
           const nextDoc = this.state.doc;
@@ -1584,8 +1590,8 @@ export function PageEditor(props: PageEditorProps) {
         face={localCursorIdentity.face}
         editable={canEdit}
         hideFlag={Boolean(selectionMenu && selectionCaps?.hideLocalCursorFlag)}
-        typingStatusText="正在改"
-        idleStatusText="在看"
+        typingStatusText={readerLocale === "zh" ? "正在改" : "Editing"}
+        idleStatusText={readerLocale === "zh" ? "在看" : "Viewing"}
       />
       {selectionMenu && selectionCaps && toolbar && current && (
         <DocumentSelectionToolbar

@@ -453,13 +453,17 @@
         "flow": "device_code",
         "start": {
           "command": "opencode",
-          "args": ["auth", "login", "opencode", "--method", "device"]
+          "args": ["auth", "login", "opencode", "--method", "device", "--standalone"],
+          "env": {
+            "OPENCODE_FILEWATCHER_DISABLE": "1",
+            "OPENCODE_DISABLE_FILEWATCHER": "1"
+          }
         },
         "urlRegex": "(https://opencode\\.ai/console/\\S+)",
         "codeRegex": "Enter code:\\s*([A-Za-z0-9-]+)",
         "status": {
           "command": "opencode",
-          "args": ["auth", "list", "--format", "json"],
+          "args": ["auth", "list", "--format", "json", "--standalone"],
           "storedIntegration": "opencode"
         }
       },
@@ -468,13 +472,17 @@
         "flow": "device_code",
         "start": {
           "command": "opencode",
-          "args": ["auth", "login", "openai", "--method", "chatgpt-headless"]
+          "args": ["auth", "login", "openai", "--method", "chatgpt-headless", "--standalone"],
+          "env": {
+            "OPENCODE_FILEWATCHER_DISABLE": "1",
+            "OPENCODE_DISABLE_FILEWATCHER": "1"
+          }
         },
         "urlRegex": "(https://auth\\.openai\\.com/\\S+)",
         "codeRegex": "Enter code:\\s*([A-Z0-9]{4}-[A-Z0-9]+)",
         "status": {
           "command": "opencode",
-          "args": ["auth", "list"],
+          "args": ["auth", "list", "--standalone"],
           "signedInRegex": "(?m)\\s(?:stored|environment)\\s*$"
         }
       },

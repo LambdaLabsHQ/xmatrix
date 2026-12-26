@@ -91,6 +91,8 @@ async function cleanup() {
     await client.query("DELETE FROM data.blob_upload_intents WHERE space_id=$1", [ids.space]);
     await client.query("DELETE FROM control.entity_space_routes WHERE space_id=$1", [ids.space]);
     await client.query("DELETE FROM data.messages WHERE space_id=$1", [ids.space]);
+    await client.query("DELETE FROM data.account_free_credit_state WHERE owner_user_id=$1", [ids.user]);
+    await client.query("DELETE FROM data.space_credit_usage WHERE space_id=$1", [ids.space]);
     await client.query("DELETE FROM data.space_billing_usage WHERE space_id=$1", [ids.space]);
     await client.query("DELETE FROM data.channels WHERE channel_id=$1", [ids.channel]);
     await client.query("DELETE FROM data.space_members WHERE space_id=$1", [ids.space]);
@@ -150,8 +152,8 @@ try {
     }, senderSnapshot: { userId: ids.user },
   });
   assert.equal(message.messageId, ids.sentMessage);
-  assert.equal(Number((await client.query(`SELECT free_message_count FROM data.space_billing_usage
-    WHERE space_id=$1`, [ids.space])).rows[0].free_message_count), 1);
+  assert.equal(Number((await client.query(`SELECT credits_used FROM data.account_free_credit_state
+    WHERE owner_user_id=$1`, [ids.user])).rows[0].credits_used), 1);
   process.stderr.write("compatibility-smoke: message\n");
 
   const content = new PostgresContentRepository(database, shardId);

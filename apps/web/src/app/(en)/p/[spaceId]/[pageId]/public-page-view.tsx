@@ -218,6 +218,9 @@ export function PublicPageDocument({ page, present, live, signedIn = false, kind
         <PublicInteractiveArticleBody
           kind={kind}
           publicId={page.publicId}
+          pageId={page.pageId}
+          spaceId={spaceId}
+          openToJoin={page.openToJoin}
           title={title}
           body={page.body}
           canonicalUrl={canonicalUrl}
@@ -280,7 +283,7 @@ export function PublicPageDocument({ page, present, live, signedIn = false, kind
           </Link>
         ) : null}
       </main>
-      {!signedIn && (
+      {Boolean(page.publicId) && (
         <PublicPageInteractiveChrome canonicalUrl={canonicalUrl} title={title} locale={locale} />
       )}
       <PublicPageOutline body={page.body} />

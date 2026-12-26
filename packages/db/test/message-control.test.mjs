@@ -6,7 +6,7 @@ import {
   MessageAuthorityError,
   PostgresMessageRepository,
 } from "../dist/message-control.js";
-import { assertControlError } from "./pg-seed.fixture.mjs";
+import { assertControlError } from "./unit-helpers.fixture.mjs";
 import { activePlacementRow, recordingDatabase as database, storedMessageRow } from "./recording-database.fixture.mjs";
 import { registeredRunRows } from "./registered-run.fixture.mjs";
 
@@ -50,7 +50,7 @@ const pubRow = (overrides = {}) => ({
 });
 const committedAppend = (q, searchRank) => (
   q.name === "message_append_commit_facts_v6" ? [{ search_rank: searchRank, content_revision: 0, channel_id: "channel-1" }]
-    : q.name === "message_append_publish_unmetered_v4" ? [pubRow({ result_json: JSON.parse(q.values[4]) })] : undefined
+    : q.name === "message_append_publish_unmetered_v5" ? [pubRow({ result_json: JSON.parse(q.values[4]) })] : undefined
 );
 const agentPrepRows = (q) => (
   q.name === "message_sender_agent_identity_v3" ? [{ instance_id: "instance-1", name: "Codex", runtime: "codex", owner_user_id: "owner-1", owner_email: "owner@example.test", metadata_json: {}, version: 3 }]
@@ -86,7 +86,7 @@ test("append commits structured invocation intent, live routing, card waits, bil
     recipientUserIds: ["alice", "bob"], instanceOwnerUserIds: [],
     recipientNotifications: [{ userId: "alice", notification: { reason: "mention", attention: { channelId: "channel-1", unreadAttentionCount: 1, lastAttentionAt: "2026-09-20T00:00:00.000Z", lastMessageId: "message-1", lastMessageSequence: 7, primaryTriggerKind: "mention", triggerKinds: ["mention"], updatedAt: "2026-09-20T00:00:00.000Z" } } }],
   });
-  assert.equal("liveRouting" in JSON.parse(db.calls.find((c) => c.name === "message_append_publish_unmetered_v4").values[4]), false);
+  assert.equal("liveRouting" in JSON.parse(db.calls.find((c) => c.name === "message_append_publish_unmetered_v5").values[4]), false);
   const commit = db.calls.find((c) => c.name === "message_append_commit_facts_v6");
   assert.deepEqual(JSON.parse(commit.values[25]), { entityVersion: 1, bodyHash, targets: [], selections: invocationSelections });
   assert.deepEqual(JSON.parse(commit.values[28]), [{ subject_id: "user:alice", kind: "mention" }]);
@@ -106,11 +106,11 @@ test("append commits structured invocation intent, live routing, card waits, bil
   const billDb = database((q) => placement(q) ?? (
     q.name === "message_append_preflight_v5" ? [preflightRow()]
       : q.name === "message_append_commit_facts_v6" ? [{ search_rank: "pg:00000000000000000042", content_revision: 0, channel_id: "channel-1" }]
-      : q.name === "message_append_publish_noticing_v4" ? [pubRow({ raised: true, result_json: JSON.parse(q.values[4]) })] : []
+      : q.name === "message_append_publish_noticing_v5" ? [pubRow({ raised: true, result_json: JSON.parse(q.values[4]) })] : []
   ));
   const billed = await new PostgresMessageRepository(billDb, false, noticing).append(appendReq());
   assert.deepEqual(billed.billingNotice, { key: "credits:2026-09-01:1", body: "80% used" });
-  const publishCall = billDb.calls.find((c) => c.name === "message_append_publish_noticing_v4");
+  const publishCall = billDb.calls.find((c) => c.name === "message_append_publish_noticing_v5");
   assert.equal("billingNotice" in JSON.parse(publishCall.values[4]), false);
   assert.equal(publishCall.values[12], "user");
 
@@ -127,7 +127,7 @@ test("append commits structured invocation intent, live routing, card waits, bil
   const preCall = stdDb.calls.find((c) => c.name === "message_append_preflight_v5");
   assert.doesNotMatch(preCall.text, /FOR UPDATE/u);
   const commitCall = stdDb.calls.find((c) => c.name === "message_append_commit_facts_v6");
-  const pubCall = stdDb.calls.find((c) => c.name === "message_append_publish_unmetered_v4");
+  const pubCall = stdDb.calls.find((c) => c.name === "message_append_publish_unmetered_v5");
   assert.ok(pubCall && stdDb.calls.some((c) => c.name === "message_live_routing_v1"));
   assert.doesNotMatch(pubCall.text, /space_billing_|archived_at IS NULL/u);
   assert.match(pubCall.text, /INSERT INTO data\.outbox/u);

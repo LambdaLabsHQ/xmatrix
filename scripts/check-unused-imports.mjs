@@ -12,8 +12,15 @@
  */
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { isCliMain } from "./cli-entrypoint.mjs";
+import {
+  isStaticCacheReadOnly,
+  openStaticFileCache,
+  resolveStaticCacheDir,
+  sha256Text,
+} from "./static-file-cache.mjs";
 
 export function unusedImports(fileName, text) {
   if (!/\bimport\b/u.test(text)) return [];
@@ -43,14 +50,42 @@ export function unusedImports(fileName, text) {
     .map((name) => ({ name: name.text, line: source.getLineAndCharacterOfPosition(name.getStart(source)).line + 1 }));
 }
 
+/** @testonly */
+export function checkUnusedImportsFiles(files, {
+  cacheDir = resolveStaticCacheDir(),
+  readOnly = isStaticCacheReadOnly(),
+} = {}) {
+  const cache = openStaticFileCache({
+    scriptPath: fileURLToPath(import.meta.url),
+    name: "unused-imports",
+    cacheDir,
+    readOnly,
+    extraParts: [ts.version],
+  });
+  const found = [];
+  for (const file of files) {
+    const text = fs.readFileSync(file, "utf8");
+    const digest = cache.enabled ? sha256Text(text) : null;
+    if (digest && cache.cached.get(file)?.sha256 === digest) {
+      cache.nextEntries.set(file, { sha256: digest });
+      continue;
+    }
+    const fileViolations = unusedImports(file, text);
+    if (fileViolations.length === 0) {
+      if (digest) cache.nextEntries.set(file, { sha256: digest });
+    } else {
+      for (const { name, line } of fileViolations) found.push(`${file}:${line} ${name}`);
+    }
+  }
+  if (found.length === 0) cache.save();
+  return found;
+}
+
 if (isCliMain(import.meta.url)) {
   const files = execFileSync("git", ["ls-files", "-z", "--", "apps", "packages"], { encoding: "utf8" })
     .split("\0")
     .filter((file) => /\.(ts|tsx|mts|cts)$/u.test(file) && !file.endsWith(".d.ts") && fs.existsSync(file));
-  const found = [];
-  for (const file of files) {
-    for (const { name, line } of unusedImports(file, fs.readFileSync(file, "utf8"))) found.push(`${file}:${line} ${name}`);
-  }
+  const found = checkUnusedImportsFiles(files);
   if (found.length) {
     for (const entry of found) console.error(entry);
     console.error(`${found.length} unused import(s): delete them rather than carrying a copied prelude.`);

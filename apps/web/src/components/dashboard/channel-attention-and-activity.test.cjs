@@ -82,7 +82,12 @@ const {
   selectedAnchorQuoteRange,
   tableCellCommentAnchor,
 } = require("./reduction-request.ts");
-const { applySavedComment, projectDocumentComments } = require("../document/document-comments.ts");
+const {
+  applySavedComment,
+  hasLandedPendingCommentReply,
+  hasLandedPendingCommentThread,
+  projectDocumentComments,
+} = require("../document/document-comments.ts");
 
 const DIR = { names: new Map(), faces: new Map() };
 const COLORS = new Map();
@@ -287,17 +292,21 @@ test("projectChannelAttention routes comment threads, live Memory edits, folded 
   const hostSel = selectProjectedRowCursors(proj, proj.visibleRows[1]);
   assert.equal(hostSel.agentCursors?.length, 1);
   assert.equal(selectProjectedRowCursors(proj, proj.visibleRows[1], { insideFold: true }).agentCursors, undefined);
-  const assigned = resolveBlockCursorAssignment({
+  const baseAssignmentInput = {
     row: { ...proj.visibleRows[1], writing: true, senderInstanceId: "inst-3" },
     agentCursors: hostSel.agentCursors,
     humanRecords: [cursorRec({ kind: "user", id: "user-4", name: "Carol" }, "reading", { blockId: "m2" })],
     workingCursorColors: COLORS,
     cursorDirectory: DIR,
-  });
+  };
+  const assigned = resolveBlockCursorAssignment(baseAssignmentInput);
   assert.equal(assigned.hasWorkingCursor, true);
   assert.equal(assigned.primaryWorkingCursor?.actorId, "inst-3");
   assert.equal(assigned.extraActiveCursors?.length, 1);
   assert.equal(assigned.readingRecord?.actor.id, "inst-3");
+
+  const assignedEn = resolveBlockCursorAssignment({ ...baseAssignmentInput, locale: "en" });
+  assert.equal(assignedEn.extraActiveCursors?.[0]?.verbText, "Viewing");
 });
 
 test("projectChannelAttention handles split GitHub slips, sequential human store frames, and PBT Exact-1 invariant", () => {
@@ -978,6 +987,45 @@ test("reduction-request round-trips annotations, computes placement, hosts threa
   );
   assert.equal(projected.threadById.get("ann-1")?.annotationVersion, 3);
   assert.equal(projected.threadById.get("ann-1")?.replies[0].face.id, "i1");
+  const checkDraftLanded = (authorUserId, existingIds) => hasLandedPendingCommentThread(
+    projected.threadById.values(),
+    { blockId: "m1", body: "Check both", attachmentCount: 0, authorUserId, existingIds: new Set(existingIds) },
+  );
+  assert.equal(checkDraftLanded("u1", ["old-ann"]), true);
+  assert.equal(checkDraftLanded("u1", ["ann-1"]), false);
+  assert.equal(checkDraftLanded("other-user", []), false);
+  const replyEntries = [
+    { id: "root", body: "Root", senderKind: "user", senderId: "u1" },
+    { id: "rep-agent", body: "@antigravity", senderKind: "agent", senderId: "i1" },
+    { id: "rep-user", body: "@antigravity", senderKind: "user", senderId: "u1" },
+  ];
+  const checkReplyLanded = (entries, existingIds) => hasLandedPendingCommentReply(
+    entries,
+    { body: "@antigravity", attachmentCount: 0, authorUserId: "u1", existingIds: new Set(existingIds) },
+  );
+  assert.equal(checkReplyLanded(replyEntries, ["root", "rep-agent"]), true);
+  assert.equal(checkReplyLanded(replyEntries, ["root", "rep-agent", "rep-user"]), false);
+  assert.equal(checkReplyLanded(replyEntries.slice(0, 2), ["root"]), false);
   assert.deepEqual(commentThreadVisibleWindow({ totalEntries: 6, expanded: false }), { visibleStart: 4, visibleCount: 2, hiddenCount: 4 });
   assert.deepEqual(commentThreadVisibleWindow({ totalEntries: 6, expanded: true }), { visibleStart: 0, visibleCount: 6, hiddenCount: 0 });
+
+  const fallbackBlocks = new Map([["m1", { messageId: "m1", body: "Edited paragraph" }]]);
+  const emptyQuoteAnn = [{
+    id: "ann-empty-quote",
+    version: 1,
+    startBlockId: "m1",
+    startCharOffset: 0,
+    endBlockId: "m1",
+    endCharOffset: 0,
+    quote: "",
+    body: "Detached note",
+    status: "open",
+    authorKind: "user",
+    authorLabel: "Daniel",
+    authorUserId: "u1",
+    replies: [],
+  }];
+  const baseEmpty = { threadById: new Map(), threadsByTarget: new Map(), hiddenMessageIds: new Set() };
+  assert.equal(projectDocumentComments(baseEmpty, fallbackBlocks, emptyQuoteAnn, "en").threadById.get("ann-empty-quote")?.quote, "(Original text edited)");
+  assert.equal(projectDocumentComments(baseEmpty, fallbackBlocks, emptyQuoteAnn, "zh").threadById.get("ann-empty-quote")?.quote, "（原文已修改）");
 });

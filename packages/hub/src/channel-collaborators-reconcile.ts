@@ -11,6 +11,7 @@ import {
 } from "@xmatrix/protocol";
 import * as mbt from "#mbt/routes_orchestration";
 import { wakeAgentLaunchCoordinator } from "./agent-launch-coordinator-wake";
+import { recordProblemHandoffForInstance } from "./agent-problem-notice";
 import { publishChannelPresenceChanged } from "./channel-live-judgment";
 import { launchHandoffSuccessor } from "./handoff-successor";
 import { listOwnerMachineDaemons, machineRepository } from "./machines";
@@ -296,10 +297,11 @@ export function resolveHandoffHarness(agent: string): string | undefined {
 }
 
 export function createChannelCollaboratorReconcilePort(input: {
-  env: Env; channelId: string; actorUserId: string; requestId: string; callerInstanceId?: string;
+  env: Env; channelId: string; actorUserId: string; requestId: string; callerInstanceId?: string; usageLimitFailureMessageId?: string;
 }): ChannelCollaboratorReconcilePort {
   const { env, channelId, actorUserId, requestId } = input;
   const callerInstanceId = input.callerInstanceId?.trim() || undefined;
+  const usageLimitFailureMessageId = input.usageLimitFailureMessageId?.trim() || undefined;
   const sourceMessageId = `collaborators-reconcile:${requestId}`.slice(0, 180);
   const principal = { kind: "user" as const, id: actorUserId };
 
@@ -383,8 +385,36 @@ export function createChannelCollaboratorReconcilePort(input: {
           ...(plan.harness ? { harness: plan.harness } : {}), request: plan.request,
           ...(repoOrDir ? { repository: repoOrDir } : plan.directory ? { directory: plan.directory } : {}),
           ...(plan.preferredMachine ? { preferredMachine: plan.preferredMachine } : {}), ...(plan.tags ? { tags: plan.tags } : {}),
+          ...(usageLimitFailureMessageId ? { usageLimitHandoff: true, recoverySourceMessageId: usageLimitFailureMessageId } : {}),
         });
-        return { kind: "handoff", target, status: "queued", instanceId: source.instanceId, detail: result.agentName };
+        const successorHarness = result.harness ?? plan.harness ?? agentPresetForLauncher(result.agentName)?.id;
+        if (!usageLimitFailureMessageId) {
+          await recordProblemHandoffForInstance(env, {
+            channelId,
+            actorUserId,
+            sourceInstanceId: source.instanceId,
+            handoff: {
+              status: "handed_off",
+              mode: "manual",
+              source: plan.sourceAddress,
+              successorName: result.agentName,
+              ...(successorHarness ? { successorHarness } : {}),
+              ...(result.instanceId ? { successorInstanceId: result.instanceId } : {}),
+              ...(result.machineName ? { successorMachine: result.machineName } : {}),
+              at: new Date().toISOString(),
+            },
+          }).catch(() => undefined);
+        }
+        return {
+          kind: "handoff",
+          target,
+          status: "queued",
+          instanceId: source.instanceId,
+          detail: result.agentName,
+          ...(result.instanceId ? { successorInstanceId: result.instanceId } : {}),
+          ...(successorHarness ? { successorHarness } : {}),
+          ...(result.machineName ? { successorMachine: result.machineName } : {}),
+        };
       } catch (error) {
         const code = errorCodeOf(error);
         return { kind: "handoff", target, status: "error", ...(code ? { code } : {}), detail: errorMessage(error, `Failed to hand off @${target}`) };

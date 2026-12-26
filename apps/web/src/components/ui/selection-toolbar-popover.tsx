@@ -4,6 +4,7 @@ import type { MouseEvent as ReactMouseEvent, ReactNode } from "react";
 import { Bold, Code2, Italic, Link2, MessageSquare, Strikethrough, X } from "lucide-react";
 import { actionClass } from "@/components/ui/action-tone";
 import { PaperPopover } from "@/components/ui/material-surfaces";
+import { useReaderLocale } from "@/lib/onboarding-locale";
 
 export type SelectionFormatMark = "strong" | "em" | "code" | "strike";
 
@@ -97,6 +98,7 @@ export function SelectionToolbarPopover({
   readonly onDismissMobile?: () => void;
   readonly onGuardDismissMouseDown?: (event: ReactMouseEvent<HTMLButtonElement>) => void;
 }) {
+  const zh = useReaderLocale() === "zh";
   const showFormatting = Boolean(formatting);
   const showPrimary = Boolean(primaryAction);
   if (!showFormatting && !showPrimary) return null;
@@ -119,7 +121,7 @@ export function SelectionToolbarPopover({
         {onDismissMobile && (
           <button
             type="button"
-            aria-label="关闭评论提示"
+            aria-label={zh ? "关闭评论提示" : "Dismiss comment bar"}
             onMouseDown={(event) => {
               event.preventDefault();
               onGuardDismissMouseDown?.(event);

@@ -723,14 +723,34 @@ impl AgentRuntimeStateTracker {
         &self,
         source: &protocol::AgentRuntimeMessageSource,
     ) -> AgentRuntimeTurnGuard {
-        let prompt = xmatrix_cli_core::run_env::var("XMATRIX_INITIAL_MESSAGE").unwrap_or_default();
-        self.begin_launch_message_with_prompt(source, &prompt)
+        let body = xmatrix_cli_core::run_env::var("XMATRIX_INITIAL_MESSAGE").unwrap_or_default();
+        // The launch env carries only the message body; the first turn gets
+        // the channel-framed turn message (`initial_runtime_turn`), and that
+        // same framing is what tells a person's summon from an Agent's body.
+        // Resumed wakes (`resume: true`) skip channel-history bootstrap, so
+        // fall back to the DB-frozen `initialMessageAuthorKind` when present.
+        let prompt = crate::runtime_channel_history_bootstrap::initial_message_turn(&body);
+        let author_kind = env_initial_message_author_kind(
+            Some(source.channel_id.as_str()),
+            source.message_id.as_str(),
+        );
+        self.begin_launch_message_with_prompt_and_author(source, &prompt, author_kind.as_deref())
     }
 
+    #[cfg(test)]
     fn begin_launch_message_with_prompt(
         &self,
         source: &protocol::AgentRuntimeMessageSource,
         prompt: &str,
+    ) -> AgentRuntimeTurnGuard {
+        self.begin_launch_message_with_prompt_and_author(source, prompt, None)
+    }
+
+    fn begin_launch_message_with_prompt_and_author(
+        &self,
+        source: &protocol::AgentRuntimeMessageSource,
+        prompt: &str,
+        author_kind: Option<&str>,
     ) -> AgentRuntimeTurnGuard {
         let channel_id = Some(source.channel_id.as_str());
         let guard = self.begin_message_turn(
@@ -747,9 +767,10 @@ impl AgentRuntimeStateTracker {
         );
         crate::runtime_live_output::set_human_turn(
             channel_id,
-            crate::runtime_first_doc_gate::initial_message_is_human(
+            crate::runtime_first_doc_gate::initial_message_is_human_with_author(
                 prompt,
                 Some(&source.message_id),
+                author_kind,
             ),
         );
         guard

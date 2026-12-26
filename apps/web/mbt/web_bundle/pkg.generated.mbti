@@ -1518,6 +1518,8 @@ pub fn shell_state__ss_plan_channel_navigation(@shell_state.MbtChannelNavigation
 
 pub fn shell_state__ss_plan_channel_summary_sync(@shell_state.MbtChannelSummarySyncInput) -> @shell_state.MbtChannelSummarySyncPlan
 
+pub fn shell_state__ss_plan_channel_switch_complete(@shell_state.MbtSwitchCompleteInput) -> @shell_state.MbtSwitchCompletePlan
+
 pub fn shell_state__ss_plan_channel_switch_intent(@shell_state.MbtSwitchIntentInput) -> @shell_state.MbtSwitchIntentPlan
 
 pub fn shell_state__ss_plan_create_new_conversation(@shell_state.MbtCreateNewConversationInput) -> @shell_state.MbtCreateNewConversationPlan

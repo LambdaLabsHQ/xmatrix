@@ -92,10 +92,17 @@ Leave unset to keep the feature off.
 | `RELAY_REQUEST_ALLOWANCE` | binding | Exact request allowances, one Durable Object per counted key: bearer credential, anonymous client IP, Human socket sign-ins per user, and the always-refused Jev allowances (`POST /api/ai/jev/evaluate` per owning Human and Space, `POST /api/search/rerank` per Human). Unset: nothing is counted. |
 | `SLACK_CLIENT_ID` | secret | Slack OAuth client id for the Slack connector. Unset: the Slack connector cannot be connected. |
 | `SLACK_CLIENT_SECRET` | secret | Slack OAuth client secret. |
+| `STRIPE_BUSINESS_ANNUAL_PRICE_ID` | var | Stripe price for the annual Business seat ($20/seat/mo billed annually, includes dual-pool AI Credits). |
+| `STRIPE_BUSINESS_MONTHLY_PRICE_ID` | var | Stripe price for the monthly Business seat ($24/seat/mo, includes dual-pool AI Credits). |
 | `STRIPE_PRO_ANNUAL_PRICE_ID` | var | Stripe price for the annual Pro seat. |
 | `STRIPE_PRO_MONTHLY_PRICE_ID` | var | Stripe price for the monthly Pro seat. |
 | `STRIPE_SECRET_KEY` | secret | Stripe API key for paid plans. Unset with the webhook secret: checkout and the billing portal answer 503. |
 | `STRIPE_WEBHOOK_SECRET` | secret | Stripe webhook signing secret. |
+| `XMATRIX_AI_GATEWAY_KEY_ID` | secret | Key identifier (`kid`) paired with XMATRIX_AI_GATEWAY_SIGNING_PRIVATE_KEY. |
+| `XMATRIX_AI_GATEWAY_SECRET` | secret | HMAC-SHA256 shared secret for signing Hub -> Built-in Document AI gateway requests. |
+| `XMATRIX_AI_GATEWAY_SIGNING_PRIVATE_KEY` | secret | Optional Ed25519 PKCS8 private key (base64 or PEM) for signing Hub -> Built-in Document AI gateway requests. |
+| `XMATRIX_AI_GATEWAY_URL` | secret | Origin URL of the stateless Built-in Document AI gateway (`XMatrix-AI-Protocol: 2`). Unset: Built-in Document AI falls back to disabled/noop. |
+| `XMATRIX_AI_SERVICE_TOKEN` | secret | Optional bearer transition token for Hub -> Built-in Document AI gateway requests. |
 | `XMATRIX_USAGE_COST_AE` | binding | Analytics Engine dataset metering operator-paid Jev, Composio and X calls per Space. Unset: metering is off. |
 
 ## Tuning

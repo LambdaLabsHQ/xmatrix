@@ -1,0 +1,1 @@
+- **Faster mobile and cold-cache channel switching.** Aligned mobile channel warmup to its 20-row target so warmed channels hit cache immediately, eliminated duplicate standalone Memory fetches while an uncached `/open` request is in flight, and started parallel prefetching for capped historical Page edit snapshots to remove follow-up waterfalls.

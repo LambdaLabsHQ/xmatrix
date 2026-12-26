@@ -1350,7 +1350,10 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       fastSwitchSnapshotChannelId: s.fastChannelSwitchStore.getSnapshot()?.channel.id, canStageFastFrame0,
     });
     if (navPlan.clearComposing) setComposingConversation(false);
-    if (navPlan.changingChannel) s.noteChannelSwitchIntent(channelId);
+    if (navPlan.changingChannel) {
+      const intentCache = s.noteChannelSwitchIntent(channelId);
+      if (intentCache && intentCache !== "hit") s.preloadChannelHistory(channelId);
+    }
 
     const commitNavigation = () => {
       sendHumanChannelFocus({
@@ -2273,7 +2276,16 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       ) {
         void s.reconcileInstances?.(channelId);
       }
-      return { ok: true, ...(evaluated.agentName ? { agentName: evaluated.agentName } : {}) };
+      const handoffApplied = action.kind === "handoff"
+        ? (payload.applied ?? []).find((entry) => entry.kind === "handoff" && entry.status !== "error")
+        : undefined;
+      return {
+        ok: true,
+        ...(evaluated.agentName ? { agentName: evaluated.agentName } : {}),
+        ...(handoffApplied?.successorInstanceId ? { successorInstanceId: handoffApplied.successorInstanceId } : {}),
+        ...(handoffApplied?.successorHarness ? { successorHarness: handoffApplied.successorHarness } : {}),
+        ...(handoffApplied?.successorMachine ? { successorMachine: handoffApplied.successorMachine } : {}),
+      };
     } catch (err) {
       const message = userErrorMessage(err, fallbackError);
       setLifecycleError(message);

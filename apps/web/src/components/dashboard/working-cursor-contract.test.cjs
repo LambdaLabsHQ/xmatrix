@@ -76,6 +76,17 @@ test("working-cursor-state formats actions, guards UUID labels, assigns collisio
   assert.equal(formatWorkingCursorAction(waitCi), "在等 build");
   assert.equal(formatWorkingCursorAction(waitAgent), "在等同伴");
 
+  // English locale action copy for English readers and public previews.
+  assert.equal(formatWorkingCursorAction(rec("editing", { object: "intro" }), null, "en"), "Editing · intro");
+  assert.equal(formatWorkingCursorAction(rec("writing"), null, "en"), "Writing");
+  assert.equal(formatWorkingCursorAction(rec("thinking"), null, "en"), "Thinking");
+  assert.equal(formatWorkingCursorAction(rec("reading", { object: "spec" }), null, "en"), "Viewing · spec");
+  assert.equal(formatWorkingCursorAction(waitMe, "u-me", "en"), "Waiting on you · approval");
+  assert.equal(formatWorkingCursorAction(waitOther, "u-me", "en"), "Waiting on others");
+  assert.equal(formatWorkingCursorAction(waitCi, null, "en"), "Waiting on build");
+  assert.equal(formatWorkingCursorAction(waitAgent, null, "en"), "Waiting on peer");
+  assert.equal(formatWorkingCursorAction(rec("idle"), null, "en"), "Idle");
+
   // Opaque UUID filtering prevents internal IDs from leaking to cursor flags.
   const uuid = "d2efd7ec-f81b-21e8-0d96-169886005dad:8";
   assert.equal(isOpaqueWorkingActorId(uuid), true);
@@ -183,6 +194,18 @@ test("working-cursor-state partitions viewports, lays out offscreen pills, and m
     resolveActor: (a) => ({ name: a.name ?? a.id, face: { kind: a.kind, id: a.id, name: a.name ?? a.id } }),
   });
   assert.equal(items.length, 2);
+
+  const enItems = buildOffscreenActivityItems({
+    records: [
+      { actor: { kind: "agent", id: "a-en", name: "codex:1" }, verb: "thinking", blockId: "b-top", since: 100 },
+    ],
+    direction: "below",
+    viewerUserId: "u-me",
+    resolveActor: (a) => ({ name: a.name ?? a.id, face: { kind: a.kind, id: a.id, name: a.name ?? a.id } }),
+    locale: "en",
+  });
+  assert.equal(enItems.length, 1);
+  assert.equal(enItems[0].action, "Thinking");
 
   // Offscreen horizontal layout resolves overlaps inside trackWidth and falls back when overflowing.
   const packed = layoutOffscreenCursorOffsets(
@@ -415,4 +438,23 @@ test("projectMemoryCursorTrail projects only editing trails and live edits, dedu
   assert.equal(proj.activeLiveItems.length, 1);
   assert.equal(proj.activeLiveItems[0].pageTitle, "Live Plan");
   assert.equal(MAX_TRAIL_SLICES_PER_MESSAGE, 6);
+});
+
+test("buildOffscreenActivityItems localizes recent-update fallback action for en and zh", () => {
+  const recentUpdates = [
+    { actorKey: "agent:a1", actorKind: "agent", actorId: "a1", name: "claude:1", kind: "edited", direction: "above", blockId: "m1", anchorX: 120, updatedAt: 1000 },
+    { actorKey: "agent:a2", actorKind: "agent", actorId: "a2", name: "codex:1", kind: "posted", direction: "above", blockId: "m2", anchorX: 140, updatedAt: 900 },
+  ];
+  const buildFor = (locale) => buildOffscreenActivityItems({
+    records: [],
+    direction: "above",
+    resolveActor: (a) => ({ name: a.id, face: { kind: "agent", id: a.id, name: a.id } }),
+    actorColors: new Map(),
+    recentUpdates,
+    locale,
+  });
+  const enItems = buildFor("en");
+  assert.deepEqual(enItems.map((i) => i.action), ["Just edited", "Just posted"]);
+  assert.ok(enItems.every((i) => !/[\u4e00-\u9fff]/u.test(i.action)));
+  assert.deepEqual(buildFor("zh").map((i) => i.action), ["刚改了内容", "刚发了消息"]);
 });

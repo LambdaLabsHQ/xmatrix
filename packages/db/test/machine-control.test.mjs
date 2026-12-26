@@ -16,7 +16,7 @@ import {
 } from "../dist/index.js";
 import { MACHINE_RESOURCE_HISTORY_BATCH_MAX, machineResourceHistorySamples } from "../dist/machine-control.js";
 import { historicalDaemonIds } from "./machine-identity.fixture.mjs";
-import { assertControlError, makeRoutedDb } from "./pg-seed.fixture.mjs";
+import { assertControlError, makeRoutedDb } from "./unit-helpers.fixture.mjs";
 import { placedChannel, recordingDatabase as database } from "./recording-database.fixture.mjs";
 import { wireRecoveryDatabase } from "./wire-recovery.fixture.mjs";
 
@@ -172,26 +172,33 @@ test("Command issuance matrix validates capability, epoch, expiry, and payload s
     ),
     { code: "invalid_text_task", message: /Text task input is too long/u },
   );
-  // Extended harnesses (antigravity/grok/opencode/cursor) also require machine_text_task_v2.
-  const extReq = baseCmd({
-    commandId: "issue-text-task-ext",
-    action: "issue",
-    controlId: "about-ext",
-    commandType: "text_task",
-    principal: userPrincipal(),
-    payload: { ...textPayload, requestId: "about-ext", presetId: "antigravity" },
-  });
+  const extendedDb = lockedDaemonDb({ machine_text_task_daemon_v1: [{}], machine_control_issue_v1: [{ command_id: "about-2" }] });
+  await runCmd(extendedDb, baseCmd({
+    commandId: "issue-text-task-antigravity", action: "issue", controlId: "about-2", commandType: "text_task",
+    principal: userPrincipal(), payload: { ...textPayload, requestId: "about-2", presetId: "antigravity" },
+  }));
+  assert.deepEqual(findCall(extendedDb, "machine_text_task_daemon_v1").values, ["user-1", "machine-1", "machine_text_task_extended_v1"]);
   await assertControlError(
-    () => runCmd(lockedDaemonDb({ machine_text_task_daemon_v1: [{}], machine_text_task_extended_daemon_v1: [] }), extReq),
+    () => runCmd(lockedDaemonDb({ machine_text_task_daemon_v1: [] }), baseCmd({
+      commandId: "issue-text-task-antigravity-old-daemon", action: "issue", controlId: "about-3", commandType: "text_task",
+      principal: userPrincipal(), payload: { ...textPayload, requestId: "about-3", presetId: "antigravity" },
+    })),
     { code: "text_task_unavailable" },
   );
-  const extDb = lockedDaemonDb({
-    machine_text_task_daemon_v1: [{}],
-    machine_text_task_extended_daemon_v1: [{}],
-    machine_control_issue_v1: [{ command_id: "about-ext" }],
-  });
-  await runCmd(extDb, extReq);
-  assert.deepEqual(findCall(extDb, "machine_text_task_extended_daemon_v1").values, ["user-1", "machine-1", "machine_text_task_v2"]);
+  // Universal ACP harnesses (e.g. opencode/cursor) require machine_text_task_v2.
+  const universalDb = lockedDaemonDb({ machine_text_task_daemon_v1: [{}], machine_control_issue_v1: [{ command_id: "about-4" }] });
+  await runCmd(universalDb, baseCmd({
+    commandId: "issue-text-task-opencode", action: "issue", controlId: "about-4", commandType: "text_task",
+    principal: userPrincipal(), payload: { ...textPayload, requestId: "about-4", presetId: "opencode" },
+  }));
+  assert.deepEqual(findCall(universalDb, "machine_text_task_daemon_v1").values, ["user-1", "machine-1", "machine_text_task_v2"]);
+  await assertControlError(
+    () => runCmd(lockedDaemonDb({ machine_text_task_daemon_v1: [] }), baseCmd({
+      commandId: "issue-text-task-opencode-old-daemon", action: "issue", controlId: "about-5", commandType: "text_task",
+      principal: userPrincipal(), payload: { ...textPayload, requestId: "about-5", presetId: "opencode" },
+    })),
+    { code: "text_task_unavailable" },
+  );
 });
 
 test("Quota and sleep completions validate every protocol check and record eligible pool readings", async () => {
@@ -330,8 +337,17 @@ test("Machine claim, renew, lapsed completion, and issue_batch enforce lease, sk
   assert.deepEqual(claimed.commands[0].payload.relayLease, { leaseOwner: "machine-daemon:user-1:machine-1:epoch:1", leaseGeneration: 1, entityVersion: 2, daemonEpoch: 1 });
   assert.equal(claimed.commands[0].leaseUntil, "2099-08-30T00:01:00.000Z");
   const cand = findCall(claimDb, "machine_control_claim_candidates_v17");
-  assert.deepEqual([cand.values[13], cand.values[14], cand.values[18], cand.values[19], cand.values[21], cand.values[22]], [1_000, false, false, false, ["claude", "codex"], false]);
-  for (const rx of [/payload_json->>'action'<>'check' OR \$15::boolean/u, /payload_json->>'action'<>'logout' OR \$19::boolean/u, /payload_json->>'action'<>'quota_reset' OR \$20::boolean/u, /payload_json->>'presetId'=ANY\(\$22::text\[\]\) OR \$23::boolean/u, /LEFT JOIN data\.agent_launches launch/u]) {
+  assert.deepEqual(
+    [cand.values[13], cand.values[14], cand.values[18], cand.values[19], cand.values[21], cand.values[22], cand.values[23], cand.values[24]],
+    [1_000, false, false, false, ["claude", "codex"], false, ["antigravity", "grok"], false],
+  );
+  for (const rx of [
+    /payload_json->>'action'<>'check' OR \$15::boolean/u,
+    /payload_json->>'action'<>'logout' OR \$19::boolean/u,
+    /payload_json->>'action'<>'quota_reset' OR \$20::boolean/u,
+    /payload_json->>'presetId'=ANY\(\$22::text\[\]\) OR[\s\S]*\(\$23::boolean AND command\.payload_json->>'presetId'=ANY\(\$24::text\[\]\)\) OR[\s\S]*\$25::boolean/u,
+    /LEFT JOIN data\.agent_launches launch/u,
+  ]) {
     assert.match(cand.text, rx);
   }
   assert.deepEqual(findCall(claimDb, "machine_control_claim_v3").values.slice(1), [30_000, "spawn-1", 1, 25_000]);

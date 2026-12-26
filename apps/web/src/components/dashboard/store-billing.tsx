@@ -127,7 +127,8 @@ export async function reconcileStoreRestoreItems<T>(
 /** Whether this person may buy a one-seat store subscription for this Space now. */
 export function canPurchaseFromStore(billing: Billing | undefined): boolean {
   const isGrant = billing?.subscription?.billingProvider === "grant";
-  return Boolean(billing?.canManage && billing.seats.used === 1 && (billing.plan !== "pro" || isGrant) &&
+  const paid = billing?.plan === "pro" || billing?.plan === "business";
+  return Boolean(billing?.canManage && billing.seats.used === 1 && (!paid || isGrant) &&
     (!billing.subscription || isGrant || ["canceled", "incomplete_expired"].includes(billing.subscription.status)));
 }
 
@@ -141,10 +142,11 @@ export function StoreBillingFrame({ testId, storeName, provider, userId, space, 
   products: { key: string; title: string; displayPrice: string; interval: "month" | "year" }[]; busy: boolean;
   onPurchase: (key: string) => void; actions: React.ReactNode; terms: string; message: string;
 }) {
-  const active = billing?.plan === "pro";
+  const active = billing?.plan === "pro" || billing?.plan === "business";
+  const planLabel = billing?.plan === "business" ? "Business" : active ? "Pro" : "Free";
   const canPurchase = canPurchaseFromStore(billing);
   return <div className="app-settings-section space-y-4" data-testid={testId}>
-    <div><h3 className="font-semibold">{space.name}</h3><p>{active ? "Pro" : "Free"} · {billing ? `${billing.seats.used} / ${billing.seats.limit}` : "–"} human seats</p></div>
+    <div><h3 className="font-semibold">{space.name}</h3><p>{planLabel} · {billing ? `${billing.seats.used} / ${billing.seats.limit}` : "–"} human seats</p></div>
     {billing && <StoreAllowance billing={billing} userId={userId} />}
     <p>{coverage}</p>
     <p>The subscription is bound to this Space. Switching Spaces or restoring purchases does not move it. Rebinding is not supported.</p>
@@ -166,11 +168,13 @@ export function StoreBillingFrame({ testId, storeName, provider, userId, space, 
 
 /** The allowance the Space is using and who used it, as Settings → Billing shows on the web. */
 function StoreAllowance({ billing, userId }: { billing: Billing; userId: string }) {
-  const limit = billing.plan === "pro" && billing.credits ? billing.credits.included : billing.freeUsage.limit;
+  const pro = (billing.plan === "pro" || billing.plan === "business") && Boolean(billing.credits);
+  const limit = pro && billing.credits ? billing.credits.included : billing.freeUsage.limit;
+  const resetsOn = pro ? billing.credits?.resetsOn : billing.freeUsage.resetsOn;
   return <div className="space-y-3">
-    <p>{billing.plan === "pro" && billing.credits ? "Agent credits this month" : "Messages & page edits"}:{" "}
+    <p>{pro ? "Agent credits this month" : "Collaboration Credits this month"}:{" "}
       <span className="tabular-nums">{allowanceUsed(billing).toLocaleString()} of {limit.toLocaleString()}</span>
-      {billing.usage?.waived ? " (not charged)" : ""}</p>
+      {billing.usage?.waived ? " (not charged)" : ""}{resetsOn ? ` · resets ${resetsOn}` : ""}</p>
     <SpaceUsage billing={billing} userId={userId} />
   </div>;
 }

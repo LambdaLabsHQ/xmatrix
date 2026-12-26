@@ -13,22 +13,34 @@ import { E2E_CHANNEL } from "./workspace-fixtures";
 test.describe("Track D2 Channel document Y.Doc CRDT client", () => {
   test.use({ deviceScaleFactor: 2, hasTouch: false, isMobile: false, viewport: { height: 860, width: 1280 } });
 
-  test("Enter highlights a summon before sync, cancels a changed draft and submits the reconfirmed draft once", async ({ page }) => {
-    const history = channelHistory(1, "connecting", () => "Previous paragraph");
+  async function openTailWithYjs(
+    page: import("@playwright/test").Page,
+    slug: string,
+    deferred?: "slow-document",
+  ) {
+    const history = channelHistory(1, slug, () => "Previous paragraph");
     let wire!: Awaited<ReturnType<typeof stubChannelBlockYjs>>;
-    await openWorkingAgentsSpace(page, workingAgentsSpace(1, "connecting"), history, history[0]!.body, {
+    await openWorkingAgentsSpace(page, workingAgentsSpace(1, slug), history, history[0]!.body, {
       fixtures: async () => {
         wire = await stubChannelBlockYjs(page, {
-          channelId: E2E_CHANNEL.id, blockId: history[0]!.messageId, initialBody: history[0]!.body,
-          history, deferred: "slow-document",
+          channelId: E2E_CHANNEL.id,
+          blockId: history[0]!.messageId,
+          initialBody: history[0]!.body,
+          history,
+          ...(deferred ? { deferred } : {}),
         });
       },
     });
     await page.getByTestId("document-tail-trigger").click();
     const tail = page.getByTestId("document-tail-slot").locator('[contenteditable="true"]').first();
     await tail.click();
+    return { wire, tail };
+  }
+
+  test("Enter highlights a summon before sync, preserves it across prose edits, cancels on command edit and submits once", async ({ page }) => {
+    const { wire, tail } = await openTailWithYjs(page, "connecting", "slow-document");
     await expect(tail).toHaveAttribute("data-live-block-crdt", "connecting");
-    await page.keyboard.insertText("@antigravity 审查");
+    await page.keyboard.insertText("@antigravity");
     const hint = page.getByTestId("live-block-command-land-hint");
     const chip = tail.locator(".app-mention-summon-written");
     await expect(hint).toBeVisible();
@@ -36,19 +48,52 @@ test.describe("Track D2 Channel document Y.Doc CRDT client", () => {
     await expect(chip).toBeVisible();
     await expect(hint).toHaveCount(0);
     await expect(tail.locator("p")).toHaveCount(1);
-    await page.keyboard.insertText("修改");
+    // Continuing to a new paragraph and typing pure prose keeps the confirmed summon highlighted.
+    await page.keyboard.press("Enter");
+    await expect(tail.locator("p")).toHaveCount(2);
+    await page.keyboard.insertText("这是什么问题?");
+    await expect(chip).toBeVisible();
+    await expect(hint).toHaveCount(0);
+    // Adding another command cancels the unsent confirmation, and Enter from paragraph 2 re-confirms both.
+    await page.keyboard.insertText(" @codex");
+    await expect(hint).toBeVisible();
+    await expect(chip).toHaveCount(0);
+    await page.keyboard.press("Enter");
+    await expect(chip).toHaveCount(2);
+    await expect(hint).toHaveCount(0);
+    await page.keyboard.press("Enter");
+    await expect(tail.locator("p")).toHaveCount(3);
+    await expect(chip).toHaveCount(2);
+    expect(wire.flushPayloads).toEqual([]);
+    await releaseFixture(page, "slow-document");
+    await expect.poll(() => wire.flushedBodies).toEqual(["@antigravity\n\n这是什么问题? @codex"]);
+    expect(wire.flushPayloads).toMatchObject([{ reason: "shortcut", mode: "append", launch: true }]);
+    await expect(hint).toHaveCount(0);
+  });
+
+  test("Enter on a follow-up prose paragraph confirms an unlanded summon on an earlier paragraph", async ({ page }) => {
+    const { wire, tail } = await openTailWithYjs(page, "multiline");
+    await expect(tail).toHaveAttribute("data-live-block-crdt", "active");
+    await page.keyboard.insertText("placeholder");
+    await page.keyboard.press("Enter");
+    await page.keyboard.insertText("这是什么问题?");
+    await expect(tail.locator("p")).toHaveCount(2);
+    await page.keyboard.press("ArrowUp");
+    await page.keyboard.press("End");
+    for (let i = 0; i < "placeholder".length; i += 1) await page.keyboard.press("Backspace");
+    await page.keyboard.insertText("@antigravity");
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("End");
+    const hint = page.getByTestId("live-block-command-land-hint");
+    const chip = tail.locator(".app-mention-summon-written");
     await expect(hint).toBeVisible();
     await expect(chip).toHaveCount(0);
     await page.keyboard.press("Enter");
     await expect(chip).toBeVisible();
-    await page.keyboard.press("Enter");
-    await expect(tail.locator("p")).toHaveCount(2);
-    await expect(chip).toBeVisible();
-    expect(wire.flushPayloads).toEqual([]);
-    await releaseFixture(page, "slow-document");
-    await expect.poll(() => wire.flushedBodies).toEqual(["@antigravity 审查修改"]);
-    expect(wire.flushPayloads).toMatchObject([{ reason: "shortcut", mode: "append", launch: true }]);
     await expect(hint).toHaveCount(0);
+    await expect(tail.locator("p")).toHaveCount(2);
+    await expect.poll(() => wire.flushedBodies.at(-1)).toBe("@antigravity\n\n这是什么问题?");
+    expect(wire.flushPayloads.at(-1)).toMatchObject({ reason: "shortcut", mode: "edit" });
   });
 
   test("Enter highlights a live summon before its receipt and restores editing on rejection", async ({ page }) => {
