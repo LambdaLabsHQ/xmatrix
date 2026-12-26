@@ -81,6 +81,23 @@ export function messageSummons(body: string): boolean {
 }
 
 /**
+ * Whether an edit may require `runtime_new_work` (`FOR UPDATE` on the Channel row)
+ * in `prepareEditInvocationTargetsJson`, so callers take that lock up front before
+ * locking message rows and never upgrade a shared Channel lock (XMATRIX-HUB-KF).
+ */
+export function editRequiresRuntimeNewWorkLock(input: {
+  principalKind: "user" | "agent";
+  launch?: boolean;
+  invocationSelections?: unknown;
+  nextBody?: string | null;
+}): boolean {
+  if (input.principalKind !== "user") return false;
+  if (input.invocationSelections !== undefined) return true;
+  if (input.launch !== true || typeof input.nextBody !== "string") return false;
+  return input.nextBody.includes("@") || messageSummons(input.nextBody);
+}
+
+/**
  * Re-anchor previously authorized picker `selections` against an edited message body.
  * Matches exact selection text against operational spans in order (greedy earliest
  * non-overlapping match per surviving occurrence, verified through `agentInvocationSelectionWireOk`

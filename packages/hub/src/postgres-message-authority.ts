@@ -1480,19 +1480,35 @@ export async function postgresPrepareAndCommitDocumentPatchInTx(
 ): Promise<Record<string, unknown>> {
   const { commandId, requestDigest, spaceId, channelId, actor, messages } = context;
   const actorSnapshot = plainRecord(input.actorSnapshot);
+  // Lock the Channel and content counter FOR UPDATE before locking target messages
+  // so applyDocumentPatchBatchInTx never upgrades a shared Channel lock (XMATRIX-HUB-KF).
+  const lockedContentRevision = input.expectedContentRevision !== undefined && typeof messages.lockDocumentRevisionInTx === "function"
+    ? await messages.lockDocumentRevisionInTx(transaction, spaceId, channelId)
+    : undefined;
+  const channelCapability = input.expectedContentRevision === undefined && actor.kind === "user" && (
+    input.invocationSelections !== undefined
+    || (input.launch !== false && input.operations.some((op) => op.kind === "edit" && addedSummonTexts("", op.nextBody).length > 0))
+  ) ? "runtime_new_work" as const : undefined;
   const { preparedOps, candidateByMessageId } = await prepareDocumentPatchOperations(env, {
     spaceId, channelId, actor, operations: input.operations, ...(actorSnapshot ? { actorSnapshot } : {}),
     forceRecordBlockRevision: input.forceRecordBlockRevision,
     ...(input.launch !== undefined ? { launch: input.launch } : {}),
     ...(input.invocationSelections !== undefined ? { invocationSelections: input.invocationSelections } : {}),
-    loadCandidate: (messageId, family) => messages.mutationCandidateInTx(transaction, { spaceId, channelId, messageId, principal: actor, family, lock: true, includeDeleted: false }),
+    loadCandidate: (messageId, family) => messages.mutationCandidateInTx(transaction, {
+      spaceId, channelId, messageId, principal: actor, family, lock: true, includeDeleted: false,
+      ...(channelCapability ? { channelCapability } : {}),
+    }),
     ...(typeof messages.mutationCandidatesInTx === "function"
-      ? { loadCandidates: (entries) => messages.mutationCandidatesInTx(transaction, { spaceId, channelId, entries, principal: actor, lock: true }) }
+      ? { loadCandidates: (entries) => messages.mutationCandidatesInTx(transaction, {
+          spaceId, channelId, entries, principal: actor, lock: true,
+          ...(channelCapability ? { channelCapability } : {}),
+        }) }
       : {}),
   });
   const committed = await messages.applyDocumentPatchBatchInTx(transaction, {
     commandId, requestDigest, spaceId, channelId, principal: actor, operations: preparedOps,
     ...(input.expectedContentRevision !== undefined ? { expectedContentRevision: input.expectedContentRevision } : {}),
+    ...(lockedContentRevision !== undefined ? { lockedContentRevision } : {}),
     ...(input.settledClearProofOpIds ? { settledClearProofOpIds: input.settledClearProofOpIds } : {}),
     includeLiveRouting: true,
   });
