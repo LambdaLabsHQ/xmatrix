@@ -1,4 +1,12 @@
-import { FIRST_MESSAGE_LAUNCH_HOLD_LIMIT_MS, digestCanonicalCloneCborV1, parseConnectorInvocation, parseMessageInteraction, type SerializedMessageAsk } from "@xmatrix/protocol";
+import {
+  FIRST_MESSAGE_LAUNCH_HOLD_LIMIT_MS,
+  XMATRIX_AI_REPLY_MESSAGE_KIND,
+  digestCanonicalCloneCborV1,
+  hasXMatrixAiMention,
+  parseConnectorInvocation,
+  parseMessageInteraction,
+  type SerializedMessageAsk,
+} from "@xmatrix/protocol";
 import { runControlCommand } from "./control-command.js";
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
 import type { DatabasePlacementContext } from "./context.js";
@@ -12,7 +20,7 @@ import type { QueryResultRow } from "pg";
  * never becomes a new launch. In particular this does not resume stopped Agents. */
 function messageCanOfferAsk(body: string): boolean {
   const plan = parseMessageInteraction(body);
-  return !parseConnectorInvocation(body) && !plan.refused && !plan.stop && !plan.controls.length &&
+  return !parseConnectorInvocation(body) && !hasXMatrixAiMention(body) && !plan.refused && !plan.stop && !plan.controls.length &&
     !plan.reborn.length && !plan.handoff.length && !plan.launches.length && !plan.mentions.length;
 }
 
@@ -21,6 +29,10 @@ const RECEIVER_SQL = `EXISTS (SELECT 1 FROM data.instances i WHERE i.channel_id=
   AND (i.status IN ('online','busy','idle') OR i.rest_state IN ('sleeping','interrupted')))
   OR EXISTS (SELECT 1 FROM data.runs r WHERE r.channel_id=m.channel_id AND r.status IN ('starting','running'))
   OR m.agent_invocation_targets_json IS NOT NULL
+  OR EXISTS (SELECT 1 FROM data.messages ai_reply WHERE ai_reply.space_id=m.space_id
+    AND ai_reply.channel_id=m.channel_id AND ai_reply.message_kind='${XMATRIX_AI_REPLY_MESSAGE_KIND}'
+    AND ai_reply.message_id=left('xmatrix-ai:' || m.message_id, 200)
+    AND ai_reply.recalled_at IS NULL AND ai_reply.deleted_at IS NULL)
   OR EXISTS (SELECT 1 FROM data.message_attention a WHERE a.space_id=m.space_id AND a.channel_id=m.channel_id
     AND a.message_id=m.message_id AND a.subject_id LIKE 'user:%' AND a.kind IN ('mention','reply','broadcast'))`;
 
