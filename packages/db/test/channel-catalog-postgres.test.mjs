@@ -313,10 +313,17 @@ integration("Space listChannels: private page batching, family list, word search
   }
 });
 
-integration("channel catalog pages, resolves, lean startup, registered Instances, and concurrent creates against PostgreSQL", async () => {
+integration("channel catalog pages, resolves, lean startup, registered Instances, and concurrent creates against PostgreSQL", async (t) => {
   await seed();
   const db = makeDb({ connectTimeoutMs: 60_000, statementTimeoutMs: 10_000, transactionTimeoutMs: 20_000 });
   const catalogSession = db.openSession();
+  let catalogSessionClosed = false;
+  const closeCatalogSession = async () => {
+    if (catalogSessionClosed) return;
+    catalogSessionClosed = true;
+    await catalogSession.close();
+  };
+  t.after(closeCatalogSession);
   const repository = new PostgresChannelCatalogRepository(catalogSession, true);
   const base = { spaceId: "space-catalog", principal: USER1, filter: "all" };
 
@@ -337,8 +344,19 @@ integration("channel catalog pages, resolves, lean startup, registered Instances
 
   // Removing/recalling the tail block falls back to the previous still-visible block (never a recall tombstone).
   await withClient((c) => c.query(
-    `INSERT INTO data.messages (space_id,channel_id,message_id,timeline_sequence,author_kind,author_id,message_kind,sent_at,recalled_at,legacy_body,created_at,updated_at)
-     VALUES ('space-catalog','child','message-2-recalled',2,'agent','antigravity:103','xmatrix.message.text','2026-09-01T04:01:00.000Z','2026-09-01T04:02:00.000Z','removed','2026-09-01T04:01:00.000Z','2026-09-01T04:02:00.000Z')`,
+    `INSERT INTO data.messages SELECT (jsonb_populate_record(NULL::data.messages,
+       to_jsonb(source)||jsonb_build_object(
+         'message_id','message-2-recalled',
+         'search_rank_sequence','message-2-recalled',
+         'timeline_sequence',2,
+         'author_kind','agent',
+         'author_id','antigravity:103',
+         'sent_at','2026-09-01T04:01:00.000Z',
+         'recalled_at','2026-09-01T04:02:00.000Z',
+         'legacy_body','removed',
+         'updated_at','2026-09-01T04:02:00.000Z'
+       ))).*
+     FROM data.messages source WHERE source.message_id='message-1'`,
   ));
   const afterTailRecall = (await repository.page({ ...base, requestId: "flat-after-tail-recall", view: "flat", limit: 50 })).rows.find((r) => r.channel.id === "child").channel;
   assert.equal(afterTailRecall.headMessage?.messageId, "message-1");
@@ -393,7 +411,7 @@ integration("channel catalog pages, resolves, lean startup, registered Instances
   assert.deepEqual([deferredPage.counts, deferredPage.rows.length], [null, 50]);
   const countsOnly = await repository.page({ ...base, requestId: "counts-only", view: "flat", countsOnly: true });
   assert.deepEqual([countsOnly.rows.length, countsOnly.nextCursor, countsOnly.counts.active], [0, null, 60]);
-  await catalogSession.close();
+  await closeCatalogSession();
 
   // Lean startup resolve, full hydration, and live ACL revocation.
   const obs = [];
