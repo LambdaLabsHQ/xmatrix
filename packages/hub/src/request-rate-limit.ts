@@ -23,7 +23,12 @@ export type RateLimitClass = AllowanceClass;
  * Allowances on work the operator pays a provider for. They bound spend, not
  * traffic, so they are refused whatever `RATE_LIMIT_ENFORCED` says.
  */
-const ALWAYS_ENFORCED: ReadonlySet<RateLimitClass> = new Set(["jev_evaluate", "search_rerank", "doc_ai"]);
+const ALWAYS_ENFORCED: ReadonlySet<RateLimitClass> = new Set([
+  "jev_evaluate",
+  "search_rerank",
+  "doc_ai",
+  "doc_ai_setup",
+]);
 
 type AllowanceEnv = Pick<Env, "RELAY_REQUEST_ALLOWANCE" | "RATE_LIMIT_ENFORCED" | "XMATRIX_RUNTIME_LOCATION_HINT">;
 
