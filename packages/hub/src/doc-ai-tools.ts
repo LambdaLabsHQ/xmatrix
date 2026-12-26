@@ -11,10 +11,12 @@ import { pageSectionEditGate } from "@xmatrix/core-mbt";
 import {
   DOC_AI_TOOL_NAMES,
   MAX_SETTINGS_PER_CARD,
+  buildWorkerDispatchSpec,
   pageOutline,
   pageSection,
   parseHarnessInventory,
   replacePageSection,
+  sha256Hex,
   type AgentRegistrationSummary,
   type DocAiPageEditReceipt,
   type SettingsCardEntry,
@@ -26,9 +28,11 @@ import type { AuthUser } from "./auth";
 import { recordedRead } from "./index-routes-connector-call";
 import { createProductPage } from "./index-routes-pages";
 import { listOwnerMachineDaemons, machineRepository } from "./machines";
+import { reconcileMessageSummonsAfterAppend } from "./message-summon-reconcile";
 import { pageRepository, sessionCall, sessionPrincipal } from "./page-session-client";
 import { readDocumentExcerpt } from "./channel-document-window";
 import { dispatchProductMessageAppend } from "./product-message-append";
+import { dispatchRegistrationLaunchesAfterMessage } from "./registration-launch-dispatch";
 import { runPrincipalOf } from "./run-principal";
 import { requestCardAppend } from "./secret-request-card";
 import {
@@ -46,17 +50,43 @@ const MAX_PAGE_READ_CHARS = 48_000;
 const MAX_CHANNEL_READ_CHARS = 32_000;
 const MAX_TOOL_OUTPUT_CHARS = 48_000;
 
+export interface DocAiWorkerCandidate {
+  readonly displayName: string;
+  readonly harness: string;
+  readonly machineId: string;
+  readonly machineName: string;
+  readonly state: string;
+  readonly online: boolean;
+  readonly signedOut: boolean;
+  readonly routingReady: boolean;
+}
+
 export interface DocAiToolContext {
   readonly env: Env;
   readonly spaceId: string;
   readonly authUser: AuthUser;
   readonly activeChannelId?: string;
+  readonly sourceMessageId?: string;
   readonly allowedToolNames?: ReadonlySet<string>;
   /** Optional settings-card collaborators for deterministic testing (defaults to real Hub authorities). */
   readonly settingsCardPort?: {
     readonly channelInSpace?: (env: Env, spaceId: string, channelId: string) => Promise<boolean>;
     readonly domains?: SettingDomainResolvers;
     readonly append?: typeof appendHubCard;
+  };
+  /** Optional worker-dispatch collaborators for deterministic testing (defaults to real Hub authorities). */
+  readonly workerDispatchPort?: {
+    readonly channelInSpace?: (env: Env, spaceId: string, channelId: string) => Promise<boolean>;
+    readonly listWorkers?: (env: Env, actorUserId: string, spaceId: string) => Promise<readonly DocAiWorkerCandidate[]>;
+    readonly appendMessage?: typeof dispatchProductMessageAppend;
+    readonly launchMessage?: (input: {
+      readonly env: Env;
+      readonly channelId: string;
+      readonly messageId: string;
+      readonly body: string;
+      readonly actorUserId: string;
+      readonly declarationLine: string;
+    }) => Promise<{ readonly selectionCount: number; readonly rejected?: readonly { readonly code: string; readonly sourceMention?: string }[] }>;
   };
 }
 
@@ -110,6 +140,89 @@ async function assertChannelInSpace(env: Env, spaceId: string, channelId: string
   } catch {
     return false;
   }
+}
+
+async function inspectSpaceWorkers(
+  env: Env,
+  actorUserId: string,
+  spaceId: string,
+): Promise<{
+  readonly machines: Array<{
+    readonly machineId: string;
+    readonly name: string;
+    readonly online: boolean;
+    readonly harnesses: Array<{ readonly id: string; readonly login: string }>;
+  }>;
+  readonly workers: DocAiWorkerCandidate[];
+}> {
+  const [daemons, regPage] = await Promise.all([
+    listOwnerMachineDaemons(machineRepository(env), actorUserId).catch(() => []),
+    listAgentRegistrations(env, { actorUserId, spaceId, limit: 100 })
+      .catch(() => ({ registrations: [] as AgentRegistrationSummary[] })),
+  ]);
+  const daemonById = new Map(daemons.map((d) => [d.machineId, d]));
+  const signedOutKeys = new Set<string>();
+  const machines = daemons.map((daemon) => {
+    const machineId = String(daemon.machineId ?? "");
+    const name = typeof daemon.name === "string" && daemon.name ? daemon.name : machineId;
+    const metadata = daemon.metadata as Record<string, unknown> | undefined;
+    const harnesses = (parseHarnessInventory(metadata?.harnesses)?.items ?? []).map((item) => {
+      if (item.login === "signed_out") {
+        signedOutKeys.add(`${daemon.userId}\0${machineId}\0${item.id}`);
+      }
+      return { id: item.id, login: item.login ?? "unknown" };
+    });
+    return {
+      machineId,
+      name,
+      online: daemon.status === "online",
+      harnesses,
+    };
+  });
+  const workers: DocAiWorkerCandidate[] = (regPage.registrations as AgentRegistrationSummary[]).map((reg) => {
+    const ownedDaemon = daemonById.get(reg.key.machineId);
+    const ownedName = typeof ownedDaemon?.name === "string" && ownedDaemon.name ? ownedDaemon.name : "";
+    const signedOut = signedOutKeys.has(`${reg.key.ownerUserId}\0${reg.key.machineId}\0${reg.key.harness}`);
+    const online = ownedDaemon ? ownedDaemon.status === "online" : reg.routingReady === true;
+    return {
+      displayName: reg.displayName,
+      harness: reg.key.harness,
+      machineId: reg.key.machineId,
+      machineName: reg.machineName || ownedName || reg.key.machineId,
+      state: reg.state,
+      online,
+      signedOut,
+      routingReady: reg.routingReady === true,
+    };
+  });
+  return { machines, workers };
+}
+
+async function defaultLaunchDispatchedMessage(input: {
+  readonly env: Env;
+  readonly channelId: string;
+  readonly messageId: string;
+  readonly body: string;
+  readonly actorUserId: string;
+  readonly declarationLine: string;
+}): Promise<{ readonly selectionCount: number; readonly rejected?: readonly { readonly code: string; readonly sourceMention?: string }[] }> {
+  const durable = await reconcileMessageSummonsAfterAppend(input.env, {
+    channelId: input.channelId,
+    messageId: input.messageId,
+    senderKind: "user",
+  }).catch(() => null);
+  if (durable !== null) {
+    return { selectionCount: durable.selectionCount, rejected: durable.rejected };
+  }
+  const result = await dispatchRegistrationLaunchesAfterMessage({
+    env: input.env,
+    channelId: input.channelId,
+    messageId: input.messageId,
+    body: input.body,
+    actorUserId: input.actorUserId,
+    allowedSummonTexts: [input.declarationLine],
+  });
+  return { selectionCount: result.selectionCount, ...(result.rejected ? { rejected: result.rejected } : {}) };
 }
 
 // Bound the serialized JSON, including escaping. Keep the document tail
@@ -406,10 +519,8 @@ export function createHubDocAiToolExecutor(ctx: DocAiToolContext): DocAiToolExec
         }
 
         case "space_inspect_status": {
-          const [daemons, regPage, connections, pageTree] = await Promise.all([
-            listOwnerMachineDaemons(machineRepository(ctx.env), ctx.authUser.id).catch(() => []),
-            listAgentRegistrations(ctx.env, { actorUserId: ctx.authUser.id, spaceId: ctx.spaceId, limit: 100 })
-              .catch(() => ({ registrations: [] as AgentRegistrationSummary[] })),
+          const [{ machines, workers }, connections, pageTree] = await Promise.all([
+            inspectSpaceWorkers(ctx.env, ctx.authUser.id, ctx.spaceId),
             listAppConnections(ctx.env, { spaceId: ctx.spaceId, actorUserId: ctx.authUser.id }).catch(() => []),
             pageRepository(ctx.env).tree({
               requestId: crypto.randomUUID(),
@@ -417,24 +528,14 @@ export function createHubDocAiToolExecutor(ctx: DocAiToolContext): DocAiToolExec
               principal,
             }).catch(() => ({ pages: [] })),
           ]);
-          const machines = daemons.map((daemon) => {
-            const metadata = daemon.metadata as Record<string, unknown> | undefined;
-            const harnesses = (parseHarnessInventory(metadata?.harnesses)?.items ?? []).map((item) => ({
-              id: item.id,
-              login: item.login,
-            }));
-            return {
-              machineId: daemon.machineId,
-              name: daemon.name ?? daemon.machineId,
-              online: daemon.status === "online",
-              harnesses,
-            };
-          });
-          const agents = (regPage.registrations as AgentRegistrationSummary[]).map((reg) => ({
-            displayName: reg.displayName,
-            harness: reg.key.harness,
-            machineId: reg.key.machineId,
-            state: reg.state,
+          const agents = workers.map((w) => ({
+            displayName: w.displayName,
+            harness: w.harness,
+            machineId: w.machineId,
+            machineName: w.machineName,
+            state: w.state,
+            online: w.online,
+            routingReady: w.routingReady,
           }));
           const connectors = connections.map((item) => ({
             providerId: String(item.providerId ?? ""),
@@ -547,6 +648,181 @@ export function createHubDocAiToolExecutor(ctx: DocAiToolContext): DocAiToolExec
               readme: clipText(overview.readme, 12_000),
               documentPaths: overview.documents.map((doc) => doc.path),
               openIssues: overview.openIssues.slice(0, 20),
+            }),
+          };
+        }
+
+        case "dispatch_worker": {
+          const channelId = ctx.activeChannelId;
+          const checkChannel = ctx.workerDispatchPort?.channelInSpace ?? assertChannelInSpace;
+          if (!channelId || !(await checkChannel(ctx.env, ctx.spaceId, channelId))) {
+            return toolFailure("An active Channel in this Space is required to dispatch a Worker", "channel_required");
+          }
+          const prompt = reqString(args, "prompt", 4_000);
+          if (!prompt) return toolFailure("prompt is required (1 to 4000 characters)", "invalid_args");
+          const requestedHarness = optString(args, "harness", 32);
+          const requestedMachine = optString(args, "machine", 64);
+          const requestedModel = optString(args, "model", 80);
+          const requestedRepo = optString(args, "repo", 200);
+          const reason = optString(args, "reason", 300);
+
+          const workers = ctx.workerDispatchPort?.listWorkers
+            ? await ctx.workerDispatchPort.listWorkers(ctx.env, ctx.authUser.id, ctx.spaceId)
+            : (await inspectSpaceWorkers(ctx.env, ctx.authUser.id, ctx.spaceId)).workers;
+          const enabled = workers.filter((w) => w.state === "enabled" && !w.signedOut);
+          const summarizedWorkers = enabled.map((w) => ({
+            harness: w.harness,
+            displayName: w.displayName,
+            machineName: w.machineName,
+            online: w.online,
+            routingReady: w.routingReady,
+          }));
+          if (enabled.length === 0) {
+            return {
+              ok: true,
+              summary: "No enabled BYO Worker is available in this Space",
+              content: serializeResult({
+                ok: true,
+                dispatched: false,
+                code: "no_workers_available",
+                availableWorkers: [],
+                hint: "No enabled BYO Worker is registered in this Space. Offer BYO agent setup or Managed Cloud Sandbox once enabled.",
+              }),
+            };
+          }
+
+          let candidates = enabled;
+          if (requestedHarness) {
+            const lower = requestedHarness.toLowerCase();
+            if (lower === "xmatrix" || lower === "xmatrix-ai") {
+              return toolFailure(`Invalid worker harness \`${requestedHarness}\``, "invalid_args");
+            }
+            candidates = candidates.filter(
+              (w) => w.harness.toLowerCase() === lower || w.displayName.toLowerCase() === lower,
+            );
+          }
+          if (requestedMachine) {
+            const lower = requestedMachine.toLowerCase();
+            candidates = candidates.filter(
+              (w) => w.machineName.toLowerCase() === lower || w.machineId.toLowerCase() === lower,
+            );
+          }
+          const nonDispatched = (summary: string, code: string) => ({
+            ok: true as const,
+            summary,
+            content: serializeResult({
+              ok: true,
+              dispatched: false,
+              code,
+              requested: {
+                ...(requestedHarness ? { harness: requestedHarness } : {}),
+                ...(requestedMachine ? { machine: requestedMachine } : {}),
+              },
+              availableWorkers: summarizedWorkers,
+            }),
+          });
+          if (candidates.length === 0) {
+            return nonDispatched(
+              `No matching Worker for ${requestedHarness ?? "auto"}${requestedMachine ? ` on ${requestedMachine}` : ""}`,
+              "no_matching_worker",
+            );
+          }
+
+          const onlineCandidates = candidates
+            .filter((w) => w.online && w.routingReady)
+            .sort((a, b) => a.harness.localeCompare(b.harness) || a.machineName.localeCompare(b.machineName));
+          const fallbackOnline = onlineCandidates.length > 0
+            ? onlineCandidates
+            : candidates
+              .filter((w) => w.online)
+              .sort((a, b) => a.harness.localeCompare(b.harness) || a.machineName.localeCompare(b.machineName));
+          if (fallbackOnline.length === 0) {
+            return nonDispatched("Matching Worker machine(s) are currently offline", "workers_offline");
+          }
+
+          const selected = fallbackOnline[0]!;
+          const spec = buildWorkerDispatchSpec({
+            harness: selected.harness,
+            // Only pin machine when explicitly requested; otherwise let Hub's joint scheduler pick the best online machine.
+            ...(requestedMachine ? { machine: selected.machineName } : {}),
+            ...(requestedModel ? { model: requestedModel } : {}),
+            ...(requestedRepo ? { repo: requestedRepo } : {}),
+            prompt,
+          });
+          if (typeof spec === "string") return toolFailure(spec, "invalid_args");
+
+          const digest = (await sha256Hex(
+            `${channelId}\0${ctx.sourceMessageId ?? ctx.authUser.id}\0${spec.declarationLine}\0${spec.prompt}`,
+          )).slice(0, 24);
+          const messageId = `xmatrix-dispatch:${digest}`;
+          const commandId = `product:xmatrix-dispatch:${digest}`;
+          const senderLabel = ctx.authUser.name || ctx.authUser.email || ctx.authUser.id;
+          const append = ctx.workerDispatchPort?.appendMessage ?? dispatchProductMessageAppend;
+          const response = await append(ctx.env, channelId, {
+            commandId,
+            messageId,
+            channelId,
+            body: spec.body,
+            ...(ctx.sourceMessageId ? { underMessageId: ctx.sourceMessageId } : {}),
+            principal: { kind: "user", id: ctx.authUser.id },
+            senderSnapshot: {
+              identityId: `user:${ctx.authUser.id}`,
+              kind: "user",
+              userId: ctx.authUser.id,
+              email: ctx.authUser.email,
+              label: senderLabel,
+              name: senderLabel,
+            },
+            residual: {
+              launch: true,
+              appMetadata: {
+                xmatrixAiWorkerDispatch: true,
+                sourceTool: "dispatch_worker",
+                targetHarness: spec.harness,
+                ...(spec.machine ? { targetMachine: spec.machine } : {}),
+                ...(reason ? { reason } : {}),
+              },
+              ...(ctx.sourceMessageId ? { replyToMessageId: ctx.sourceMessageId } : {}),
+            },
+          });
+          const receiptBase = {
+            ok: true,
+            channelId,
+            messageId,
+            harness: spec.harness,
+            ...(spec.machine ? { machine: spec.machine } : {}),
+            declarationLine: spec.declarationLine,
+          };
+          if (response.status === 409) {
+            return {
+              ok: true,
+              summary: `Worker @${spec.harness} already dispatched for this request`,
+              content: serializeResult({ ...receiptBase, dispatched: true, deduplicated: true }),
+            };
+          }
+          if (!response.ok) {
+            return toolFailure(`Worker handoff append failed (${response.status})`, "dispatch_append_failed");
+          }
+
+          const launch = ctx.workerDispatchPort?.launchMessage ?? defaultLaunchDispatchedMessage;
+          const launched = await launch({
+            env: ctx.env,
+            channelId,
+            messageId,
+            body: spec.body,
+            actorUserId: ctx.authUser.id,
+            declarationLine: spec.declarationLine,
+          });
+          return {
+            ok: true,
+            summary: launched.selectionCount > 0
+              ? `Dispatched @${spec.harness}${spec.machine ? ` on ${spec.machine}` : ""}`
+              : `Posted handoff for @${spec.harness}, but scheduler rejected launch`,
+            content: serializeResult({
+              ...receiptBase,
+              dispatched: launched.selectionCount > 0,
+              selectionCount: launched.selectionCount,
+              ...(launched.rejected?.length ? { rejected: launched.rejected } : {}),
             }),
           };
         }

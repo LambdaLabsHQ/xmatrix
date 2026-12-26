@@ -532,7 +532,112 @@ export const DOC_AI_TOOL_DEFINITIONS: readonly DocAiGatewayToolDefinition[] = [
       additionalProperties: false,
     },
   },
+  {
+    name: "dispatch_worker",
+    description:
+      "Hand off a heavy coding, debugging, or multi-step execution task in the current Channel to an available Worker AI via the Space's deterministic scheduler. " +
+      "Never call this for light Q&A, setup guidance, or simple page/repo reads. If no enabled online Worker is available, returns a structured status so you can guide the user instead.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        prompt: { type: "string", minLength: 1, maxLength: 4000 },
+        harness: { type: "string", minLength: 1, maxLength: 32 },
+        machine: { type: "string", minLength: 1, maxLength: 64 },
+        model: { type: "string", minLength: 1, maxLength: 80 },
+        repo: { type: "string", minLength: 3, maxLength: 200 },
+        reason: { type: "string", maxLength: 300 },
+      },
+      required: ["prompt"],
+      additionalProperties: false,
+    },
+  },
 ];
+
+const WORKER_HARNESS_RE = /^[a-z][a-z0-9_-]{0,31}$/iu;
+const WORKER_MACHINE_RE = /^[A-Za-z0-9._-]{1,64}$/u;
+const WORKER_MODEL_RE = /^[A-Za-z0-9._:/-]{1,80}$/u;
+const WORKER_REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/u;
+const FORBIDDEN_DISPATCH_HARNESSES = new Set(["xmatrix", "xmatrix-ai"]);
+
+export interface ValidatedWorkerDispatchSpec {
+  readonly harness: string;
+  readonly machine?: string;
+  readonly model?: string;
+  readonly repo?: string;
+  readonly prompt: string;
+  readonly declarationLine: string;
+  readonly body: string;
+}
+
+/** Validates and formats a single-target Worker handoff declaration, rejecting self-recursion or directive injection. */
+export function buildWorkerDispatchSpec(input: {
+  readonly harness: string;
+  readonly machine?: string;
+  readonly model?: string;
+  readonly repo?: string;
+  readonly prompt: string;
+}): ValidatedWorkerDispatchSpec | string {
+  const harness = input.harness.trim().toLowerCase();
+  if (!WORKER_HARNESS_RE.test(harness) || FORBIDDEN_DISPATCH_HARNESSES.has(harness)) {
+    return `Invalid worker harness \`${input.harness}\``;
+  }
+  const machine = input.machine?.trim();
+  if (machine && !WORKER_MACHINE_RE.test(machine)) {
+    return `Invalid worker machine \`${input.machine}\``;
+  }
+  const model = input.model?.trim();
+  if (model && !WORKER_MODEL_RE.test(model)) {
+    return `Invalid worker model \`${input.model}\``;
+  }
+  const repo = input.repo?.trim();
+  if (repo && !WORKER_REPO_RE.test(repo)) {
+    return `Invalid repository \`${input.repo}\` (expected owner/repo)`;
+  }
+  const prompt = input.prompt.trim();
+  if (!prompt || prompt.length > 4_000) {
+    return "prompt must be 1 to 4000 characters";
+  }
+  // Neutralize any operational @mentions inside `prompt` so only the validated
+  // top-line declaration can trigger a Worker launch (prevents multi-summon injection).
+  const safePrompt = neutralizeOperationalMentions(prompt);
+  const parts = [`@${harness}`];
+  if (machine) parts.push(`machine:${machine}`);
+  if (model) parts.push(`model:${model}`);
+  if (repo) parts.push(`repo:${repo}`);
+  const declarationLine = parts.join(" ");
+  return {
+    harness,
+    ...(machine ? { machine } : {}),
+    ...(model ? { model } : {}),
+    ...(repo ? { repo } : {}),
+    prompt: safePrompt,
+    declarationLine,
+    body: `${declarationLine}\n${safePrompt}`,
+  };
+}
+
+const RAW_MENTION_RE = /(?<![A-Za-z0-9._%+-])[@＠][A-Za-z0-9_][A-Za-z0-9_:-]*/gu;
+
+function neutralizeOperationalMentions(text: string): string {
+  if (!text.includes("@") && !text.includes("＠")) return text;
+  const matches: Array<{ start: number; end: number }> = [];
+  RAW_MENTION_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = RAW_MENTION_RE.exec(text)) !== null) {
+    matches.push({ start: match.index, end: match.index + match[0].length });
+  }
+  const operational = filterOperationalMentions(text, matches);
+  if (operational.length === 0) return text;
+  let result = "";
+  let cursor = 0;
+  for (const span of operational) {
+    result += text.slice(cursor, span.start);
+    result += `\`${text.slice(span.start, span.end)}\``;
+    cursor = span.end;
+  }
+  result += text.slice(cursor);
+  return result;
+}
 
 export const DOC_AI_TOOL_NAMES: ReadonlySet<string> = new Set(
   DOC_AI_TOOL_DEFINITIONS.map((tool) => tool.name),
