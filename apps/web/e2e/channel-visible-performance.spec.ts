@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "./fixtures";
-import { assertSwitchVisible, buildChannelRow, buildSwitchBundle, buildSwitchMessages, deferAllChannelReads, openWithPendingMemory, recordSwitchTiming } from "./memory-switch-fixtures";
+import { assertSwitchVisible, buildChannelRow, buildSwitchBundle, buildSwitchMessages, completedSwitchTiming, deferAllChannelReads, openWithPendingMemory, recordSwitchTiming } from "./memory-switch-fixtures";
 import { paintedTimelineFrames, recordPaintedTimelineFrames } from "./painted-timeline-frames";
 import {
   E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_NOW, E2E_SPACE, E2E_USER_SENDER,
@@ -167,6 +167,7 @@ for (const [scenario, description] of [
       await page.waitForTimeout(30);
       await releaseFixture(page, "racing-batch");
       await row.evaluate(el => {
+        if (!(el instanceof HTMLElement)) throw new Error("Expected an HTML sidebar row");
         return new Promise<void>(resolve => requestAnimationFrame(() => {
           el.dispatchEvent(new PointerEvent("pointerup", { pointerType: "touch", bubbles: true }));
           el.click();
@@ -217,11 +218,11 @@ for (const [scenario, description] of [
     const message = page.locator(`[id="message:${target.id}"]`);
     await expect(message).toBeVisible({ timeout: 3000 });
     await expect(message).toBeInViewport();
-    await expect.poll(() => fixtureRequestBodies(page, "sample-timing")).toHaveLength(stalled ? 2 : 1);
-    const timing = (await fixtureRequestBodies(page, "sample-timing")).at(-1);
-    if (stalled) expect(timing!.visibleMs).toBeGreaterThanOrEqual(1000);
-    expect(timing!.messagesMs).toBeGreaterThan(0);
-    expect(timing!.messagesMs).toBeLessThanOrEqual(timing!.visibleMs as number);
+    const { timing, wait } = await completedSwitchTiming(page);
+    expect(Boolean(wait)).toBe(stalled);
+    if (stalled) expect(timing.visibleMs).toBeGreaterThanOrEqual(1000);
+    expect(timing.messagesMs).toBeGreaterThan(0);
+    expect(timing.messagesMs).toBeLessThanOrEqual(timing.visibleMs);
     await releaseFixture(page, "held-open");
   });
 }
@@ -304,6 +305,10 @@ test("a stalled Memory bundle does not hold back independent reads or lose its c
   await releaseFixture(page, "open-bundle-b");
   await assertSwitchVisible(page, id, text);
   await assertNoReplacementOpen(page, id);
+  const { timing, wait } = await completedSwitchTiming(page);
+  expect(wait?.stage).toBe("context");
+  expect(timing.visibleMs).toBeGreaterThanOrEqual(1000);
+  expect(timing.messagesMs).toBe(0);
 });
 
 async function clickAndVerifyWarmFrame(page: Page, id: string, text: string) {
@@ -708,13 +713,13 @@ test("an uncached miss whose bare WS messages arrive before /open settles does n
   await recordSwitchTiming(page);
   await fixtureRule(page, { id: "miss-tails", pattern: "**/api/xmatrix/channels/tails", responder: { kind: "static", json: { tails: [] } } });
   await stubEmptyBaseOpen(page, "miss-base-open", base);
-
-  await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
-  await expect(page.getByText("No messages yet.", { exact: true })).toBeVisible();
   await fixtureRule(page, {
     id: "miss-target-open", pattern: "**/api/xmatrix/channels/open",
     responder: { kind: "deferred", forChannelId: id, json: { history, openBundle: bundle } },
   });
+  await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
+  await expect(page.getByText("No messages yet.", { exact: true })).toBeVisible();
+  expect(await fixtureRequests(page, "miss-target-open")).toHaveLength(0);
   await deferAllChannelReads(page, id, { allowOpen: true });
   await page.locator(`[data-channel-row-id="${id}"]`).click();
   await expect.poll(() => fixtureRequests(page, "miss-target-open"), { timeout: 3000 }).toHaveLength(1);

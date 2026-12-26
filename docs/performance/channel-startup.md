@@ -885,7 +885,11 @@ cases plus a complete hit, pending bundle and cold open for each shape.
 For hits, check the first active frame even if it contains no rows. Check
 the reported path, first painted body, Memory and edit visibility, movement
 above one pixel, disappearing rows, overlap and duplicate initial reads.
-Separate older-page and cursor reads. The synthetic ceiling is 250 ms plus
+Separate older-page and cursor reads. Each completed visit requires one
+`visibleMs` report and permits at most one `waitingMs` checkpoint in either
+order. The probe logs both alongside message readiness and the measured
+first paint. Only the measured paint determines the elapsed-time check.
+The synthetic ceiling is 250 ms plus
 the fixture delay (0, 50 or 500 ms). Report observed times including delays.
 A small paired run can expose a broken contract. Repeat a suspected timing
 regression with at least 30 interleaved pairs before attributing it to a version.
