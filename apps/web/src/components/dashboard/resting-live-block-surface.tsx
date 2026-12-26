@@ -1,6 +1,8 @@
 "use client";
 
-import { activatesDocumentLink, startLinkSelection } from "../document/document-link";
+import {
+  activatesDocumentLink, isExternalDocumentLinkProtocol, isOpenableDocumentLinkProtocol, startLinkSelection,
+} from "../document/document-link";
 import {
   useEffect,
   useLayoutEffect,
@@ -715,9 +717,11 @@ export function RestingLiveBlockSurface({
         onPromote({ kind: "coords", left: event.clientX, top: event.clientY });
         return;
       }
-      if (!["http:", "https:", "mailto:", "tel:"].includes(anchor.protocol)) return;
+      if (!isOpenableDocumentLinkProtocol(anchor.protocol)) return;
       if (onOpenInternalAppLink?.(anchor.href)) return;
-      window.open(anchor.href, "_blank", "noopener,noreferrer");
+      if (isExternalDocumentLinkProtocol(anchor.protocol)) {
+        window.open(anchor.href, "_blank", "noopener,noreferrer");
+      }
       return;
     }
 

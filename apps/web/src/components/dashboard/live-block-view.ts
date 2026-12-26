@@ -1,6 +1,6 @@
 "use client";
 
-import { activatesDocumentLink, reserveLinkPress } from "../document/document-link";
+import { activatesDocumentLink, isExternalDocumentLinkProtocol, reserveLinkPress } from "../document/document-link";
 import { channelEditFocusPreventScroll, liveMediaCanRevokeLocalUrl } from "@xmatrix/core-mbt";
 import { hasIncompleteAgentDeclaration, pendingBlockCommands, type ChannelAttachment } from "@xmatrix/protocol";
 import { pageSchema, preserveLiveEmptyParagraphs } from "@xmatrix/protocol/page-document";
@@ -724,9 +724,11 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
         if (action === "blur_cross_doc") { event.preventDefault(); event.stopPropagation(); clearPointerDownEditIntent(clickedView.dom.ownerDocument); clickedView.dom.blur(); return true; }
         if (action === "ignore") return false;
         event.preventDefault();
-        if (action === "open_link" && anchor && (!clickedView.editable || activatesDocumentLink(event))
-          && !propsRef.current.onOpenInternalAppLink?.(anchor.href)) {
-          window.open(anchor.href, "_blank", "noopener,noreferrer");
+        if (action === "open_link" && anchor && (!clickedView.editable || activatesDocumentLink(event))) {
+          if (!propsRef.current.onOpenInternalAppLink?.(anchor.href)
+            && isExternalDocumentLinkProtocol(anchor.protocol)) {
+            window.open(anchor.href, "_blank", "noopener,noreferrer");
+          }
         }
         return true;
       },
