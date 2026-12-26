@@ -473,7 +473,7 @@ pub async fn cmd_channel_doc(
             );
             if mid.is_some() && pos.is_none() {
                 return Err(CliError::Http(
-                    "--before-message-id requires --before-position".into(),
+                    "--before-block-id requires --before-position".into(),
                 ));
             }
             let route = document_read_route(

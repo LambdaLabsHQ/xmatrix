@@ -863,7 +863,7 @@ mod tests {
                 CliError::Http("principal cannot access this channel".into()),
                 false,
             ),
-            (CliError::Launch("A message needs a body".into()), false),
+            (CliError::Launch("Supply block text".into()), false),
         ] {
             assert_eq!(agent_send_may_use_run_token(&err), expected);
         }

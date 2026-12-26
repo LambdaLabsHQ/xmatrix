@@ -34,7 +34,7 @@ The marker-native Channel contract (`channel-contract-marked.md` and
 `channel-turn-marked.md`) is delivered as named texts rather than replacing
 `channel-contract.md` and `channel-turn.md`, because those base fields still
 reach older CLI releases and the PTY backend, which cannot read marked text
-and would drop `⟦doc …⟧` replies silently. For every runtime that reads text
+and would drop `⟦doc …⟧` replies silently. The PTY contract uses document reads and window-bound writes. For every runtime that reads text
 (`runtime_say_marker`), the wrapper selects `channel-contract-marked` and
 `channel-turn-marked`, retiring `xmatrix send`, `xmatrix channel edit-message`,
 and `xmatrix confirm|choose|ask` from Agent prompts; those retired CLI commands
@@ -47,7 +47,7 @@ Unknown placeholders remain literal. Standalone CLI and old-Hub launches use a
 compiled copy of these same files. Unsupported or malformed supplied bundles
 fail launch; they never silently fall back. Legacy daemons ignore the additive
 field and keep their compiled prompts until upgraded. Already-running sessions
-retain their launch text; ordinary Channel messages no longer repeat the full
+retain their launch text; ordinary Channel updates no longer repeat the full
 contract. No separate prompt version service or Page-based publisher exists.
 
 The daemon passes the validated bundle as `XMATRIX_HUB_BOOTSTRAP_PROMPTS`,

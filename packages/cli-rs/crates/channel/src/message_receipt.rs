@@ -14,7 +14,7 @@ pub(crate) fn validated_message_id(value: &str) -> Result<&str> {
             .all(|b| b.is_ascii_alphanumeric() || b"._:-".contains(&b))
     {
         return Err(CliError::Relay(
-            "Message ID must contain 1–160 letters, digits, dots, colons, underscores or hyphens"
+            "Block ID must contain 1–160 letters, digits, dots, colons, underscores or hyphens"
                 .into(),
         ));
     }
@@ -54,7 +54,7 @@ enum Outcome {
 impl Receipt {
     fn validate(&self, channel: &str, message: &str) -> Result<()> {
         if self.schema_version != 1 || self.channel_id != channel || self.message_id != message {
-            return Err(CliError::Relay("Message receipt scope is invalid".into()));
+            return Err(CliError::Relay("Block receipt scope is invalid".into()));
         }
         if let Outcome::Committed {
             sequence,
@@ -67,9 +67,7 @@ impl Receipt {
                 || !matches!(sender.kind.as_str(), "user" | "agent")
                 || sender.id.is_empty())
         {
-            return Err(CliError::Relay(
-                "Message receipt evidence is invalid".into(),
-            ));
+            return Err(CliError::Relay("Block receipt evidence is invalid".into()));
         }
         Ok(())
     }
@@ -101,17 +99,17 @@ pub async fn cmd_message_receipt(
     })
     .await
     .map_err(|_| {
-        CliError::Relay("Message receipt lookup timed out; commit status remains unknown".into())
+        CliError::Relay("Block receipt lookup timed out; commit status remains unknown".into())
     })??;
     emit_json_or(json, &receipt, || match receipt.outcome {
         Outcome::Committed { sequence, .. } => println!(
-            "Message {message_id} was committed (sequence {sequence}). This receipt confirms message publication only."
+            "Block {message_id} was saved (sequence {sequence}). This confirms only the document write."
         ),
         Outcome::NotFound => println!(
-            "No commit observed for message {message_id}. An in-flight append may still commit; retain this ID."
+            "No commit observed for block {message_id}. A pending write may still succeed. Keep this ID."
         ),
         Outcome::ReceiptUnavailable => println!(
-            "Commit status for message {message_id} is unknown because its original receipt is unavailable. Do not resend with a new ID."
+            "Commit status for block {message_id} is unknown because its original receipt is unavailable. Do not retry with a new ID."
         ),
     })
 }

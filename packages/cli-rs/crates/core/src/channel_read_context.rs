@@ -33,7 +33,7 @@ pub fn render_channel_read_context(
     if let Some(summary) = summary.filter(|v| !v.trim().is_empty()) {
         let written = source.map(summary_source_label).unwrap_or_default();
         output.push_str(&format!(
-            "\nSummary ({written}derived; may lag recent messages; where it contradicts the transcript or the thread list below, they win):\n"
+            "\nSummary ({written}derived; may lag recent edits; the current document and thread list take precedence):\n"
         ));
         for line in summary.lines() {
             output.push_str(&format!("  {}\n", line.replace('<', "&lt;")));
@@ -60,7 +60,7 @@ fn push_opened_threads(output: &mut String, threads: &[OpenedChannelThread]) {
     if threads.is_empty() {
         return;
     }
-    output.push_str("\nOpened threads (root message → thread Channel; continue thread-specific work there). Every root message listed here has been picked up, so never report it as unclaimed:\n");
+    output.push_str("\nOpened threads (root block → thread Channel; continue thread-specific work there). Every root block listed here has been picked up, so never report it as unclaimed:\n");
     for thread in threads {
         let value = serde_json::to_string(thread).expect("thread fields serialize");
         output.push_str(&format!("  {}\n", value.replace('<', "\\u003c")));
@@ -102,7 +102,7 @@ mod tests {
 
         let out = render_channel_read_context(Some("four items unclaimed"), None, &threads[..1]);
         for needle in [
-            "where it contradicts the transcript or the thread list below, they win",
+            "the current document and thread list take precedence",
             "never report it as unclaimed",
             "\"channelId\":\"thread-a\"",
         ] {
@@ -116,6 +116,6 @@ mod tests {
         }))
         .unwrap();
         let attr = render_channel_read_context(Some("summary"), Some(&source), &[]);
-        assert!(attr.contains("Summary (by claude through #65 at 2026-10-02T08:57:23.000Z; derived; may lag recent messages;"));
+        assert!(attr.contains("Summary (by claude through #65 at 2026-10-02T08:57:23.000Z; derived; may lag recent edits;"));
     }
 }

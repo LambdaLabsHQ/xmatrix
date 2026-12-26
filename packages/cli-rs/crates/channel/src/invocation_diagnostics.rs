@@ -200,7 +200,7 @@ async fn load(
     let run_mode = force_run || target.starts_with("run:");
     if run_mode && message.is_some() {
         return Err(CliError::Relay(
-            "--message applies to Channel diagnosis only".into(),
+            "--block applies to Channel diagnosis only".into(),
         ));
     }
     let ch_id = if run_mode {
@@ -324,7 +324,7 @@ async fn load(
         }
     }
     Err(CliError::Relay(
-        "Diagnostic pagination exceeded its bound; use --message or --run".into(),
+        "Diagnostic pagination exceeded its bound; use --block or --run".into(),
     ))
 }
 
@@ -410,14 +410,11 @@ fn print_report(report: &Report) {
     );
     if report.selection.kind == "recent-messages" {
         let hint = if report.selection.has_older_messages {
-            " (use --message or a Run ID for older invocations)"
+            " (use --block or a Run ID for older invocations)"
         } else {
             ""
         };
-        println!(
-            "Selection: latest {} messages{hint}",
-            report.selection.limit
-        );
+        println!("Selection: latest {} blocks{hint}", report.selection.limit);
     }
     if let Some(run) = &report.run {
         println!("Run: {}", safe(&run.run_id));
@@ -432,7 +429,7 @@ fn print_report(report: &Report) {
         println!("\n@{} · launch record: {}", safe(who), safe(&l.state));
         kvs(&[
             ("Launch", Some(&l.launch_id)),
-            ("Source message", Some(&l.source_message_id)),
+            ("Source block", Some(&l.source_message_id)),
         ]);
         timeline(&[
             ("prepared", l.prepared_at.as_deref()),
@@ -473,7 +470,7 @@ fn print_report(report: &Report) {
         );
         kvs(&[
             ("Run", Some(&c.run_id)),
-            ("Source message", Some(&c.source_message_id)),
+            ("Source block", Some(&c.source_message_id)),
         ]);
         let created = c
             .run_created_at
@@ -517,7 +514,7 @@ fn print_report(report: &Report) {
             safe(&t.resolution)
         );
         kvs(&[
-            ("Source message", Some(&t.source_message_id)),
+            ("Source block", Some(&t.source_message_id)),
             ("Original Run", t.run_id.as_deref()),
         ]);
     }
@@ -529,7 +526,7 @@ fn print_report(report: &Report) {
         );
         kvs(&[("Run", Some(&e.run_id)), ("Instance", Some(&e.instance_id))]);
         println!(
-            "  Source message: {} (version {})",
+            "  Source block: {} (version {})",
             safe(&e.source_message_id),
             e.source_entity_version
         );

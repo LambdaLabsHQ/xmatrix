@@ -663,9 +663,9 @@ pub async fn execute_marked_control_with_version(
         MarkedControl::MoveMessage { message_id, target } => {
             let base = format!("/messages/{}/move", enc(message_id));
             let (suffix, mut payload, summary) = match target {
-                MoveTarget::After(a) => (base, json!({ "afterMessageId": a }), format!("moved message {message_id} after {a}")),
-                MoveTarget::Under(a) => (base, json!({ "underMessageId": a }), format!("moved message {message_id} under {a}")),
-                MoveTarget::Revert => (format!("{base}/revert"), json!({}), format!("reverted move of message {message_id}")),
+                MoveTarget::After(a) => (base, json!({ "afterMessageId": a }), format!("moved block {message_id} after {a}")),
+                MoveTarget::Under(a) => (base, json!({ "underMessageId": a }), format!("moved block {message_id} under {a}")),
+                MoveTarget::Revert => (format!("{base}/revert"), json!({}), format!("reverted move of block {message_id}")),
             };
             if let Some(v) = version {
                 payload["expectedEntityVersion"] = json!(v);
@@ -675,8 +675,8 @@ pub async fn execute_marked_control_with_version(
         MarkedControl::DeleteMessage { message_id, channel, permanent } => {
             let ver = version.map(|v| v.to_string());
             let suffix = with_query(&format!("/messages/{}", enc(message_id)), &[("permanent", permanent.then_some("true")), ("expectedEntityVersion", ver.as_deref())]);
-            let verb = if *permanent { "deleted" } else { "recalled" };
-            rpc.ch_summary(rpc.target_channel(channel), &suffix, Method::DELETE, None, format!("{verb} message {message_id}")).await
+            let verb = if *permanent { "permanently deleted" } else { "removed" };
+            rpc.ch_summary(rpc.target_channel(channel), &suffix, Method::DELETE, None, format!("{verb} block {message_id}")).await
         }
         MarkedControl::ReactMessage { message_id, emoji, channel } => {
             rpc.ch_summary(rpc.target_channel(channel), &format!("/messages/{}/reactions", enc(message_id)), Method::POST, Some(json!({ "emoji": emoji })), format!("reacted {emoji} on {message_id}")).await
@@ -957,7 +957,7 @@ mod tests {
                 .await;
         server.join().unwrap();
         for (i, want) in [
-            (0, "deleted message m-7"),
+            (0, "permanently deleted block m-7"),
             (1, "reacted 👍 on m-7"),
             (2, "cancelled request r1234567"),
             (

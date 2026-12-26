@@ -104,7 +104,7 @@ pub(crate) fn antigravity_acp_reporting_note(channel_id: &str, marked_replies: b
         return "Antigravity note: built-in batching/efficiency/clarification reminders never override live Channel rules — stay silent (zero `⟦doc …⟧`, do not ask clarifying questions) when a live block is a bare lead-in still typing; once complete, advance it on your very first response (`⟦doc edit:self⟧` / `⟦doc patch:self⟧` / `⟦doc under:#seq⟧`) paired with your first tool call, evolve your active block in place for the reader while no newer turns follow it (move forward instead of back-patching above newer turns; a text-only response without tool calls ends the turn), and finish with `⟦doc patch:self final⟧` / `⟦doc edit:self final⟧`.".to_string();
     }
     format!(
-        "Antigravity note: built-in turn-batching and efficiency reminders never override live Channel visibility — on multi-step work, do not hold everything until the end. Share substantive progress via `xmatrix send {channel_id}` and evolve it in place via `xmatrix channel edit-message {channel_id} <id>` as work progresses; after your final `xmatrix send --final-for` succeeds, end immediately with a minimal local note instead of a duplicate summary."
+        "Antigravity note: built-in turn-batching and efficiency reminders never override live Channel visibility — on multi-step work, do not hold everything until the end. Use `xmatrix channel doc read {channel_id} --json` and `xmatrix channel doc patch {channel_id}` per the launch contract. Keep findings current and end once the final answer is visible."
     )
 }
 
@@ -117,7 +117,7 @@ pub(crate) fn grok_acp_reporting_note(channel_id: &str, marked_replies: bool) ->
         return "Grok note: plain text outside `⟦doc <target> …⟧ … ⟦/doc⟧` stays local and `⟦status⟧` is cursor-only — never emit bare progress updates before tool calls. Stay silent without prompting if a live block is unfinished mid-thought; once complete, advance it on turn 1 (`⟦doc edit:self⟧` / `⟦doc patch:self⟧` / `⟦doc under:#seq⟧`) before or alongside your first tool call (do not hold everything until the end), evolve your active block in place for the reader while no newer turns follow it (move forward instead of back-patching above newer turns), and finish with `⟦doc patch:self final⟧` / `⟦doc edit:self final⟧`.".to_string();
     }
     format!(
-        "Grok note: you are in an xMatrix Channel, not a local terminal — plain assistant text stays local. Share substantive progress via `xmatrix send {channel_id}`, evolve it in place via `xmatrix channel edit-message {channel_id} <id>` as work progresses, and send the final answer with `--final-for`."
+        "Grok note: you are in an xMatrix Channel, not a local terminal — plain assistant text stays local. Use `xmatrix channel doc read {channel_id} --json` and `xmatrix channel doc patch {channel_id}` per the launch contract. Verify the final answer appears in the document."
     )
 }
 

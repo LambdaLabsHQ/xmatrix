@@ -137,23 +137,28 @@ pub enum Commands {
     },
     /// Check Hub connectivity
     Status,
-    /// Read invocation diagnostics without restarting or sending a message
+    /// Read invocation diagnostics without restarting or changing the document
     Diagnose {
         /// Channel URL/ID, or a Run ID beginning with run:
         target: String,
         /// Interpret a non-prefixed ID as a Run ID
         #[arg(long)]
         run: bool,
-        /// Number of recent messages to inspect for a Channel
+        /// Number of recent blocks to inspect for a Channel
         #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u16).range(1..=100))]
         limit: u16,
-        /// Inspect one exact source message instead of a recent window
-        #[arg(long, conflicts_with = "run")]
+        /// Inspect one source block by ID
+        #[arg(
+            long = "block",
+            alias = "message",
+            value_name = "BLOCK_ID",
+            conflicts_with = "run"
+        )]
         message: Option<String>,
-        /// Read one sent message's commit receipt instead of invocation progress
+        /// Read the commit receipt for a block write by ID
         #[arg(long, conflicts_with_all = ["run", "message"])]
         receipt: Option<String>,
-        /// List decision records, or read one exact record; requires --message
+        /// List decision records, or read one exact record; requires --block
         #[arg(long, num_args = 0..=1, default_missing_value = "", requires = "message", conflicts_with_all = ["run", "receipt"])]
         decision_evidence: Option<String>,
         /// Print a safe, structured diagnostic report
@@ -206,15 +211,15 @@ pub enum Commands {
         #[command(subcommand)]
         command: AgentCommand,
     },
-    /// List workspace channels, most recently active first; `--find <words>` finds a conversation by title and summary
+    /// List workspace channels, most recently active first; `--find <words>` finds a Channel by title and summary
     Channels {
         /// Filter by space ID
         #[arg(long)]
         space: Option<String>,
-        /// Only an open project's intake: conversations its participants started
+        /// Only an open project's intake: Channels its participants started
         #[arg(long)]
         intake: bool,
-        /// Find a conversation: keep those whose title, topic or summary holds every word, and show each summary. One request, however many conversations there are; never read each one's history to search
+        /// Find Channels by matching all words across title, topic and summary in one request
         #[arg(long, value_name = "WORDS")]
         find: Option<String>,
     },
@@ -240,7 +245,7 @@ pub enum Commands {
         #[command(subcommand)]
         command: WorkspaceCommand,
     },
-    /// Run or inspect the local machine daemon for chat-launched workspace tasks
+    /// Run or inspect the local machine daemon for Channel-initiated workspace tasks
     Daemon {
         #[command(subcommand)]
         command: Option<DaemonCommand>,
@@ -312,7 +317,7 @@ pub enum Commands {
         #[command(subcommand)]
         command: AccessCommand,
     },
-    /// Pages: the Space's living documents (read, edit content, link to this conversation)
+    /// Pages: the Space's living documents (read, edit content, link to this Channel)
     Page {
         #[command(subcommand)]
         command: PageCommand,
@@ -501,12 +506,12 @@ pub enum MigrationHistoryMode {
 
 #[derive(Subcommand)]
 pub enum WorkspaceCommand {
-    /// Register the current or specified directory for chat-launched tasks
+    /// Register the current or specified directory for Channel-initiated tasks
     Register {
         /// Directory to register. Defaults to the current directory.
         #[arg(long)]
         path: Option<PathBuf>,
-        /// Stable display name shown in chat and workspace lists.
+        /// Stable display name shown in Channels and workspace lists.
         #[arg(long)]
         name: Option<String>,
     },
@@ -891,13 +896,13 @@ pub enum ChannelCommand {
         /// Channel topic shown with the channel. The Summary itself is maintained by xMatrix.
         #[arg(long = "topic", alias = "summary")]
         summary: Option<String>,
-        /// Optional channel name. Without one, the conversation is named from
-        /// its first message, and that message may start an Agent.
+        /// Optional channel name. Without one, the Channel is named from
+        /// its first block, and that block may start an Agent.
         channel_name: Vec<String>,
     },
-    /// Subscribe a conversation to a pull request (its CI verdict, reviews,
+    /// Subscribe a Channel to a pull request (its CI verdict, reviews,
     /// comments and merge) or to a GitHub Actions workflow run (its verdict
-    /// when it completes): they arrive there as messages, so nothing polls
+    /// when it completes): they update a document block, so nothing polls
     /// GitHub
     Subscribe {
         /// Channel ID or xmatrix.page channel URL
@@ -908,7 +913,7 @@ pub enum ChannelCommand {
         pull_request: String,
         /// Then stay until what it subscribed to reports here: a workflow
         /// run's verdict, or a pull request's next CI verdict, review, comment
-        /// or merge. It reads this conversation from the Hub and never GitHub,
+        /// or merge. It reads this Channel from the Hub and never GitHub,
         /// so run it with your harness's own wait (a background or long-running
         /// command) and your Instance shows as waiting on it. Exits non-zero
         /// when the run failed or the timeout passes
@@ -924,7 +929,7 @@ pub enum ChannelCommand {
         #[arg(long, value_name = "BLOCK_ID", conflicts_with = "under")]
         after: Option<String>,
     },
-    /// Unsubscribe a conversation from a pull request, workflow run, repository,
+    /// Unsubscribe a Channel from a pull request, workflow run, repository,
     /// Space feed, or connected app source
     Unsubscribe {
         /// Channel ID or xmatrix.page channel URL
@@ -1000,23 +1005,24 @@ pub enum ChannelCommand {
         /// Desired worktree isolation state
         state: WorktreeState,
     },
-    /// Show message history for a channel (pass --limit/--tail for only the newest N messages)
+    /// Inspect block activity and authorship. For current text use xmatrix channel doc read
     #[command(alias = "messages")]
     History {
         /// Channel ID or xmatrix.page channel URL
         channel_id: String,
-        /// Show only the N most recent messages instead of paging the full channel
+        /// Show the N most recent blocks
         #[arg(long, alias = "tail", value_parser = clap::value_parser!(u32).range(1..))]
         limit: Option<u32>,
         /// Sort order: chronological sequence (default) or document position
         #[arg(long, value_enum)]
         order: Option<ChannelHistoryOrder>,
     },
-    /// Open a simple line-based channel chat with manual refresh
+    /// Follow Channel activity and append blocks one line at a time
+    #[command(name = "follow", alias = "chat")]
     Chat {
         /// Channel ID or xmatrix.page channel URL
         channel_id: String,
-        /// Number of recent messages to load on start and /history
+        /// Number of recent blocks to load on start and /history
         #[arg(long, default_value_t = 50)]
         limit: u32,
     },
@@ -1100,7 +1106,7 @@ pub enum ChannelInlineCommentCommand {
         /// Exact passage text to highlight and anchor the comment on
         #[arg(long)]
         quote: String,
-        /// Target block messageId (optional when quote is unique across the channel)
+        /// Target block ID (optional when quote is unique across the channel)
         #[arg(long)]
         target: Option<String>,
         /// Optional preceding text for disambiguating repeated quotes
@@ -1119,7 +1125,7 @@ pub enum ChannelInlineCommentCommand {
     Reply {
         /// Channel ID or xmatrix.page channel URL
         channel_id: String,
-        /// Comment root messageId (or any reply messageId in the thread)
+        /// Comment ID or reply ID in the same thread
         comment_id: String,
         /// Reply body markdown
         #[arg(long = "message", short = 'm')]
@@ -1131,7 +1137,7 @@ pub enum ChannelInlineCommentCommand {
     Resolve {
         /// Channel ID or xmatrix.page channel URL
         channel_id: String,
-        /// Comment root messageId (or any reply messageId in the thread)
+        /// Comment ID or reply ID in the same thread
         comment_id: String,
         /// Reopen a resolved comment instead of resolving it
         #[arg(long)]
@@ -1150,7 +1156,7 @@ pub enum ChannelInlineCommentCommand {
     Crystallize {
         /// Channel ID or xmatrix.page channel URL
         channel_id: String,
-        /// Comment root messageId (or any reply messageId in the thread)
+        /// Comment ID or reply ID in the same thread
         comment_id: String,
         #[command(flatten)]
         delivery: CrystallizeDeliveryArgs,
@@ -1159,7 +1165,7 @@ pub enum ChannelInlineCommentCommand {
 
 #[derive(Subcommand)]
 pub enum ChannelDocCommand {
-    /// Read the channel as continuous Markdown text (no messageId or #seq exposed)
+    /// Read the current Channel document as continuous Markdown
     Read {
         /// Channel ID or xmatrix.page channel URL
         channel_id: String,
@@ -1169,10 +1175,14 @@ pub enum ChannelDocCommand {
         /// Page backward strictly before a previously returned `beforePosition` (document order)
         #[arg(long)]
         before_position: Option<String>,
-        /// Tie-breaker block ID paired with `--before-position` (`beforeMessageId`)
-        #[arg(long)]
+        /// Tie-breaker block ID paired with `--before-position`
+        #[arg(
+            long = "before-block-id",
+            alias = "before-message-id",
+            value_name = "BLOCK_ID"
+        )]
         before_message_id: Option<String>,
-        /// Legacy sequence cursor (`beforeCursor`); prefer `--before-position` + `--before-message-id`
+        /// Legacy sequence cursor (`beforeCursor`); prefer `--before-position` + `--before-block-id`
         #[arg(long, alias = "before-seq")]
         before_cursor: Option<u64>,
         /// Print the raw JSON document payload instead of Markdown text
@@ -1258,7 +1268,7 @@ pub enum ChannelDocCommand {
         #[arg(long)]
         json: bool,
     },
-    /// Manage character-range document comments stored outside the message stream
+    /// Manage character-range document comments stored separately from the document text
     Comment {
         #[command(subcommand)]
         command: ChannelDocCommentCommand,
@@ -1289,7 +1299,7 @@ pub enum ChannelDocCommentCommand {
         #[arg(long)]
         json: bool,
     },
-    /// Attach a character-range comment to a passage without adding a message row
+    /// Attach a character-range comment to a passage without adding a block
     Add {
         /// Channel ID or xmatrix.page channel URL
         channel_id: String,
@@ -1441,7 +1451,7 @@ pub enum AnnotationCommand {
         /// Target kind: channel | message | message_range
         #[arg(long, default_value = "channel")]
         target_kind: String,
-        /// Message ID (required when --target-kind=message)
+        /// Block ID (required when --target-kind=message)
         #[arg(long)]
         message_id: Option<String>,
         /// Start sequence (required when --target-kind=message_range)
@@ -1471,7 +1481,7 @@ pub enum AnnotationCommand {
         /// Filter by target kind
         #[arg(long)]
         target_kind: Option<String>,
-        /// Filter by target message id (implies target_kind=message)
+        /// Filter by target block ID (implies target_kind=message)
         #[arg(long)]
         message_id: Option<String>,
         /// Only return annotations created strictly after this ISO timestamp
@@ -1552,7 +1562,7 @@ pub struct BodyInputArgs {
 pub struct PageTargetArgs {
     /// Page ID
     pub page: String,
-    /// Space ID (defaults to this Run's conversation's Space)
+    /// Space ID (defaults to the Space of this Run)
     #[arg(long)]
     pub space: Option<String>,
 }
@@ -1576,7 +1586,7 @@ pub struct ContainerBlockTargetArgs {
     pub container: String,
     /// Block ID
     pub block: String,
-    /// Space ID (defaults to this Run's conversation's Space)
+    /// Space ID (defaults to the Space of this Run)
     #[arg(long)]
     pub space: Option<String>,
     /// Print the raw JSON payload returned by the Hub
@@ -1592,7 +1602,7 @@ pub enum PageCommand {
         page: String,
         /// Local PNG, JPEG, GIF, WebP, AVIF, MP4, WebM or MOV file (up to 625 GiB)
         file: PathBuf,
-        /// Space ID (defaults to this Run's conversation's Space)
+        /// Space ID (defaults to the Space of this Run)
         #[arg(long)]
         space: Option<String>,
     },
@@ -1605,7 +1615,7 @@ pub enum PageCommand {
     /// Show the page tree you can read
     #[command(alias = "ls")]
     Tree {
-        /// Space ID (defaults to this Run's conversation's Space)
+        /// Space ID (defaults to the Space of this Run)
         #[arg(long)]
         space: Option<String>,
         /// Under each page, the one line saying how it stands
@@ -1616,7 +1626,7 @@ pub enum PageCommand {
     Search {
         /// Words to find; several words may be apart, and the pages holding them as typed come first
         query: Vec<String>,
-        /// Space ID (defaults to this Run's conversation's Space)
+        /// Space ID (defaults to the Space of this Run)
         #[arg(long)]
         space: Option<String>,
     },
@@ -1692,7 +1702,7 @@ pub enum PageCommand {
         /// Only people given access can read it
         #[arg(long)]
         restricted: bool,
-        /// Space ID (defaults to this Run's conversation's Space)
+        /// Space ID (defaults to the Space of this Run)
         #[arg(long)]
         space: Option<String>,
         #[command(flatten)]
@@ -1743,7 +1753,7 @@ pub enum PageCommand {
     Crystallize {
         /// Page discussion link ID
         link_id: String,
-        /// Space ID (defaults to this Run's conversation's Space)
+        /// Space ID (defaults to the Space of this Run)
         #[arg(long)]
         space: Option<String>,
         #[command(flatten)]
@@ -1831,7 +1841,7 @@ pub enum PageCommentCommand {
 pub enum PageMigrationCommand {
     /// Show the Space's move to pages: its state, version and drafted page tree
     Show {
-        /// Space ID (defaults to this Run's conversation's Space)
+        /// Space ID (defaults to the Space of this Run)
         #[arg(long)]
         space: Option<String>,
         /// Print the whole migration, bodies included, as JSON
@@ -1846,7 +1856,7 @@ pub enum PageMigrationCommand {
         /// The draft version this replaces (from `xmatrix page migration show`; 0 when there is none)
         #[arg(long, default_value_t = 0)]
         replaces: u64,
-        /// Space ID (defaults to this Run's conversation's Space)
+        /// Space ID (defaults to the Space of this Run)
         #[arg(long)]
         space: Option<String>,
     },
@@ -1855,7 +1865,7 @@ pub enum PageMigrationCommand {
         /// The draft version to publish (from `xmatrix page migration show`)
         #[arg(long)]
         version: u64,
-        /// Space ID (defaults to this Run's conversation's Space)
+        /// Space ID (defaults to the Space of this Run)
         #[arg(long)]
         space: Option<String>,
     },
@@ -1902,7 +1912,7 @@ pub enum BlockCommand {
     List {
         /// Container ID (Channel ID or Page ID)
         container: String,
-        /// Space ID (defaults to this Run's conversation's Space)
+        /// Space ID (defaults to the Space of this Run)
         #[arg(long)]
         space: Option<String>,
         /// Order blocks by fractional `position` (default) or `sequence`
@@ -1961,7 +1971,7 @@ pub enum BlockCommand {
         block: String,
         /// Destination container ID (Channel ID or Page ID)
         target_container: String,
-        /// Space ID (defaults to this Run's conversation's Space)
+        /// Space ID (defaults to the Space of this Run)
         #[arg(long)]
         space: Option<String>,
         /// Explicitly confirm when the target container widens exposure (requires old-home human admin)
@@ -1983,7 +1993,7 @@ pub enum BlockCommand {
         /// Optional block ID filter
         #[arg(long)]
         block: Option<String>,
-        /// Space ID (defaults to this Run's conversation's Space)
+        /// Space ID (defaults to the Space of this Run)
         #[arg(long)]
         space: Option<String>,
         /// Maximum number of events to return (1-100)
@@ -2062,6 +2072,13 @@ mod tests {
             "page linked",
             "page linked --conversation channel-id",
             "page move page-1 --root --before page-2",
+            "diagnose channel --block b1 --decision-evidence",
+            "channel doc patch channel-1 --append-at-tail --window-token {} --new text",
+            "channel doc patch channel-1 --old text --new replacement",
+            "channel follow channel-1 --limit 5",
+            "channel chat channel-1 --limit 5",
+            "channel doc read channel-1 --before-position p --before-block-id b1",
+            "channel doc read channel-1 --before-position p --before-message-id b1",
             "diagnose channel --message message --decision-evidence",
             "diagnose channel --message message --decision-evidence ref-1",
             "diagnose channel --receipt message:1 --json",

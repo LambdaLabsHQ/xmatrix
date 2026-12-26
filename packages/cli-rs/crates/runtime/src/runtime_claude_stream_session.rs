@@ -399,7 +399,7 @@ impl ClaudeStreamInterrupter {
         let message = if reason == Some("interrupted") {
             "This turn was interrupted; the question card was cancelled."
         } else {
-            "The person answered in the channel instead of on the question card; their message follows."
+            "The person answered in the channel instead of on the question card; their block follows."
         };
         for parked in self.controls.questions.drain_with_reason(reason) {
             write_claude_control_line(

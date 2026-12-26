@@ -258,7 +258,7 @@ mod tests {
             DEFAULT_HUB_URL,
             "xmatrix <command> --help",
             "xMatrix channel contract:",
-            "xmatrix send <channel-id>",
+            "xmatrix channel doc patch <channel-id>",
             "Working mode: autonomous",
             "⟦doc goal set⟧",
             "Pages (Memory)",
@@ -314,7 +314,7 @@ mod tests {
             "xmatrix connector list",
             "xmatrix page read page-1",
             "Working mode: cautious",
-            "xmatrix send channel-1",
+            "xmatrix channel doc patch channel-1",
         ] {
             assert!(prompt.contains(needle), "missing `{needle}`");
         }
@@ -328,7 +328,7 @@ mod tests {
             bootstrap_prompt("node", "demo", "", false).unwrap(),
             "Hub beta demo"
         );
-        assert!(channel_turn_policy("channel-1").contains("xmatrix send channel-1"));
+        assert!(channel_turn_policy("channel-1").contains("xmatrix channel doc patch channel-1"));
         assert!(channel_turn_policy("channel-1").len() < 400);
 
         env.remove_var(crate::bootstrap_prompts::ENV);
@@ -431,7 +431,7 @@ mod tests {
             "cursor-only",
             "self effort:high",
             "xmatrix channel subscribe <channelid>",
-            "skip context-only messages and others' progress",
+            "skip context-only updates and others' progress",
         ] {
             assert!(lower.contains(kept), "missing `{kept}`");
         }

@@ -491,7 +491,7 @@ impl CrossChannelReplySource {
         let ch = &self.channel_id;
         match &self.message_id {
             Some(mid) => format!(
-                " replying in Channel {ch} to a cross-Channel request from this Channel (answer there in Channel {ch}, replying to messageId={mid})"
+                " replying in Channel {ch} to a cross-Channel request from this Channel (answer there in Channel {ch}, replying to blockId={mid})"
             ),
             None => {
                 format!(" replying in Channel {ch} to a cross-Channel request from this Channel")

@@ -1484,7 +1484,8 @@ fn agent_runtime_state_execution_sources_instructions_and_fencing() {
     let mut first =
         tracker.begin_message_turn(Some("channel"), Some("message"), 1, vec![src.clone()]);
     let instruction = tracker.final_reply_instruction(Some("channel")).unwrap();
-    assert!(instruction.contains(&format!("--final-for {}", first.execution_id)));
+    assert!(instruction.contains(first.execution_id.as_str()));
+    assert!(instruction.contains("Channel document") && instruction.contains("--op-id"));
     let marked = tracker
         .final_reply_instruction_for(Some("channel"), true)
         .unwrap();
