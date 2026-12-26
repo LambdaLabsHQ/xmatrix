@@ -46,7 +46,7 @@ test("launch context rendering, pagination, linked pages, peer hints, watermarks
     ],
   });
   assert.ok(ctx.text.indexOf("first") < ctx.text.indexOf("answer") && !ctx.text.includes("summon text") && !ctx.text.includes("secret") && !ctx.text.includes("Worked for 12s"));
-  assert.ok(ctx.text.includes("[blockId=m2] [replyToBlockId=m1]:") && ctx.text.includes("▸ ↗ Opened pull request o/r#7") && ctx.text.includes("(recalled)") && ctx.text.includes("Viewing in Chrome: Profile Page <https://example.test/p>"));
+  assert.ok(ctx.text.includes("[blockId=m2] [replyToBlockId=m1]:") && ctx.text.includes("▸ ↗ Opened pull request o/r#7") && !ctx.text.includes("(recalled)") && !ctx.text.includes("[blockId=m4]") && ctx.text.includes("Viewing in Chrome: Profile Page <https://example.test/p>"));
   assert.deepEqual([ctx.throughSequence, ctx.startedFor.messageId], [7, "m7"]);
   assert.equal(renderLaunchContext({ channelId: "c1", complete: true, readAt: READ_AT, startedForId: "m1", messages: [msg("m1", 1, "Ann", "go")] }).text, undefined);
 

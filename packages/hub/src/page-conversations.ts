@@ -9,7 +9,7 @@ import { channelHeadPreview } from "./channel-head-preview";
  */
 export function pageConversation(record: PageConversationRecord): PageConversation {
   const { head, ...conversation } = record;
-  if (!head) return { ...conversation, lastMessage: null };
+  if (!head || head.recalledAt) return { ...conversation, lastMessage: null };
   const { from, bodyPreview, sentAt } = channelHeadPreview(head);
   const authorKind: string = from.kind;
   const kind = authorKind === "agent" || authorKind === "app" || authorKind === "system"

@@ -73,8 +73,8 @@ function renderHistoryEntry(message: ChannelMessage, readAt: string | undefined)
   if (!message.recalledAt && isRetiredPlanActivity(message.metadata)) {
     return `${head}: ▸ ${message.body.replace(/\s+/gu, " ").trim()}\n`;
   }
+  if (message.recalledAt || message.deletedAt) return "";
   let entry = `${head}:\n`;
-  if (message.recalledAt) return `${entry}  (recalled)\n`;
   for (const line of message.body.split(/\r?\n/u)) entry += `  ${line}\n`;
   // Name each file and the read that saves it: downloading every image up front would slow every
   // launch for files most turns never look at.
@@ -307,6 +307,8 @@ export function renderLaunchContext(input: {
   // carries its intent. The full transcript remains available by its visible id.
   const voice = voiceHandoffOf(startedFor?.metadata);
   const shown = all.filter((message) =>
+    !message.recalledAt &&
+    !message.deletedAt &&
     message.messageId !== input.startedForId &&
     message.messageId !== summonedTarget?.messageId &&
     !isWorkActivity(message.metadata) &&

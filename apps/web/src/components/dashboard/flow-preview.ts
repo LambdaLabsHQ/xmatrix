@@ -10,7 +10,7 @@ export function previewTime(value: PreviewTime): number {
 }
 
 function canPreview(message: ChannelMessage): boolean {
-  return !message.deletedAt && isDocumentBlockRecord(message) && !isQuietMessage(message.metadata);
+  return !message.deletedAt && !message.recalledAt && isDocumentBlockRecord(message) && !isQuietMessage(message.metadata);
 }
 
 /** Activity refreshes and recalls are not text edits, even when they carry editedAt. */
