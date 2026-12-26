@@ -242,7 +242,7 @@ export async function openWithPendingMemory(page: Page, shape?: SwitchShape, col
       json: { history: { messages: [], hasMore: false, historyHeadSequence: 0, contentAuthority: current.contentAuthority } } },
   });
   await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
-  await expect(page.getByText("No messages yet.", { exact: true })).toBeVisible();
+  await expect(page.getByText("No content yet.", { exact: true })).toBeVisible();
   if (cold) {
     await expect.poll(() => fixtureRequestBodies(page, "tails-half-warmed")).not.toHaveLength(0);
     expect(await fixtureRequestBodies(page, "open-bundle-b")).toHaveLength(0);

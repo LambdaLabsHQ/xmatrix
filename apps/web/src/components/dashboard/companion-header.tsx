@@ -296,7 +296,7 @@ export function CompanionHeader({
                 <button
                   type="button"
                   title="Don't include this page with what you write"
-                  aria-label="Omit current page from messages"
+                  aria-label="Omit current page from new blocks"
                   onClick={pageContext.omit}
                   className="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground/70 transition-colors hover:bg-muted/70 hover:text-foreground"
                 >

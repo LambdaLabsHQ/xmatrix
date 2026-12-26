@@ -57,7 +57,7 @@ const USER_COLUMNS: AdminColumn<AdminUserSummary>[] = [
     render: (user) => <TimeCell value={user.registeredAt} />,
   },
   {
-    key: "lastMessage", label: "Last message", numeric: true, value: (user) => adminTime(user.lastMessageAt),
+    key: "lastMessage", label: "Last block added", numeric: true, value: (user) => adminTime(user.lastMessageAt),
     render: (user) => <TimeCell value={user.lastMessageAt} fallback="Never" />,
   },
   {
@@ -224,7 +224,7 @@ function UserDetailBody({
             <ToolFact label="Sign-in">{user.providers?.join(", ") || "—"}</ToolFact>
             <ToolFact label="Email verified">{user.emailVerified ? "Yes" : "No"}</ToolFact>
             <ToolFact label="Profile">{user.profileCompleted ? "Completed" : "Not completed"}</ToolFact>
-            <ToolFact label="Last message"><TimeCell value={user.lastMessageAt} fallback="Never" /></ToolFact>
+            <ToolFact label="Last block added"><TimeCell value={user.lastMessageAt} fallback="Never" /></ToolFact>
             <ToolFact label="Last access">{age(user.lastSessionAt, "Never")}</ToolFact>
           </ToolFacts>
         </div>

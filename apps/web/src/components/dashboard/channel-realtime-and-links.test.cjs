@@ -493,7 +493,7 @@ test("command notices, outgoing claim, unconfirmed send reconcile, reply recover
     "neutral");
   assert.equal(controlNextStep(ctrl,
     { kind: "model", target: "claude:7", status: "error", message: "refused", starting: true }).label,
-    "Send again");
+    "Try again");
   assert.equal(stopView([],
     { fresh: false, unavailable: false,
       notices: [{ messageId: "n", body: "Stopped", sentAt, stopOutcome: "stopped" }] }).tone,
