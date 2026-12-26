@@ -246,8 +246,8 @@ export function TermsOfServiceContent() {
         </p>
         <p>
           <strong className="text-foreground">Agent credits.</strong> Each purchased Pro seat includes
-          5,000 Agent credits per calendar month (UTC), pooled across the Space. Each Channel message or
-          page revision written by an Agent or an app uses one credit; messages and edits by people and
+          5,000 Agent credits per calendar month (UTC), pooled across the Space. Each Flow edit or
+          page revision written by an Agent or an app uses one credit; edits by people and
           system notices use none. Paid X API actions, including those run or approved by people,
           use the same balance at the rates on our pricing page and require Pro. Credits are reserved
           before a paid call; unused requests and definite rejections are refunded, while uncertain

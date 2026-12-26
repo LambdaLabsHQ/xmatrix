@@ -101,7 +101,7 @@ pub fn invocation_instance_call_view_json(input_json : String) -> String {
   let failure = obj_get_str(obj, "failure")
   let now_ms = obj_get_num(obj, "now").unwrap_or(0.0)
   let exec = obj_get_obj(obj, "execution")
-  let sent_step = make_step_json("Message sent", "done", None, None)
+  let sent_step = make_step_json("Block saved", "done", None, None)
   let taken_step : Json? = match exec {
     Some(e) =>
       Some(
@@ -258,7 +258,7 @@ pub fn invocation_failure_stage_label(stage : String) -> String {
     "relay.validate_binding" => "Checking Run binding"
     "relay.replace_connection" => "Replacing the connection"
     "relay.send_confirmation" => "Sending connection confirmation"
-    "relay.bind_delivery" => "Binding message delivery"
+    "relay.bind_delivery" => "Binding document delivery"
     "relay.publish_presence" => "Publishing connection state"
     "authority.request" => "Authority request"
     "authority.access" => "Checking access"

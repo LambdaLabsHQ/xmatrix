@@ -157,7 +157,7 @@ export function AttachmentDropZoneProvider({ children }: { children: ReactNode }
                 : "Open a channel to attach files"}
             </div>
             <div className="text-xs text-muted-foreground">
-              {activeSink ? "Anywhere in this window works." : "Files can only attach to a message you can send."}
+              {activeSink ? "Anywhere in this window works." : "Files can only attach to a Flow you can edit."}
             </div>
           </div>
         </div>

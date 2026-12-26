@@ -161,7 +161,7 @@ async function reopenCompactedFlow(page: Page, mobile: boolean) {
     const back = page.getByRole("button", { name: "Back to channels" });
     await back.tap();
     await page.locator('[data-mobile-channel-row-id="channel-quiet"]').tap();
-    await expect(page.getByText("No messages yet.", { exact: true })).toBeVisible();
+    await expect(page.getByText("No content yet.", { exact: true })).toBeVisible();
     await back.tap();
     const general = page.locator('[data-mobile-channel-row-id="channel-general"]');
     await expect(general).toBeVisible();
@@ -170,7 +170,7 @@ async function reopenCompactedFlow(page: Page, mobile: boolean) {
     await general.tap();
   } else {
     await openQuietConversation(page);
-    await expect(page.getByText("No messages yet.", { exact: true })).toBeVisible();
+    await expect(page.getByText("No content yet.", { exact: true })).toBeVisible();
     await recordPaintedTimelineFrames(page, GENERAL_ROW_ACTIVE);
     await clickConversationRow(page, "channel-general");
   }
@@ -189,7 +189,7 @@ test.describe("desktop", () => {
   async function recordReopeningGeneral(page: Page) {
     await conversationOpened(page);
     await openQuietConversation(page);
-    await expect(page.getByText("No messages yet.", { exact: true })).toBeVisible();
+    await expect(page.getByText("No content yet.", { exact: true })).toBeVisible();
 
     await recordPaintedTimelineFrames(page, GENERAL_ROW_ACTIVE);
     await clickConversationRow(page, "channel-general");
@@ -364,7 +364,7 @@ test.describe("desktop", () => {
     await page.goto("/app/personal-sspaceperso/channels/quiet--channel-quiet", { waitUntil: "domcontentloaded" });
     await expect.poll(() => focused).toBe(true);
     await releaseFixture(page, "preview-catalog");
-    await expect(page.getByText("No messages yet.", { exact: true })).toBeVisible();
+    await expect(page.getByText("No content yet.", { exact: true })).toBeVisible();
     const generalRow = page.locator('[data-channel-row-id="channel-general"]');
     await expect(generalRow.locator(".app-channel-row-preview")).toContainText(preview.body.split("\n")[0]!);
     await expect.poll(() => fixtureRequestBodies(page, "preview-jump-tail")).toEqual([
@@ -436,7 +436,7 @@ test.describe("desktop", () => {
       await expect(deleted).toBeVisible();
       await conversationOpened(page);
       await openQuietConversation(page);
-      await expect(page.getByText("No messages yet.", { exact: true })).toBeVisible();
+      await expect(page.getByText("No content yet.", { exact: true })).toBeVisible();
       returning = true;
       await fixtureJson(page, "revised-focus", "**/api/xmatrix/channels/channel-general/history**", revised);
       await recordPaintedTimelineFrames(page, GENERAL_ROW_ACTIVE);

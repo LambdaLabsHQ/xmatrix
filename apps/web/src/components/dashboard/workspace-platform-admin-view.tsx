@@ -215,7 +215,7 @@ export function PlatformAdminView({ token }: { token?: string }) {
       </div>
       <AdminReadState error={overviewQuery.error} loading={overviewQuery.isFetching} hasData={Boolean(overview)}
         emptyTitle="No platform data yet"
-        emptyBody="Platform statistics appear once the hub has spaces and messages to report.">
+        emptyBody="Platform statistics appear once the hub has spaces and content to report.">
         {overview && <OverviewBody overview={overview} rangeKey={range.key} />}
       </AdminReadState>
     </div>
@@ -295,7 +295,7 @@ function glanceStats(
     ? figures.agentMessages / (figures.humanMessages + figures.agentMessages) : null;
   return [
     { label: "Active people", value: formatAdminCount(figures.activePeople),
-      change: change(figures.activePeople, before?.activePeople), hint: "Sent a message of their own",
+      change: change(figures.activePeople, before?.activePeople), hint: "Wrote to a Flow",
       trend: series((p) => p.activeUsers7d) },
     { label: "Daily active, average", value: formatAdminDecimal(figures.averageDailyActive),
       change: change(figures.averageDailyActive, before?.averageDailyActive),

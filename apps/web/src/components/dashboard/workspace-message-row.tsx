@@ -1567,7 +1567,7 @@ function FullMessageRow({
   ]);
   const connectorReceipt = useMemo(() => (message.senderKind !== "app" ? undefined
     : message.provenance === "system_fact" ? parseConnectorReceipt(message.body)
-    : privateEventOwner ? [{ subject: "New message", detail: "", private: true }] : undefined),
+    : privateEventOwner ? [{ subject: "New update", detail: "", private: true }] : undefined),
   [message.senderKind, message.provenance, message.body, privateEventOwner]);
 
   const questionnaire = questionnaireMetadata(message.metadata);
@@ -3100,7 +3100,7 @@ function FullMessageRow({
             </span>
           )}
           {message.senderKind === "agent" && !message.reservedSystemAgent && senderStatus === "offline" && (
-            <span className={tagClass("app-sender-instance-stale-badge")} title="This message came from an agent instance that is no longer live in this channel.">
+            <span className={tagClass("app-sender-instance-stale-badge")} title="This block was written by an agent instance that is no longer live in this Flow.">
               instance offline
             </span>
           )}

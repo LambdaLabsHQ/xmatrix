@@ -244,7 +244,7 @@ export function AgentPaper({
                   ) : <span className="max-w-full truncate font-semibold">A conversation</span>}
                   <span className="shrink-0 text-muted-foreground">{registration.displayName}:{instance.channelInstanceId}</span>
                   <span className={cn("ml-auto shrink-0 text-xs tabular-nums", atWork ? "font-semibold text-foreground" : "text-muted-foreground")}>
-                    {atWork ? "Working" : "Waiting for a message"}{started ? ` · started ${started}` : ""}
+                    {atWork ? "Working" : "Standing by"}{started ? ` · started ${started}` : ""}
                   </span>
                 </li>
               );

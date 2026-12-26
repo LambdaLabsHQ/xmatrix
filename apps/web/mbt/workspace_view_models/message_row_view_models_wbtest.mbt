@@ -659,7 +659,7 @@ test "capabilities, edit commit, save failure, context menu, attachments, and he
 
   // Local save failure banner
   assert_eq(wvm_build_local_save_failure_model(Some("unconfirmed"), true, false).conflictSummary, "Compare with last known saved text")
-  assert_eq(wvm_build_local_save_failure_model(Some("denied"), false, false).messageText, "Not saved. Check access to this message.")
+  assert_eq(wvm_build_local_save_failure_model(Some("denied"), false, false).messageText, "Not saved. Check access to this block.")
   assert_eq(wvm_build_local_save_failure_model(Some("merge"), false, false).messageText, "Original kept. Merge not confirmed.")
   assert_eq(wvm_build_local_save_failure_model(Some("files"), false, false).messageText, "Text recovered. Attach your files again before saving.")
   assert_eq(wvm_build_local_save_failure_model(Some("invalid"), false, false).messageText, "Not saved. Review your changes.")
