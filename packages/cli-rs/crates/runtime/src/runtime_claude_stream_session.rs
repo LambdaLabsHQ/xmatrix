@@ -958,7 +958,7 @@ impl ClaudeStreamSession {
         *self.last_session_id.lock_unpoisoned() = None;
         clear_claude_resume_session_id(self.resume_session_key.as_deref(), retired.as_deref());
         eprintln!(
-            "{} Claude's context window is exhausted; retired session {} and the next message starts a fresh one",
+            "{} Claude's context window is exhausted; retired session {} and the next update starts a fresh one",
             "⚠".yellow().bold(),
             retired.as_deref().unwrap_or("(unknown)")
         );
@@ -1313,7 +1313,7 @@ impl ClaudeStreamSession {
                     }
                     let answer = if output_started || tool_seen {
                         "The Claude process exited mid-turn, so this turn's result is indeterminate. \
-                         The session will resume from where it left off on the next message."
+                         The session will resume from where it left off on the next update."
                             .to_string()
                     } else {
                         "The Claude process exited before responding.".to_string()

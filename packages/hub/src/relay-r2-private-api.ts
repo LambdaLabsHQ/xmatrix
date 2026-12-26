@@ -60,7 +60,7 @@ async function readAuthoritativeMessageAttachment(input: {
   let response: Response;
   try {
     response = await input.attachmentAuthority({ channelId: input.channelId, messageId: input.messageId, attachmentId: input.attachmentId, principal: { kind: "user", id: input.userId } });
-  } catch { throw apiError("capability_security_unavailable", 503, "message attachment authority is temporarily unavailable", true); }
+  } catch { throw apiError("capability_security_unavailable", 503, "block attachment authority is temporarily unavailable", true); }
   let payload: unknown;
   try { payload = JSON.parse(decoder.decode(await readBoundedBytes(response.body, response.headers.get("content-length"), AUTH_MAX_BYTES))); } catch {
     throw apiError("capability_security_unavailable", 503, "capability authority returned an invalid response");
@@ -69,13 +69,13 @@ async function readAuthoritativeMessageAttachment(input: {
     response.ok, response.status, shieldJson(payload).json, input.channelId, input.messageId, input.attachmentId,
     input.expectedVisibilityScopeId !== undefined, input.expectedVisibilityScopeId ?? "",
   )) as { ok: boolean; code?: RelayR2PrivateApiErrorCode; status?: number; error?: string; retryable?: boolean };
-  if (!check.ok) throw apiError(check.code ?? "capability_security_unavailable", check.status ?? 503, check.error ?? "message attachment authority returned an invalid response", Boolean(check.retryable));
+  if (!check.ok) throw apiError(check.code ?? "capability_security_unavailable", check.status ?? 503, check.error ?? "block attachment authority returned an invalid response", Boolean(check.retryable));
   const rec = payload as { attachment: Record<string, unknown>; object: Record<string, unknown> };
   try {
     const authority = parseRelayV2MessageAttachmentAuthority({ ...rec.attachment, objectKey: rec.object.objectKey, contentHash: rec.object.contentHash });
     if (authority.object.checksum !== rec.object.checksum || authority.object.encodedBytes !== rec.object.encodedBytes) throw new Error("mismatch");
     return authority;
-  } catch { throw apiError("capability_security_unavailable", 503, "message attachment authority returned invalid object metadata"); }
+  } catch { throw apiError("capability_security_unavailable", 503, "block attachment authority returned invalid object metadata"); }
 }
 
 function assertStoredR2ObjectMatches(object: R2Object | null, expected: { encodedBytes: number; contentHash: string }): RelayPrivateR2ObjectMetadata {
@@ -85,7 +85,7 @@ function assertStoredR2ObjectMatches(object: R2Object | null, expected: { encode
   if (!mbt.r2ValidateStoredObjectMetadata(
     Boolean(object), object?.size ?? 0, nativeSha !== undefined, nativeSha ?? "",
     customSha !== undefined, customSha ?? "", etag, expected.encodedBytes, expected.contentHash,
-  )) throw apiError("private_storage_unavailable", 503, "message attachment failed immutable storage verification");
+  )) throw apiError("private_storage_unavailable", 503, "block attachment failed immutable storage verification");
   return { size: object!.size, checksumSha256: nativeSha ?? customSha!, etag };
 }
 
@@ -103,7 +103,7 @@ function productMediaResponseHeaders(
 
 function streamTicketSecret(signingSecret: string | undefined): Uint8Array {
   if (typeof signingSecret !== "string" || !mbt.r2IsValidSigningSecret(signingSecret)) {
-    throw apiError("capability_security_unavailable", 503, "message attachment streaming is temporarily unavailable");
+    throw apiError("capability_security_unavailable", 503, "block attachment streaming is temporarily unavailable");
   }
   return encoder.encode(`xmatrix-product-media-stream-v1\0${signingSecret}`);
 }
@@ -113,13 +113,13 @@ async function resolveAuthoritativeProductMedia(input: {
 }) {
   let body: unknown;
   try { body = await readBoundedJson(input.request, REQ_MAX_BYTES); } catch {
-    throw apiError("invalid_request", 400, "message attachment product media request is invalid");
+    throw apiError("invalid_request", 400, "block attachment product media request is invalid");
   }
   const sBody = shieldJson(body);
   const req = unshieldValue(JSON.parse(mbt.r2ValidateProductMediaRequestJson(
     sBody.json, input.requiredChannelId !== undefined, input.requiredChannelId ?? "",
   )) as { ok: boolean; authorityChannelId?: string; messageId?: string; attachmentId?: string; error?: string }, sBody.shielded);
-  if (!req.ok) throw apiError("invalid_request", 400, req.error ?? "message attachment product media request is invalid");
+  if (!req.ok) throw apiError("invalid_request", 400, req.error ?? "block attachment product media request is invalid");
   const authority = await readAuthoritativeMessageAttachment({
     attachmentAuthority: input.attachmentAuthority, userId: input.userId,
     channelId: req.authorityChannelId!, messageId: req.messageId!, attachmentId: req.attachmentId!,
@@ -130,7 +130,7 @@ async function resolveAuthoritativeProductMedia(input: {
 async function readVerifiedR2Object(bucket: R2Bucket, expected: { objectKey: string; encodedBytes: number; contentHash: string }, requestHeaders: Headers) {
   let object: R2ObjectBody | null, ranged: boolean;
   try { ({ object, ranged } = await readR2Object(bucket, expected.objectKey, requestHeaders)); } catch {
-    throw apiError("private_storage_unavailable", 503, "message attachment failed immutable storage verification", true);
+    throw apiError("private_storage_unavailable", 503, "block attachment failed immutable storage verification", true);
   }
   assertStoredR2ObjectMatches(object, expected);
   return { object: object!, ranged };
@@ -139,7 +139,7 @@ async function readVerifiedR2Object(bucket: R2Bucket, expected: { objectKey: str
 async function headVerifiedR2Object(bucket: R2Bucket, expected: { objectKey: string; encodedBytes: number; contentHash: string }): Promise<RelayPrivateR2ObjectMetadata> {
   let head: R2Object | null;
   try { head = await bucket.head(expected.objectKey); } catch {
-    throw apiError("private_storage_unavailable", 503, "message attachment failed immutable storage verification", true);
+    throw apiError("private_storage_unavailable", 503, "block attachment failed immutable storage verification", true);
   }
   return assertStoredR2ObjectMatches(head, expected);
 }

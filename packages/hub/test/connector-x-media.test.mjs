@@ -83,7 +83,7 @@ test("X media upload streams exact v2 chunks, enforces ACL/metadata/receipt boun
     await assert.rejects(g.media.upload(account, p));
     assert.equal(g.calls.length, 0);
   }
-  await assert.rejects(mediaFixture().media.prepareUpload(account, { messageId: "m1", attachmentId: "../../secret" }), /message ID and attachment ID/u);
+  await assert.rejects(mediaFixture().media.prepareUpload(account, { messageId: "m1", attachmentId: "../../secret" }), /block ID and attachment ID/u);
   await assert.rejects(mediaFixture({ mimeType: "image/png" }).media.prepareUpload(account, sourceRef), /MP4 or MOV/u);
 
   // Receipts fail closed across accounts/channels/tampering/expiry; processing errors fail closed.

@@ -29,12 +29,12 @@ pub(super) async fn execute(
         .body
         .as_ref()
         .and_then(Value::as_object)
-        .ok_or_else(|| failure("Journaled send requires a message payload"))?;
+        .ok_or_else(|| failure("Journaled send requires a block payload"))?;
     let channel_id = message_channel(&payload.url, &payload.method)?;
     let message_id = body
         .get("clientMessageId")
         .and_then(Value::as_str)
-        .ok_or_else(|| failure("Journaled send requires a message ID"))?
+        .ok_or_else(|| failure("Journaled send requires a block ID"))?
         .to_string();
     let recovery = super::runtime_send_recovery::RecoveryRequest::for_send(
         broker
@@ -93,7 +93,7 @@ pub(super) async fn execute(
                 // A definitive refusal with no commit behind it is an ordinary
                 // failure: report the Hub's reason without a recovery hint.
                 Ok(recovered) if recovered["status"] == "rejected" => Err(failure(format!(
-                    "Message {message_id} was not sent: {original}"
+                    "Block {message_id} was not saved: {original}"
                 ))),
                 Ok(recovered) => Ok(
                     json!({"message": {"messageId": recovered["messageId"], "channelId": recovered["channelId"]},
@@ -101,7 +101,7 @@ pub(super) async fn execute(
                         "recoveredFromReceipt":recovered["retried"] == false}}),
                 ),
                 Err(recovery) => Err(failure(format!(
-                    "Message {message_id}: {original}. Recovery: {recovery}. Retain this ID and use --recover for the saved operation."
+                    "Block {message_id}: {original}. Recovery: {recovery}. Retain this ID and use --recover for the saved operation."
                 ))),
             }
         }
@@ -145,7 +145,7 @@ pub(super) async fn submit_reply(
     .await
     .map_err(|_| {
         CliError::RelayTransient(format!(
-            "Send {message_id} timed out; commit status is unknown. Retain this message ID."
+            "Send {message_id} timed out; commit status is unknown. Retain this block ID."
         ))
     })??;
     let definitive = reply.is_definitive_refusal();
@@ -190,9 +190,7 @@ fn message_channel(url: &str, method: &str) -> Result<String> {
                 | ["", "api", "channels", _, "document", "append"]
         )
     {
-        return Err(failure(
-            "Journaled send requires the Channel message append route",
-        ));
+        return Err(failure("Journaled send requires the Channel append route"));
     }
     let channel = urlencoding::decode(segments[3]).map_err(|_| failure("Invalid send Channel"))?;
     if channel.is_empty()

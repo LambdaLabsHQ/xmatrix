@@ -145,7 +145,7 @@ Declared by the committed `packages/hub/wrangler.toml`. Deployments do not chang
 | `RELAY_PAYLOAD_BUCKET` | binding | R2 bucket for message payloads and projections. |
 | `RELAY_POSTGRES_AGENT_LAUNCH_CHANNEL` | binding | Per-Channel Agent Launch coordinator. |
 | `RELAY_POSTGRES_BACKGROUND_ADMISSION` | binding | Per-shard permits for background passes. |
-| `RELAY_POSTGRES_CHANNEL_COORDINATOR` | binding | Per-Channel message sequence coordinator. |
+| `RELAY_POSTGRES_CHANNEL_COORDINATOR` | binding | Per-Channel block sequence coordinator. |
 | `RELAY_POSTGRES_SHARD_ID` | var | Shard id the primary database serves (`shard-0`). |
 | `RELAY_RANK_AUTHORITY_DIRECTORY` | binding | Retired Durable Object namespace, kept bound as a 410 shell over its historical rows. |
 | `RELAY_RUNTIME` | binding | Runtime cells holding live Agent and client connections. |

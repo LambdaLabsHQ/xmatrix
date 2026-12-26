@@ -53,7 +53,7 @@ pub fn r2_validate_product_media_request_json(
 ) -> String {
   let body = match parse_json_obj(body_json) {
     Some(o) => o
-    None => return err_status_json(400, "message attachment product media request is invalid")
+    None => return err_status_json(400, "block attachment product media request is invalid")
   }
   let channel_id = match r2_validate_bounded_str(body.get("channelId"), "channelId", 200) {
     Ok(s) => s
@@ -115,38 +115,38 @@ pub fn r2_validate_authority_response_json(
     out["ok"] = j_bool(false)
     out["code"] = j_str(if is_5xx { "capability_security_unavailable" } else { "not_authorized" })
     out["status"] = j_int(if is_5xx { 503 } else { 403 })
-    out["error"] = j_str(if is_5xx { "message attachment authority is temporarily unavailable" } else { "message attachment is not available to this principal" })
+    out["error"] = j_str(if is_5xx { "block attachment authority is temporarily unavailable" } else { "block attachment is not available to this principal" })
     out["retryable"] = j_bool(retryable)
     return to_json_str(j_obj(out))
   }
   let payload = match payload_opt {
     Some(o) => o
-    None => return err_status_json(503, "message attachment authority returned an invalid response")
+    None => return err_status_json(503, "block attachment authority returned an invalid response")
   }
   let att = match json_obj_opt(payload, "attachment") {
     Some(o) => o
-    None => return err_status_json(503, "message attachment authority returned an invalid response")
+    None => return err_status_json(503, "block attachment authority returned an invalid response")
   }
   let obj = match json_obj_opt(payload, "object") {
     Some(o) => o
-    None => return err_status_json(503, "message attachment authority returned an invalid response")
+    None => return err_status_json(503, "block attachment authority returned an invalid response")
   }
   if !is_exact_keys(payload, ["attachment", "channelId", "messageId", "object", "visibilityScopeId"]) ||
     !r2_has_req_opt_keys(att, ["id", "mimeType", "name", "size", "version"], ["durationMs", "height", "transcodingStatus", "width"]) ||
     !is_exact_keys(obj, ["checksum", "contentHash", "encodedBytes", "objectKey"]) {
-    return err_status_json(503, "message attachment authority returned an invalid response")
+    return err_status_json(503, "block attachment authority returned an invalid response")
   }
   if json_str_opt(payload, "channelId") != Some(channel_id) ||
     json_str_opt(payload, "messageId") != Some(message_id) ||
     json_str_opt(att, "id") != Some(attachment_id) {
-    return err_status_json(503, "message attachment authority returned an invalid binding")
+    return err_status_json(503, "block attachment authority returned an invalid binding")
   }
   if has_expected_scope && json_str_opt(payload, "visibilityScopeId") != Some(expected_scope) {
     let out : Map[String, Json] = Map([])
     out["ok"] = j_bool(false)
     out["code"] = j_str("not_authorized")
     out["status"] = j_int(403)
-    out["error"] = j_str("message attachment projection scope changed")
+    out["error"] = j_str("block attachment projection scope changed")
     return to_json_str(j_obj(out))
   }
   ok_json(Map([]))

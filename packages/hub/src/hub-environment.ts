@@ -52,7 +52,7 @@ export const HUB_ENVIRONMENT = {
   RELAY_SCOPED_CONTROL_AUTHORITY: retired,
   RELAY_CHANNEL_FAMILY_DATA: retired,
   RELAY_CHANNEL_FAMILY_DIRECTORY: retired,
-  RELAY_POSTGRES_CHANNEL_COORDINATOR: product("binding", "Per-Channel message sequence coordinator."),
+  RELAY_POSTGRES_CHANNEL_COORDINATOR: product("binding", "Per-Channel block sequence coordinator."),
   RELAY_POSTGRES_AGENT_LAUNCH_CHANNEL: product("binding", "Per-Channel Agent Launch coordinator."),
   GITHUB_SUBSCRIPTION_INDEX: product("binding",
     "Per-installation index of subscribed GitHub sources; a delivery nobody subscribed to reads no routes."),

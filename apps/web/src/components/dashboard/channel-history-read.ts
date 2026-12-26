@@ -445,7 +445,7 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
         // A read that failed says so where the messages would be, instead of
         // a skeleton that never ends; the periodic read keeps retrying.
         const failure = bridged || held().length > 0 ? null : historyFailure;
-        setHistoryError(failure ? userErrorMessage(failure, "Couldn't load messages") : null);
+        setHistoryError(failure ? userErrorMessage(failure, "Couldn't load the document") : null);
         setLoadingHistory(!bridged && !failure && held().length === 0);
       } finally {
         if (!read.aborted) {

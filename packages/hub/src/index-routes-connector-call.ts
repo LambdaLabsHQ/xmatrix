@@ -75,7 +75,7 @@ export function registerConnectorCallRoutes(app: Hono<{ Bindings: Env }>): void 
         ? (body as { messageIds?: unknown }).messageIds : undefined;
       if (!Array.isArray(rawIds) || rawIds.length === 0 || rawIds.length > 50 ||
         rawIds.some(id => typeof id !== "string" || id.trim().length === 0 || id.length > 512)) {
-        return c.json({ error: "messageIds must list between 1 and 50 message ids" }, 400, NO_STORE);
+        return c.json({ error: "messageIds must list between 1 and 50 block IDs" }, 400, NO_STORE);
       }
       const messageIds = [...new Set((rawIds as string[]).map(id => id.trim()))];
       return readConnectorPrivateResults(c.env, {
@@ -151,7 +151,7 @@ export function registerConnectorCallRoutes(app: Hono<{ Bindings: Env }>): void 
 
 class ReceiptUnsaved extends Error {}
 
-/** One recorded read: its command message, its execution, a receipt in its
+/** One recorded read: its command block, its execution, a receipt in its
  * Channel (masked when private, the original kept for its Human owner), and
  * the original returned to whoever asked. */
 export async function recordedRead(env: Env, call: {
@@ -164,9 +164,9 @@ export async function recordedRead(env: Env, call: {
   const parsed = provider && parseActionCommand(provider.id, call.command);
   const action = parsed && connectorActionCatalog(provider!.id, provider!.actions).get(parsed.actionId)?.executor;
   if (!provider || !parsed) throw new ProviderRequestError(400, "Unknown connector action");
-  // The provider runs this command from a Channel message and has no call executor for it.
-  if (!action) throw new ProviderRequestError(400, `@${provider.id}:${parsed.actionId} runs only as a Channel message; ` +
-    `write it inside ⟦say⟧ … ⟦/say⟧ instead of xmatrix call`);
+  // The provider runs this command from a Channel block and has no call executor for it.
+  if (!action) throw new ProviderRequestError(400, `@${provider.id}:${parsed.actionId} runs only in a Channel document. ` +
+    `Write it inside ⟦doc append⟧ … ⟦/doc⟧ instead of xmatrix call`);
   if (action.effect !== "read" && !action.callerOnly) throw new ProviderRequestError(403, "Calls support read actions only; use a Channel command for writes");
   // A caller-only result is masked in the Channel whatever the caller asked for.
   if (action.callerOnly) call = { ...call, visibility: "private" };

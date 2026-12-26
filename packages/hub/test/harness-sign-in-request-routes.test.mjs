@@ -298,7 +298,7 @@ test("harness question withdrawal, answer boundary enforcement, and harness regi
     { cardMessageId: "card", answers: { branch: ["main"] } });
   assert.equal(questionnaireAnswerTarget({ kind: "other", questionnaireMessageId: "card" }), undefined);
   assert.equal(settledQuestionnaireRefusal({ state: "cancelled" }).code, "questionnaire_withdrawn");
-  assert.match(settledQuestionnaireRefusal({ state: "cancelled" }).error, /Send it as a new message/u);
+  assert.match(settledQuestionnaireRefusal({ state: "cancelled" }).error, /Add your response to the document/u);
   assert.equal(settledQuestionnaireRefusal({ state: "answered" }).code, "questionnaire_answered");
 
   await assert.rejects(postgresMessageAppend({}, "channel", {

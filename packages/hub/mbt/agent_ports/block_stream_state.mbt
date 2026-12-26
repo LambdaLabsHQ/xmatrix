@@ -412,7 +412,7 @@ pub fn block_stream_check_close_guards(
     return {
       allowed: false,
       code: "raw_say_marker_in_message_body",
-      error: "Refusing raw ⟦say⟧ reply markers in message body",
+      error: "Refusing raw reply markers in block text",
     }
   }
   if !launch_is_true && has_final_body && summon_mention_count > 0 {

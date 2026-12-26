@@ -414,7 +414,7 @@ export class PostgresRuntimeRepository {
       const sourceRecord = await readInitialMessageSource(tx, {
         spaceId: channel.spaceId, channelId, messageId: sourceMessageId, actorUserId: input.actorUserId,
         ...(input.expectedBodyHash ? { expectedBodyHash: input.expectedBodyHash } : {}) });
-      if (!sourceRecord) throw new RuntimeControlError("invocation_source_unavailable", 409, "Source message changed or unavailable");
+      if (!sourceRecord) throw new RuntimeControlError("invocation_source_unavailable", 409, "Source block changed or unavailable");
       const sourceInputVersion = sourceRecord.inputVersion, sourceBodyHash = sourceRecord.source.bodyHash;
       const requestDigest = await digest({ channelId, sourceMessageId, actorUserId: input.actorUserId, sourceInputVersion, sourceBodyHash });
       await queryOne(tx, "routing_command_lock_v1", "SELECT pg_advisory_xact_lock(hashtextextended('routing-command:'||$1||':'||$2,0))", [channelId, commandId]);
@@ -807,7 +807,7 @@ export class PostgresRuntimeRepository {
       const runSources = runId ? await selectRunExecutionSources(tx, { spaceId: route.spaceId, channelId, runId, limit, explicit, ...(diagRun?.trigger_id ? { triggerId: String(diagRun.trigger_id) } : {}) }) : undefined;
       const sourceMessageIds = runSources?.sourceMessageIds ?? explicit ?? recent.slice(0, limit).map((r) => String(r.message_id));
       if (runId && explicit && (explicit.length !== sourceMessageIds.length || explicit.some((id) => !sourceMessageIds.includes(id)))) {
-        throw new RuntimeControlError("invalid_runtime_request", 400, "Source messages do not match this Run");
+        throw new RuntimeControlError("invalid_runtime_request", 400, "Source blocks do not match this Run");
       }
       const activity = diagRun ? invocationRunActivity(diagRun) : undefined;
       return compact({ channelId, sourceMessageIds, hasOlderMessages: runSources?.hasOlderMessages ?? recent.length > limit,

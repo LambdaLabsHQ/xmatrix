@@ -34,7 +34,7 @@ export async function reconcileFirstMessageSummons(env: Env, database: Authority
     try {
       await finish(env, database, channelId, pending, ports);
     } catch (error) {
-      console.warn("First message summon could not be finished", { channelId, messageId: pending.messageId,
+      console.warn("Opening block summon could not be finished", { channelId, messageId: pending.messageId,
         error: error instanceof Error ? error.message : String(error) });
     }
   }

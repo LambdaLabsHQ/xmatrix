@@ -2089,7 +2089,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       recordHistoryTailBase(channelId);
       setHistoryError(null);
     } catch (err) {
-      if (s.historyBook.messages(channelId).length === 0) setHistoryError(userErrorMessage(err, "Couldn't load messages"));
+      if (s.historyBook.messages(channelId).length === 0) setHistoryError(userErrorMessage(err, "Couldn't load the document"));
     } finally { setLoadingHistory(false); }
   }
 
@@ -2215,7 +2215,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       setOlderErrorChannelId(commitPlan.noProgress ? channelId : null);
     } catch (err) {
       if (isStale()) return;
-      setHistoryError(userErrorMessage(err, "Couldn't load earlier messages"));
+      setHistoryError(userErrorMessage(err, "Couldn't load earlier blocks"));
       setOlderErrorChannelId(channelId);
     } finally {
       if (olderHistoryGenerationRef.current === generation) {
@@ -2794,7 +2794,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       hasMessageId: Boolean(message.messageId), isEvent: Boolean(message.isEvent),
       targetIsSelected: targetChannelId === s.selectedChannel?.id, canUseSelectedChannel: s.canUseSelectedChannel,
     }) || !s.token || !targetChannelId || !message.messageId) {
-      if (options?.rethrow) throw new Error("Couldn't update the message because its conversation isn't ready yet");
+      if (options?.rethrow) throw new Error("Couldn't update the block because its conversation isn't ready yet");
       return undefined;
     }
     let saving: ReturnType<typeof s.historyBook.beginChange> | undefined;
@@ -2815,7 +2815,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     } catch (err) {
       if (saving && !saving.current()) return undefined;
       if (saving) saving.fail(err instanceof XMatrixApiError ? flowFailure(err.status, err.code) : "temporary");
-      else setHistoryError(userErrorMessage(err, "Couldn't update the message"));
+      else setHistoryError(userErrorMessage(err, "Couldn't update the block"));
       if (options?.rethrow) throw err;
       return undefined;
     }
@@ -2984,7 +2984,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       }
       s.invalidateStaleChannelHistory(targetChannelId);
       setHistoryError(null);
-    } catch (err) { setHistoryError(userErrorMessage(err, "Couldn't update the message")); }
+    } catch (err) { setHistoryError(userErrorMessage(err, "Couldn't update the block")); }
   }
 
   useFlowAutoSync({

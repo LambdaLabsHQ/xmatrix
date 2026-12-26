@@ -81,7 +81,7 @@ export async function readChannelDocumentWindows(database: AuthorityDatabase, in
     maxRows: Math.max(1, messageIds.length * 110),
   }));
   requireAuthorizedChannel(rows[0]?.authorized,
-    () => new MessageAuthorityError("forbidden", 403, "Channel message read is not authorized"));
+    () => new MessageAuthorityError("forbidden", 403, "Document read is not authorized"));
   const windows = new Map<string, Record<string, unknown>[]>();
   for (const row of rows) {
     if (!row.message_id) continue;

@@ -9,6 +9,8 @@ import type { Context, Hono } from "hono";
 
 import { platformAdminSpaceId } from "./admin-platform-access";
 import type { AuthUser } from "./auth";
+import { readDocumentExcerpt, type HistoryPayload } from "./channel-document-window";
+import { isVisibleDocumentChunk } from "./channel-document-adapter";
 import { channelMessageCommand, channelMessageHistory } from "./channel-messages";
 import { crossSpaceReadDatabase, runProof } from "./cross-space-read";
 import { boundedDeploymentSpaceId } from "./deployment-space-access";
@@ -52,7 +54,7 @@ function reader(user: AuthUser): SupportReader {
 }
 
 const partLabel: Record<SupportHandoffPart, string> = {
-  messages: "this conversation's messages", diagnostics: "diagnostics (execution states, failure codes)",
+  messages: "the shared Flow document", diagnostics: "diagnostics (execution states, failure codes)",
   logs: "recent daemon logs, redacted on their machine",
 };
 
@@ -72,7 +74,7 @@ async function postSupportCard(env: Env, handoff: SupportHandoff, supportOwnerUs
   const ref = `${handoff.spaceId}/${handoff.id}`;
   const included = handoff.parts.length ? handoff.parts.map((part) => `- ${partLabel[part]}`).join("\n")
     : "- nothing but this line";
-  const agentCommands = handoff.parts.map((part) => `\`xmatrix support read ${ref} ${part}\``);
+  const agentCommands = handoff.parts.map((part) => `\`xmatrix support read ${ref} ${part === "messages" ? "document" : part}\``);
   await appendHubCard(env, handoff.supportChannelId, {
     commandId: `support-handoff-open:${handoff.id}`, messageId: `support-handoff:${handoff.id}`,
     channelId: handoff.supportChannelId, messageKind: SUPPORT_HANDOFF_MESSAGE_KIND,
@@ -81,8 +83,7 @@ async function postSupportCard(env: Env, handoff: SupportHandoff, supportOwnerUs
       quoted(handoff.line), "", "They included:", included, "",
       `Readable until ${day(handoff.expiresAt)} unless they withdraw it. Each read is shown to them.`,
       ...(agentCommands.length ? ["",
-        `Agents in this conversation read what was shared with ${agentCommands.join(", ")}${
-          handoff.parts.includes("messages") ? ` (or \`xmatrix channel history ${handoff.channelId}\`)` : ""}.`] : []),
+        `Read the shared material with ${agentCommands.join(", ")}.`] : []),
       `Handoff ref: \`${ref}\`. Answer them on this card (it lands in their conversation as xMatrix support), ` +
         `with \`xmatrix support reply ${ref} "<reply>"\` after human confirmation, or by email.`].join("\n"),
     residual: { appMetadata: { xmatrixProvenance: "system_fact", xmatrixSystemNotice: true,
@@ -202,11 +203,19 @@ export function registerSupportHandoffRoutes(app: Hono<{ Bindings: Env }>): void
     let answer: Record<string, unknown>;
     if (part === "messages") {
       const limit = Math.min(Math.max(Number(c.req.query("limit")) || 50, 1), HISTORY_LIMIT_MAX);
-      const beforeSequence = Number(c.req.query("beforeSequence"));
-      // Read as the person, through the same authority their own reads use.
-      answer = { history: await channelMessageHistory(c.env, { channelId: handoff.channelId, limit,
-        ...(Number.isSafeInteger(beforeSequence) && beforeSequence > 0 ? { beforeSequence } : {}),
-        principal: { kind: "user", id: handoff.ownerUserId } }) };
+      // The document view uses exactly the existing grant, owner and access log.
+      const principal = { kind: "user" as const, id: handoff.ownerUserId };
+      if (c.req.query("view") === "document") {
+        const beforePosition = c.req.query("beforePosition"), beforeMessageId = c.req.query("beforeBlockId");
+        answer = { document: await readDocumentExcerpt(c.env, {
+          channelId: handoff.channelId, principal, limit, beforePosition, beforeMessageId,
+        }) };
+      } else {
+        const beforeSequence = Number(c.req.query("beforeSequence"));
+        const history: HistoryPayload = await channelMessageHistory(c.env, { channelId: handoff.channelId, limit,
+          ...(Number.isSafeInteger(beforeSequence) && beforeSequence > 0 ? { beforeSequence } : {}), principal });
+        answer = { history: { ...history, messages: history.messages?.filter(isVisibleDocumentChunk) ?? [] } };
+      }
     } else {
       answer = part === "logs" ? { logExcerpt: read.logExcerpt ?? "" } : { diagnostics: read.diagnostics ?? [] };
     }

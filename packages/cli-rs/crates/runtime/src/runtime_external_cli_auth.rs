@@ -1194,7 +1194,7 @@ fn report_local_turn_output(vendor: &str, local_output: &str, channel_id: Option
     eprintln!("{local_output}");
     if let Some(channel_id) = channel_id {
         eprintln!(
-            "{} {vendor} local output is not a channel message for {channel_id}; write `⟦doc <target> …⟧ … ⟦/doc⟧` for channel-visible replies.",
+            "{} {vendor} output stays local. To update {channel_id}, write `⟦doc <target> …⟧ … ⟦/doc⟧` for channel-visible replies.",
             "○".cyan().bold()
         );
     }

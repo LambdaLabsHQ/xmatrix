@@ -11,7 +11,7 @@ export function registerAgentRoutingRoutes(app: Hono<{ Bindings: Env }>,
       try {
         await authenticate(c.req.raw, c.env);
         return c.json({ code: "routing_endpoint_retired",
-          error: "Send a Channel message with @auto or a harness mention." }, 410,
+          error: "Add a block with @auto or a harness mention." }, 410,
         { "cache-control": "private, no-store" });
       } catch (error) {
         return c.json({ error: "Routing request unavailable" }, requestErrorStatus(error),

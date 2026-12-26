@@ -6,7 +6,7 @@ import {
   type DirectedDocumentRange,
   type DocumentWindowToken,
 } from "@xmatrix/protocol";
-import { projectChannelDocumentWindow } from "./channel-document-adapter";
+import { isVisibleDocumentChunk, projectChannelDocumentWindow } from "./channel-document-adapter";
 import type { ChannelDocumentHistoryMessage } from "./channel-document-history";
 import { channelMessageAnnotations, channelMessageHistory } from "./channel-messages";
 import { readChannelDocumentWindowFromBlocks } from "./channel-document-storage-cutover";
@@ -28,6 +28,28 @@ export function projectHistoryPayloadWindow(channelId: string, payload: HistoryP
     historyHeadSequence: payload.historyHeadSequence,
     contentRevision: payload.contentAuthority?.contentRevision,
   });
+}
+
+// Keep attribution and activity timestamps alongside the same visible body
+// used by the editor. A physical page can contain only hidden records.
+export function visibleDocumentExcerpt(payload: HistoryPayload) {
+  const rows = payload.messages ?? [];
+  const edge = rows[0];
+  const beforePosition = edge && effectiveBlockPosition(edge);
+  const blocks = rows.filter(isVisibleDocumentChunk).map(row => ({
+    blockId: row.messageId, sequence: row.sequence, body: row.body,
+    author: row.from?.label || row.from?.name || row.from?.id || "Someone",
+    authorKind: row.from?.kind ?? row.authorKind, sentAt: row.sentAt, editedAt: row.editedAt,
+  }));
+  return {
+    blocks, contentRevision: payload.contentAuthority?.contentRevision,
+    ...(payload.hasMore && edge && beforePosition ? { beforePosition, beforeBlockId: edge.messageId } : {}),
+  };
+}
+
+export async function readDocumentExcerpt(env: Env, input: Pick<Parameters<typeof channelMessageHistory>[1],
+  "channelId" | "principal" | "limit" | "beforePosition" | "beforeMessageId">) {
+  return visibleDocumentExcerpt(await readSelectionHistory(env, { ...input, order: "position" }));
 }
 
 export function documentEnds(request: {
