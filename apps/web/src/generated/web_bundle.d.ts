@@ -5017,7 +5017,6 @@ export interface WvmFastRestingProseInput {
   readonly isJumpHighlighted: boolean;
   readonly hasOpenReductionAnchors: boolean;
   readonly hasReadingFocus: boolean;
-  readonly hasPageEdits: boolean;
   readonly hasMemoryEmbeds: boolean;
   readonly hasLinkedMemory: boolean;
   readonly hasInvocationActivity: boolean;

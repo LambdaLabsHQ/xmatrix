@@ -10,7 +10,7 @@ import {
   fsdRowCoversUnderWordsGrid,
   fsdShouldDeleteSliceAttachments,
 } from "#mbt/component_engines";
-import { useLayoutEffect, useRef, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, type RefObject } from "react";
 import { clearSelectionWithin } from "@/lib/clear-selection-within";
 import { lookupLiveBlockEditorView, lookupLiveBlockEditorViewInside, resolveLiveBlockMarkdownOffsetAtDom } from "@/components/dashboard/live-block-view-registry";
 import { restingMarkdownPoint } from "@/components/dashboard/resting-markdown-point";
@@ -272,7 +272,7 @@ export function useFlowSelectionDelete({
 
   useLayoutEffect(() => { if (!openingTailMounted) repaintSelection.current?.(); }, [openingTailMounted]);
 
-  useLayoutEffect(() => {
+  useEffect(() => {
     const previous = gesture.current;
     gesture.current = null;
     if (!enabled) { onSelection(null); return; }

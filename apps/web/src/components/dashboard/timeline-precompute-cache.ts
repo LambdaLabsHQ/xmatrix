@@ -77,6 +77,7 @@ export interface PrecomputedOpeningRowHint {
 export interface PrecomputedTimelineBase {
   readonly inlineComments: ReturnType<typeof collectInlineCommentThreads<TimelineItem>>;
   readonly messageById: Map<string, TimelineItem>;
+  readonly timelineById: Map<string, TimelineItem>;
   readonly continuedTurnFailures: ReadonlySet<string>;
   readonly handoffSuccessorReplies: ReadonlyMap<string, string>;
   readonly visibleTimeline: readonly TimelineItem[];
@@ -142,7 +143,9 @@ export function getPrecomputedTimelineBase(timeline: readonly TimelineItem[]): P
 
   const inlineComments = collectInlineCommentThreads<TimelineItem>(timeline);
   const messageById = new Map<string, TimelineItem>();
+  const timelineById = new Map<string, TimelineItem>();
   for (const item of timeline) {
+    timelineById.set(item.messageId || item.id, item);
     if (item.messageId && !item.recalledAt) {
       messageById.set(item.messageId, item);
     }
@@ -222,6 +225,7 @@ export function getPrecomputedTimelineBase(timeline: readonly TimelineItem[]): P
   const entry: PrecomputedTimelineBase = {
     inlineComments,
     messageById,
+    timelineById,
     continuedTurnFailures,
     handoffSuccessorReplies,
     visibleTimeline,

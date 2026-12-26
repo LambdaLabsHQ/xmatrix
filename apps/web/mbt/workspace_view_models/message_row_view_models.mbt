@@ -20,7 +20,6 @@ pub(all) struct WvmFastRestingProseInput {
   isJumpHighlighted : Bool
   hasOpenReductionAnchors : Bool
   hasReadingFocus : Bool
-  hasPageEdits : Bool
   hasMemoryEmbeds : Bool
   hasLinkedMemory : Bool
   hasInvocationActivity : Bool
@@ -48,7 +47,7 @@ pub fn wvm_can_render_fast_resting_prose_row(
   if input.waitsOnReader || input.isJumpHighlighted || input.hasOpenReductionAnchors || input.hasReadingFocus {
     return false
   }
-  if input.hasPageEdits || input.hasMemoryEmbeds || input.hasLinkedMemory || input.hasInvocationActivity {
+  if input.hasMemoryEmbeds || input.hasLinkedMemory || input.hasInvocationActivity {
     return false
   }
   if !input.hasMessageId || (input.senderKind != "user" && input.senderKind != "agent") {
