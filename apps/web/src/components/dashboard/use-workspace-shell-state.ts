@@ -17,7 +17,10 @@ import {
   channelFrameRequiredVersion, isCachedHistoryStaleForChannel,
 } from "./channel-history-warmup";
 import { createRecentFlowEditSyncPool, prefetchVerifiedOpeningPageEdits } from "./departed-flow-edits";
-import { hasOpeningContext, hasOpeningMemory, openingContextStatus, openingEditIds, openingTailEdits } from "./channel-opening-context";
+import {
+  hasOpeningContext, hasOpeningMemory, openingContextStatus, openingEditIds,
+  openingInlineLinkedPageIds, openingTailEdits,
+} from "./channel-opening-context";
 import {
   needsHistoryPrefix, startChannelHistoryRead, type ChannelHistoryReadContext,
 } from "./channel-history-read";
@@ -29,7 +32,8 @@ import { createPresentedChannelTail } from "./presented-channel-tail";
 import { createFastChannelSwitchStore } from "./fast-channel-switch-stage";
 import { useMachineDaemonLoad } from "./use-machine-daemon-load";
 import {
-  advanceOpeningFrameVisit, applyChannelOpenBundleToCaches, prefetchMissingPageEditSnapshots,
+  advanceOpeningFrameVisit, applyChannelOpenBundleToCaches,
+  prefetchMissingLinkedPageDocuments, prefetchMissingPageEditSnapshots,
   hydrateMissingWindowLayoutDeps, invalidateChannelOpenBundleSidecars,
   needsMoreOpeningRows, seedBundledPageEdits, seedEmptyConversationMemory, purgeProvisionalChannelSidecars,
   type PinnedOpeningFrameVisit,
@@ -322,6 +326,12 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
           userId: authenticatedUserId, token, channelId, messages: heldWindow.messages,
         });
       }
+      const linkedPageIds = openingInlineLinkedPageIds(
+        queryClient, authenticatedUserId, channelSpaceId, channelId, heldWindow, openingContext,
+      );
+      if (linkedPageIds.length > 0) {
+        void prefetchMissingLinkedPageDocuments(queryClient, authenticatedUserId, channelSpaceId, token, linkedPageIds);
+      }
       return;
     }
     const started = historyPreloadRef.current.start(key, async (signal, warmup) => {
@@ -336,6 +346,22 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
         queryClient, userId: authenticatedUserId, spaceId, channelId, token, messages: page.messages,
         channel: latestContext.channel, spaceMetadata: latestContext.spaceMetadata, signal,
       });
+      if (page.messages.length > 0 && spaceId && !historyBook.get(channelId)?.provisional) {
+        const linkedPageIds = openingInlineLinkedPageIds(
+          queryClient, authenticatedUserId, spaceId, channelId, page, latestContext,
+        );
+        if (linkedPageIds.length > 0) {
+          if (selectedChannelIdRef.current === channelId || priority !== "auto") {
+            void prefetchMissingLinkedPageDocuments(queryClient, authenticatedUserId, spaceId, token, linkedPageIds, signal);
+          } else if (!warmup) {
+            void prefetchMissingLinkedPageDocuments(
+              queryClient, authenticatedUserId, spaceId, token, linkedPageIds,
+              signal, () => canPrefetchInBackground() && selectedChannelIdRef.current !== channelId
+                && !historyBook.hasLocalChanges(channelId) && !isCachedHistoryStaleForChannel(page, mergeChannelHighWater(channelId, undefined)),
+            );
+          }
+        }
+      }
       if (page.messages.length > 0 && spaceId && page.contentRevision !== undefined
         && page.openBundle?.pageEdits?.spaceId === spaceId && !historyBook.get(channelId)?.provisional) {
         const tailEdits = openingTailEdits(queryClient, authenticatedUserId, channelId, page, latestContext);

@@ -202,7 +202,8 @@ export function recordChannelSwitchAlertSample(
 ): ChannelSwitchAlertStep {
   const nowMs = Math.max(0, Math.round(sample.nowMs));
   const elapsedMs = Math.max(0, Math.round(sample.elapsedMs));
-  const cutoffMs = nowMs - CHANNEL_SWITCH_ALERT_WINDOW_MS;
+  const windowAnchorMs = state.samples.reduce((max, s) => (s.atMs > max ? s.atMs : max), nowMs);
+  const cutoffMs = windowAnchorMs - CHANNEL_SWITCH_ALERT_WINDOW_MS;
   const entry: StoredSwitchSample = {
     atMs: nowMs,
     elapsedMs,
@@ -212,10 +213,12 @@ export function recordChannelSwitchAlertSample(
     userHash: sample.userHash.trim() || "unknown",
   };
   const filtered = state.samples.filter((s) => s.atMs >= cutoffMs);
-  // `waiting` uses `keepalive: true` while `visible` uses a normal stream, so a
-  // switch that completes right after 1 s can deliver `visible` before `waiting`.
-  // Absorb a late `waiting` into the matching unpaired completed slow sample
-  // instead of double-counting one switch into a false burst.
+  // `waiting` uses `keepalive: true` while `visible` uses a normal stream, and
+  // each request stamps `nowMs` on its stateless edge Worker before the DO RPC.
+  // Thus `visible` can reach the DO before `waiting` with either `waiting.nowMs < visible.atMs`
+  // (up to WAITING_VISIBLE_COALESCE_WINDOW_MS earlier) or `waiting.nowMs > visible.atMs`
+  // (up to OUT_OF_ORDER_WAITING_COALESCE_WINDOW_MS later). Absorb the late `waiting`
+  // into the matching unpaired slow `visible` instead of double-counting one switch.
   if (entry.waiting && entry.userHash !== "unknown") {
     for (let i = filtered.length - 1; i >= 0; i -= 1) {
       const prev = filtered[i]!;
@@ -225,7 +228,7 @@ export function recordChannelSwitchAlertSample(
         && prev.userHash === entry.userHash
         && prev.elapsedMs >= CHANNEL_SWITCH_SLOW_MS
         && entry.elapsedMs <= prev.elapsedMs
-        && nowMs - prev.atMs >= 0
+        && prev.atMs - nowMs <= WAITING_VISIBLE_COALESCE_WINDOW_MS
         && nowMs - prev.atMs <= OUT_OF_ORDER_WAITING_COALESCE_WINDOW_MS
       ) {
         const paired: StoredSwitchSample = { ...prev, hadWaiting: true };
@@ -239,19 +242,29 @@ export function recordChannelSwitchAlertSample(
   }
   // A single stalled channel switch emits a `waiting` checkpoint followed by a
   // final `visible` report when it completes. Replace the matching recent
-  // waiting checkpoint for the same user instead of double-counting one switch.
+  // waiting checkpoint for the same user (allowing cross-isolate Worker clock skew)
+  // instead of double-counting one switch.
   let coalescedWaitingIdx = -1;
   if (!entry.waiting && entry.userHash !== "unknown") {
     for (let i = filtered.length - 1; i >= 0; i -= 1) {
       const prev = filtered[i]!;
-      if (prev.waiting && prev.userHash === entry.userHash && nowMs - prev.atMs >= 0 && nowMs - prev.atMs <= WAITING_VISIBLE_COALESCE_WINDOW_MS) {
+      if (
+        prev.waiting
+        && prev.userHash === entry.userHash
+        && prev.atMs - nowMs <= OUT_OF_ORDER_WAITING_COALESCE_WINDOW_MS
+        && nowMs - prev.atMs <= WAITING_VISIBLE_COALESCE_WINDOW_MS
+      ) {
         coalescedWaitingIdx = i;
         break;
       }
     }
   }
   const merged = coalescedWaitingIdx >= 0
-    ? [...filtered.slice(0, coalescedWaitingIdx), { ...entry, hadWaiting: true }, ...filtered.slice(coalescedWaitingIdx + 1)]
+    ? [
+        ...filtered.slice(0, coalescedWaitingIdx),
+        { ...entry, atMs: Math.max(nowMs, filtered[coalescedWaitingIdx]!.atMs), hadWaiting: true },
+        ...filtered.slice(coalescedWaitingIdx + 1),
+      ]
     : [...filtered, entry];
   const recent = merged.slice(-MAX_RETAINED_SAMPLES);
   const isSlow = elapsedMs >= CHANNEL_SWITCH_SLOW_MS;
