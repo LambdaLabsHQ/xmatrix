@@ -14,6 +14,7 @@ import { olderPageHead, pageReferenceSummaryQueryKey, pageRevisionBodyQueryKey }
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import type { HistoryWindow } from "./channel-history-book";
 import { verifiedOpeningPageEdits } from "./channel-open-bundle-cache";
+import { pageEditsQueryKey } from "./page-message-edits-hold";
 import {
   isLatestRevisionAuthoredInFlow,
   linkNeedsInlinePageDocument,
@@ -187,10 +188,17 @@ export function openingContextStatus(
 ): "ready" | "pending" | "missing" {
   if (!held || !hasOpeningMemory(client, userId, spaceId, channelId, held, context)) return "missing";
   const edits = openingTailEdits(client, userId, channelId, held, context);
-  if (!edits) return "missing";
+  let pending = false;
+  if (!edits) {
+    const editIds = openingEditIds(held, context);
+    const editState = held.contentRevision !== undefined && editIds.length > 0
+      ? client.getQueryState(pageEditsQueryKey(userId, channelId, held.contentRevision, editIds))
+      : undefined;
+    if (editState?.fetchStatus !== "fetching") return "missing";
+    pending = true;
+  }
   // An in-flight linked page document, inline diff baseline, or edit revision can
   // be joined seamlessly, but cannot supply the Frame-0 preview until it arrives.
-  let pending = false;
   for (const pageId of openingInlineLinkedPageIds(client, userId, spaceId, channelId, held, context)) {
     const summary = client.getQueryData<ChannelOpenBundlePageSummary>(
       pageReferenceSummaryQueryKey(userId, spaceId, pageId),
@@ -221,13 +229,15 @@ export function openingContextStatus(
     if (bodyState?.status === "error") continue;
     return "missing";
   }
-  for (const edit of edits) {
-    for (const revision of pageEditRevisionNumbers(edit)) {
-      const key = xmatrixQueryKeys.domain({ userId }, "page-document-revision", [spaceId, edit.pageId, revision]);
-      const state = client.getQueryState(key);
-      if (state?.data !== undefined) continue;
-      if (state?.fetchStatus !== "fetching") return "missing";
-      pending = true;
+  if (edits) {
+    for (const edit of edits) {
+      for (const revision of pageEditRevisionNumbers(edit)) {
+        const key = xmatrixQueryKeys.domain({ userId }, "page-document-revision", [spaceId, edit.pageId, revision]);
+        const state = client.getQueryState(key);
+        if (state?.data !== undefined) continue;
+        if (state?.fetchStatus !== "fetching") return "missing";
+        pending = true;
+      }
     }
   }
   return pending ? "pending" : "ready";

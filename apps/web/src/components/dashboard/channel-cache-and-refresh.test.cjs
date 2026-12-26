@@ -1169,3 +1169,115 @@ test("openingContextStatus requires inline MemoryLiveBlockWindow diff baselines 
     qc.clear();
   }
 });
+
+test("invalidateChannelOpenBundleSidecars and purgeStaleChannelPageEdits preserve sidecars at or above staleBelowRevision", () => {
+  const userId = "user-rev-sidecar-preserve";
+  const spaceId = "space-rev-sidecar-preserve";
+  const channelId = "ch-rev-sidecar-preserve";
+  const pageId = "88888888-8888-4888-8888-888888888888";
+  const qc = new QueryClient();
+  const edit = {
+    messageId: "m1",
+    pageId,
+    title: "Spec",
+    revisions: [{ revision: 2, basedOnRevision: 1 }],
+  };
+
+  applyChannelOpenBundleToCaches(qc, userId, {
+    channelId,
+    spaceId,
+    linkedPages: [],
+    memoryCursorTrail: [],
+    pageEdits: { spaceId, messageIds: ["m1"], edits: [edit] },
+    agentLaunches: { sourceMessageIds: ["m1"], page: { launches: [], nextCursor: null } },
+  }, 11);
+  qc.setQueryData(pageEditsScopeKey(userId, channelId), { revision: 11, messageIds: ["m1"] });
+  qc.setQueryData(pageEditsQueryKey(userId, channelId, 10, ["m1"]), { contentRevision: 10, edits: [] });
+  qc.setQueryData(pageEditsQueryKey(userId, channelId, 11, ["m1"]), { contentRevision: 11, edits: [edit] });
+  qc.setQueryData(pageEditsQueryKey(userId, channelId, undefined, ["m1"]), { contentRevision: null, edits: [] });
+
+  // Advancing historyBook from rev 10 -> rev 11 after /open already seeded rev 11 sidecars must
+  // NOT destroy the freshly-seeded rev 11 bundledPageEdits, bundledLaunches, or pageEditsScope.
+  invalidateChannelOpenBundleSidecars(qc, userId, channelId, 11);
+  assert.equal(hasBundledAgentLaunches(qc, userId, channelId), true);
+  assert.equal(readBundledPageEdits(qc, userId, channelId, ["m1"], 11)?.edits.length, 1);
+  assert.deepEqual(qc.getQueryData(pageEditsScopeKey(userId, channelId)), { revision: 11, messageIds: ["m1"] });
+
+  // Revision-bounded stale purge keeps rev 11 while removing rev 10 and unversioned entries.
+  purgeStaleChannelPageEdits(qc, userId, channelId, 11);
+  assert.equal(hasBundledAgentLaunches(qc, userId, channelId), true);
+  assert.equal(readBundledPageEdits(qc, userId, channelId, ["m1"], 11)?.edits.length, 1);
+  assert.equal(qc.getQueryData(pageEditsQueryKey(userId, channelId, 10, ["m1"])), undefined);
+  assert.equal(qc.getQueryData(pageEditsQueryKey(userId, channelId, undefined, ["m1"])), undefined);
+  assert.equal(qc.getQueryData(pageEditsQueryKey(userId, channelId, 11, ["m1"]))?.edits.length, 1);
+
+  // Advancing to rev 12 removes all rev 11 sidecars and queries.
+  purgeStaleChannelPageEdits(qc, userId, channelId, 12);
+  assert.equal(hasBundledAgentLaunches(qc, userId, channelId), false);
+  assert.equal(readBundledPageEdits(qc, userId, channelId, ["m1"], 11), undefined);
+  assert.equal(qc.getQueryData(pageEditsScopeKey(userId, channelId)), undefined);
+  assert.equal(qc.getQueryData(pageEditsQueryKey(userId, channelId, 11, ["m1"])), undefined);
+
+  // Unbounded invalidation (no revision) continues to fail closed and clear everything.
+  applyChannelOpenBundleToCaches(qc, userId, {
+    channelId,
+    spaceId,
+    pageEdits: { spaceId, messageIds: ["m1"], edits: [edit] },
+    agentLaunches: { sourceMessageIds: ["m1"], page: { launches: [], nextCursor: null } },
+  }, 12);
+  invalidateChannelOpenBundleSidecars(qc, userId, channelId);
+  assert.equal(hasBundledAgentLaunches(qc, userId, channelId), false);
+  assert.equal(readBundledPageEdits(qc, userId, channelId, ["m1"], 12), undefined);
+  qc.clear();
+});
+
+test("openingContextStatus reports pending while page-message-edits is in flight for held revision", async () => {
+  const userId = "user-pending-edits-ctx";
+  const spaceId = "space-pending-edits-ctx";
+  const channelId = "ch-pending-edits-ctx";
+  const manualPageId = "99999999-9999-4999-8999-999999999999";
+  const nowIso = "2026-12-26T10:04:47Z";
+  const held = {
+    messages: [{
+      messageId: "m-agent-1",
+      channelId,
+      sequence: 1,
+      body: "Agent reply.",
+      from: { kind: "agent", identityId: "agent:codex", label: "codex" },
+      sentAt: nowIso,
+    }],
+    contentRevision: 9,
+    historyHeadSequence: 1,
+    hasOlderMessages: false,
+  };
+  const qc = new QueryClient();
+  seedEmptyConversationMemory(qc, userId, spaceId, channelId);
+
+  // Before page-message-edits starts, openingContextStatus is "missing".
+  assert.equal(openingContextStatus(qc, userId, spaceId, channelId, held), "missing");
+
+  const key = pageEditsQueryKey(userId, channelId, 9, ["m-agent-1"]);
+  let resolveEdits;
+  const fetchPromise = qc.prefetchQuery({
+    queryKey: key,
+    queryFn: () => new Promise((resolve) => { resolveEdits = resolve; }),
+  });
+  assert.equal(openingContextStatus(qc, userId, spaceId, channelId, held), "pending");
+
+  // If an inline linked page doc is also missing and NOT fetching, stay "missing" rather than "pending".
+  qc.setQueryData(xmatrixQueryKeys.domain({ userId }, "conversation-page-links", [spaceId, channelId]), [
+    { linkId: "l-manual", conversationId: channelId, pageId: manualPageId, blockId: "", source: "manual", createdAt: nowIso, lastSeenAt: nowIso },
+  ]);
+  assert.equal(openingContextStatus(qc, userId, spaceId, channelId, held), "missing");
+
+  // Once the linked page doc is present, pending page-message-edits reports "pending", then "ready" on settlement.
+  qc.setQueryData(xmatrixQueryKeys.domain({ userId }, "page-document", [spaceId, manualPageId]), {
+    pageId: manualPageId, title: "Manual", body: "# Manual", headRevision: 1,
+  });
+  assert.equal(openingContextStatus(qc, userId, spaceId, channelId, held), "pending");
+
+  resolveEdits({ contentRevision: 9, edits: [] });
+  await fetchPromise;
+  assert.equal(openingContextStatus(qc, userId, spaceId, channelId, held), "ready");
+  qc.clear();
+});

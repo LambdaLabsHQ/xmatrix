@@ -34,6 +34,34 @@ export class ChannelHistoryPreload<T extends {
   // only fresh in-flight work, never a second cache of resolved history or a
   // stalled low-priority warmup that would delay a foreground click.
   private readonly warming = new Map<string, { readonly promise: Promise<T>; readonly startedAt: number }>();
+  private readonly openingHolds = new Map<string, { count: number; onEmpty: Set<() => void> }>();
+
+  /**
+   * Holds `openingBundle(key)` across the microtask gap between preload settlement
+   * and `applyChannelHistory(...)` committing the window to `historyBook`, so
+   * revision-keyed consumers (`useMessagePageEdits`) never render an older window
+   * against newly-seeded higher-revision sidecars.
+   */
+  holdOpening(key: string): () => void {
+    let hold = this.openingHolds.get(key);
+    if (!hold) {
+      hold = { count: 0, onEmpty: new Set() };
+      this.openingHolds.set(key, hold);
+    }
+    hold.count += 1;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const current = this.openingHolds.get(key);
+      if (!current) return;
+      current.count -= 1;
+      if (current.count <= 0) {
+        this.openingHolds.delete(key);
+        for (const notify of current.onEmpty) notify();
+      }
+    };
+  }
 
   async warm(key: string, read: () => Promise<T>, now = Date.now()): Promise<T | undefined> {
     if (this.has(key, now) || this.warming.has(key)) return undefined;
@@ -113,7 +141,11 @@ export class ChannelHistoryPreload<T extends {
     const remainingMs = Math.max(0, graceMs - Math.max(0, Date.now() - entry.createdAtWallMs));
     if (remainingMs <= 0) return;
     const settled = new AbortController();
-    void entry.promise.then(() => settled.abort());
+    void entry.promise.then(() => {
+      const hold = this.openingHolds.get(key);
+      if (hold && hold.count > 0) hold.onEmpty.add(() => settled.abort());
+      else settled.abort();
+    });
     const signal = AbortSignal.any([entry.controller.signal, settled.signal, AbortSignal.timeout(remainingMs)]);
     return {
       pending: () => !signal.aborted,
@@ -164,6 +196,10 @@ export class ChannelHistoryPreload<T extends {
 
   clear(): void {
     this.warming.clear();
+    for (const hold of this.openingHolds.values()) {
+      for (const notify of hold.onEmpty) notify();
+    }
+    this.openingHolds.clear();
     cancel(this.pending);
     cancel(this.opening);
     this.opening = undefined;

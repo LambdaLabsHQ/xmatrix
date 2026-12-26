@@ -34,7 +34,7 @@ import { useMachineDaemonLoad } from "./use-machine-daemon-load";
 import {
   advanceOpeningFrameVisit, applyChannelOpenBundleToCaches,
   prefetchMissingInlineDiffBaselines, prefetchMissingLinkedPageDocuments, prefetchMissingPageEditSnapshots,
-  hydrateMissingWindowLayoutDeps, invalidateChannelOpenBundleSidecars,
+  hydrateMissingWindowLayoutDeps, invalidateChannelOpenBundleSidecars, isStalePageMessageEditsQuery,
   needsMoreOpeningRows, seedBundledPageEdits, seedEmptyConversationMemory, purgeProvisionalChannelSidecars,
   type PinnedOpeningFrameVisit,
 } from "./channel-open-bundle-cache";
@@ -292,6 +292,46 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     return { channel, spaceMetadata };
   }, [channelsRef, realtimeChannels]);
 
+  const prefetchOpenBundleFollowUps = useCallback((
+    channelId: string,
+    page: Awaited<ReturnType<typeof fetchChannelHistory>>,
+    spaceId: string | null | undefined,
+    accessToken: string,
+    latestContext: ReturnType<typeof openingContextForChannel>,
+    signal?: AbortSignal,
+    continueLane?: () => boolean,
+  ) => {
+    if (!authenticatedUserId || !spaceId || page.messages.length === 0 || historyBook.get(channelId)?.provisional) return;
+    // Start edit-card revision snapshots FIRST so `page-document-revision` is already in flight
+    // before `prefetchMissingInlineDiffBaselines` checks it, preventing duplicate `?revision=N` fetches.
+    if (page.contentRevision !== undefined && page.openBundle?.pageEdits?.spaceId === spaceId) {
+      const tailEdits = openingTailEdits(queryClient, authenticatedUserId, channelId, page, latestContext);
+      void prefetchMissingPageEditSnapshots(
+        queryClient, authenticatedUserId, spaceId, accessToken, tailEdits, signal, continueLane,
+      );
+    }
+    const linkedPageIds = openingInlineLinkedPageIds(
+      queryClient, authenticatedUserId, spaceId, channelId, page, latestContext,
+    );
+    const warmDiffBaselines = () => {
+      const baselines = openingInlineDiffBaselines(
+        queryClient, authenticatedUserId, spaceId, channelId, page, latestContext,
+      );
+      if (baselines.length > 0) {
+        void prefetchMissingInlineDiffBaselines(
+          queryClient, authenticatedUserId, spaceId, accessToken, baselines, signal, continueLane,
+        );
+      }
+    };
+    if (linkedPageIds.length > 0) {
+      void prefetchMissingLinkedPageDocuments(
+        queryClient, authenticatedUserId, spaceId, accessToken, linkedPageIds, signal, continueLane,
+      ).then(warmDiffBaselines);
+    } else {
+      warmDiffBaselines();
+    }
+  }, [authenticatedUserId, historyBook, queryClient]);
+
   const preloadChannelHistory = useCallback((channelId: string, priority: RequestInit["priority"] = "high") => {
     const heldWindow = historyBook.get(channelId);
     const catalogVersion = mergeChannelHighWater(channelId, undefined);
@@ -357,54 +397,12 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
         queryClient, userId: authenticatedUserId, spaceId, channelId, token, messages: page.messages,
         channel: latestContext.channel, spaceMetadata: latestContext.spaceMetadata, signal,
       });
-      if (page.messages.length > 0 && spaceId && !historyBook.get(channelId)?.provisional) {
-        const linkedPageIds = openingInlineLinkedPageIds(
-          queryClient, authenticatedUserId, spaceId, channelId, page, latestContext,
-        );
-        const keepBackgroundWarming = () => canPrefetchInBackground() && selectedChannelIdRef.current !== channelId
-          && !historyBook.hasLocalChanges(channelId) && !isCachedHistoryStaleForChannel(page, mergeChannelHighWater(channelId, undefined));
-        const warmDiffBaselines = (continueLane?: () => boolean) => {
-          const baselines = openingInlineDiffBaselines(
-            queryClient, authenticatedUserId, spaceId, channelId, page, latestContext,
-          );
-          if (baselines.length > 0) {
-            void prefetchMissingInlineDiffBaselines(
-              queryClient, authenticatedUserId, spaceId, token, baselines, signal, continueLane,
-            );
-          }
-        };
-        if (selectedChannelIdRef.current === channelId || priority !== "auto") {
-          if (linkedPageIds.length > 0) {
-            void prefetchMissingLinkedPageDocuments(queryClient, authenticatedUserId, spaceId, token, linkedPageIds, signal)
-              .then(() => warmDiffBaselines());
-          } else {
-            warmDiffBaselines();
-          }
-        } else if (!warmup) {
-          if (linkedPageIds.length > 0) {
-            void prefetchMissingLinkedPageDocuments(
-              queryClient, authenticatedUserId, spaceId, token, linkedPageIds, signal, keepBackgroundWarming,
-            ).then(() => warmDiffBaselines(keepBackgroundWarming));
-          } else {
-            warmDiffBaselines(keepBackgroundWarming);
-          }
-        }
-      }
-      if (page.messages.length > 0 && spaceId && page.contentRevision !== undefined
-        && page.openBundle?.pageEdits?.spaceId === spaceId && !historyBook.get(channelId)?.provisional) {
-        const tailEdits = openingTailEdits(queryClient, authenticatedUserId, channelId, page, latestContext);
-        if (selectedChannelIdRef.current === channelId || priority !== "auto") {
-          // Foreground /open hit Hub's historical revision cap: start parallel
-          // base fetches immediately so PageEditCard joins them instead of
-          // starting a serial Wave-2 waterfall after React mounts.
-          void prefetchMissingPageEditSnapshots(queryClient, authenticatedUserId, spaceId, token, tailEdits, signal);
-        } else if (!warmup) {
-          void prefetchMissingPageEditSnapshots(
-            queryClient, authenticatedUserId, spaceId, token, tailEdits,
-            signal, () => canPrefetchInBackground() && selectedChannelIdRef.current !== channelId
-              && !historyBook.hasLocalChanges(channelId) && !isCachedHistoryStaleForChannel(page, mergeChannelHighWater(channelId, undefined)),
-          );
-        }
+      const keepBackgroundWarming = () => canPrefetchInBackground() && selectedChannelIdRef.current !== channelId
+        && !historyBook.hasLocalChanges(channelId) && !isCachedHistoryStaleForChannel(page, mergeChannelHighWater(channelId, undefined));
+      if (selectedChannelIdRef.current === channelId || priority !== "auto") {
+        prefetchOpenBundleFollowUps(channelId, page, spaceId, token, latestContext, signal);
+      } else if (!warmup) {
+        prefetchOpenBundleFollowUps(channelId, page, spaceId, token, latestContext, signal, keepBackgroundWarming);
       }
       if (page.messages.length > 0 && selectedChannelIdRef.current !== channelId) {
         prewarmTimelineHandlerRef.current?.(channelId, page.messages);
@@ -418,7 +416,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     ) {
       setSelectedOpeningPreloadTick((tick) => tick + 1);
     }
-  }, [applyFetchedChannelSidecars, realtimeChannels, historyBook, authenticatedUserId, mergeChannelHighWater, historyPreloadKey, openingContextForChannel, queryClient, token]);
+  }, [applyFetchedChannelSidecars, realtimeChannels, historyBook, authenticatedUserId, mergeChannelHighWater, historyPreloadKey, openingContextForChannel, prefetchOpenBundleFollowUps, queryClient, token]);
 
   const authoritativeHistoryHeadRef = useRef<Map<string, number>>(new Map());
   const noteAuthoritativeHistoryHead = useCallback((channelId: string, headSequence: number | undefined) => {
@@ -498,12 +496,8 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
           messages: page.messages, channel: latestContext.channel, spaceMetadata: latestContext.spaceMetadata,
           prepending: scope.isOlderPageQuery && channelSwitchTimingRef.current?.channelId !== channelId, signal,
         });
-        if (!scope.isOlderPageQuery && authenticatedUserId && spaceId && page.messages.length > 0
-          && page.contentRevision !== undefined && page.openBundle?.pageEdits?.spaceId === spaceId) {
-          void prefetchMissingPageEditSnapshots(
-            queryClient, authenticatedUserId, spaceId, accessToken,
-            openingTailEdits(queryClient, authenticatedUserId, channelId, page, latestContext), signal,
-          );
+        if (!scope.isOlderPageQuery) {
+          prefetchOpenBundleFollowUps(channelId, page, spaceId, accessToken, latestContext, signal);
         }
         return page;
       },
@@ -540,7 +534,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       ));
     }
     return page;
-  }, [applyFetchedChannelSidecars, realtimeChannels, authenticatedUserId, historyBook, mergeChannelHighWater, historyPreloadKey, noteAuthoritativeHistoryHead, openingContextForChannel, queryClient]);
+  }, [applyFetchedChannelSidecars, realtimeChannels, authenticatedUserId, historyBook, mergeChannelHighWater, historyPreloadKey, noteAuthoritativeHistoryHead, openingContextForChannel, prefetchOpenBundleFollowUps, queryClient]);
 
   const timelineActiveRef = useRef(true);
   const timelinePinnedToBottomRef = useRef(true);
@@ -978,10 +972,13 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       prevRevision: prevRevision ?? 0, hasNextRevision: typeof contentRevision === "number",
       nextRevision: typeof contentRevision === "number" ? contentRevision : 0,
     });
-    if (plan.invalidateOpenBundle && authenticatedUserId) invalidateChannelOpenBundleSidecars(queryClient, authenticatedUserId, channelId);
+    const staleBelowRevision = typeof contentRevision === "number" ? contentRevision : undefined;
+    if (plan.invalidateOpenBundle && authenticatedUserId) {
+      invalidateChannelOpenBundleSidecars(queryClient, authenticatedUserId, channelId, staleBelowRevision);
+    }
     if (plan.invalidatePageMessageEdits) {
       void queryClient.invalidateQueries({
-        predicate: (query) => Array.isArray(query.queryKey) && query.queryKey.includes("page-message-edits") && query.queryKey.includes(channelId),
+        predicate: (query) => Array.isArray(query.queryKey) && isStalePageMessageEditsQuery(query.queryKey, channelId, staleBelowRevision),
       });
     }
   }, [authenticatedUserId, queryClient]);
