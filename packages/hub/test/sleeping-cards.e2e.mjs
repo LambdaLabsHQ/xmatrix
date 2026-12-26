@@ -7,7 +7,9 @@ import { admitRegisteredSpawn, askNornQuestion, connectAgent, createPgSpawnableS
 
 async function exerciseCards(first) {
   const owner = randomUUID();
-  const worker = await startMockUserHubWorker({ id: owner, email: "cards@example.com", name: "Cards",
+  const email = `cards-${first}-${owner.slice(0, 8)}@example.com`;
+  const handle = `cards-${first}-${owner.slice(0, 8)}`;
+  const worker = await startMockUserHubWorker({ id: owner, email, name: "Cards",
     vars: { XMATRIX_SECRET_CATALOG_KEY: "test-cards-only" } });
   let scenario, agent;
   try {
@@ -15,7 +17,7 @@ async function exerciseCards(first) {
     const { channelId, spaceId, daemon } = scenario;
     const query = (text, values = [channelId]) => inTestTransaction(tx => tx.query({ text, values }));
     await query(`INSERT INTO control.auth_users (id,name,email,handle,profile_version,created_at,updated_at)
-      VALUES ($1,'Cards','cards@example.com','cards',1,now(),now()) ON CONFLICT (id) DO NOTHING`, [owner]);
+      VALUES ($1,'Cards',$2,$3,1,now(),now()) ON CONFLICT (id) DO NOTHING`, [owner, email, handle]);
     const { command, token, body } = await launchScenarioRun(worker, scenario);
     agent = await connectAgent(worker, body, token);
     const call = async (path, payload, bearer = MOCK_TOKEN, method = "POST") => {

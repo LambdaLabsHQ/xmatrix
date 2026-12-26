@@ -418,8 +418,6 @@ export {
   alignMessageSummonDispatches,
   claimDueMessageSummonDispatches,
   countMessageSummonDispatches,
-  summarizeMessageSummonDispatches,
-  type MessageSummonDispatchSummary,
   extractOrderedSummonSpans,
   insertMessageSummonDispatchesInTx,
   normalizeSummonKey,
@@ -434,6 +432,10 @@ export {
   type MessageSummonDispatchState,
   type OrderedSummonSpan,
 } from "./message-summon-dispatches.js";
+export {
+  summarizeMessageSummonDispatches,
+  type MessageSummonDispatchSummary,
+} from "./message-summon-dispatch-summary.js";
 export { PostgresRegistrationRevocationRepository, type RegistrationStopIntent } from "./agent-registration-revocation.js";
 
 export type { RegistrationLaunchCandidate, RegistrationLaunchChooser, RegistrationModelFacts, ReusableMessageSelection } from "./agent-registration-launch.js";

@@ -51,7 +51,7 @@ export { publishLaunchRejectionNotices, unconfirmedLaunchNoticeBody, type Launch
 import { recordAgentLaunchFirstReply } from "./runtime-repository";
 import { captureServerErrorDiagnostic } from "./server-error-diagnostic";
 import type { Env } from "./types";
-import { runXMatrixAiInFlow } from "./xmatrix-ai-flow";
+import { runRegisteredXMatrixAiInFlow } from "./xmatrix-ai-flow-runtime";
 
 export const LAUNCH_DATABASE_RETRY_DELAYS_MS = [1_000, 3_000] as const;
 export type ProductMessagePostCommitEnv = ProductAgentMentionAuthorityEnv & Env;
@@ -299,7 +299,7 @@ export async function dispatchProductMessagePostCommit(input: ProductMessagePost
   }
   if (plan.inlineCollab) tasks.push(reconcileInlineCollaboratorBlockDelta({ previousBody: "", body: input.body, port: createChannelCollaboratorReconcilePort({ env: input.env as Env, channelId: input.channelId, actorUserId: input.actorUserId, requestId: `msg:${input.messageId}` }) }).catch(e => logFail("post_commit.inline_collaborators", input, e)));
   if (invokedXMatrixAi) {
-    tasks.push(runXMatrixAiInFlow({
+    tasks.push(runRegisteredXMatrixAiInFlow({
       env: input.env,
       channelId: input.channelId,
       messageId: input.messageId,
