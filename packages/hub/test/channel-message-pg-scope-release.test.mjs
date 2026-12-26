@@ -31,12 +31,14 @@ function createScopeTracker() {
   };
 }
 
+const loadWorkDispatch = () => loadCommonJsSourceModule(
+  new URL("../src/document-work-dispatch.ts", import.meta.url),
+  (name) => (name === "@xmatrix/core-mbt" ? coreMbt : {}),
+);
+
 test("channel message commands, moves, undos, relay updates, document patch side effects, and app fact upserts close PG request scope before DO fanout", async () => {
   const tracker = createScopeTracker();
-  const workDispatch = await loadCommonJsSourceModule(
-    new URL("../src/document-work-dispatch.ts", import.meta.url),
-    (name) => (name === "@xmatrix/core-mbt" ? coreMbt : {}),
-  );
+  const workDispatch = await loadWorkDispatch();
 
   let nextUpdateAppFactResult = null;
   let nextMutationResult = {};
@@ -224,10 +226,7 @@ test("channel message commands, moves, undos, relay updates, document patch side
 
 test("deliverPageEditToLinkedAgents closes PG request scope before DO delivery and resting wakes", async () => {
   const tracker = createScopeTracker();
-  const workDispatch = await loadCommonJsSourceModule(
-    new URL("../src/document-work-dispatch.ts", import.meta.url),
-    (name) => (name === "@xmatrix/core-mbt" ? coreMbt : {}),
-  );
+  const workDispatch = await loadWorkDispatch();
   const mod = await loadCommonJsSourceModule(
     new URL("../src/page-change-delivery.ts", import.meta.url),
     (name) => ({
