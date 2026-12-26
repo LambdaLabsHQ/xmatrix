@@ -2,7 +2,7 @@
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { QueryClient } = require("@tanstack/react-query");
+const { QueryClient, QueryObserver } = require("@tanstack/react-query");
 const { installTypeScriptRequire } = require("./typescript-require.cjs");
 const { createTestClock, flushMicrotasks } = require("./test-fixtures.cjs");
 
@@ -1280,4 +1280,104 @@ test("openingContextStatus reports pending while page-message-edits is in flight
   await fetchPromise;
   assert.equal(openingContextStatus(qc, userId, spaceId, channelId, held), "ready");
   qc.clear();
+});
+
+function holdPageRead(t, page) {
+  const started = Promise.withResolvers();
+  const gate = Promise.withResolvers();
+  const read = t.mock.method(pageApi, "read", async (_space, _page, _token, _revision, signal) => {
+    started.resolve(signal);
+    await gate.promise;
+    signal.throwIfAborted();
+    return { page };
+  });
+  return { started: started.promise, release: gate.resolve, read };
+}
+
+test("inline baselines and edit cards share the same pending revision in either order", async (t) => {
+  const { pageRecentDiffBaselinePrefetchOptions } = require("../pages/page-recent-changes.tsx");
+  const pageId = "overlapping-diff";
+  const userId = "reader";
+  const spaceId = "sp-1";
+  const docKey = (revision) => xmatrixQueryKeys.domain({ userId }, "page-document-revision", [spaceId, pageId, revision]);
+  for (const first of ["sidebar", "card", "inline"]) {
+    await t.test(first + " starts the read", async (t) => {
+      const qc = makeClient();
+      t.after(() => qc.clear());
+      const base = makeDoc(pageId, 3, "Earlier text", { revision: 2 });
+      qc.setQueryData(docKey(3), makeDoc(pageId, 3));
+      const { started, release, read } = holdPageRead(t, base);
+      const options = pageRecentDiffBaselinePrefetchOptions(userId, spaceId, pageId, "tok", 2);
+      const card = () => prefetchMissingPageEditSnapshots(qc, userId, spaceId, "tok", [makeEdit("edit", pageId, 2, 3)]);
+      const inline = () => qc.fetchQuery(options);
+      const lane = new AbortController();
+      const sidebar = () => prefetchMissingInlineDiffBaselines(qc, userId, spaceId, "tok", [{ pageId, revision: 2 }], lane.signal);
+      const pending = { sidebar, card, inline }[first]();
+      await started;
+      const joined = first === "card" ? inline() : card();
+      const visible = first === "sidebar" ? inline() : undefined;
+      await new Promise(resolve => setImmediate(resolve));
+      // Leaving the warming lane cannot cancel a read now needed by the card.
+      if (first === "sidebar") lane.abort();
+      release();
+      await Promise.all([pending, joined, visible]);
+      assert.deepEqual(read.mock.calls.map(call => call.arguments[3]), [2]);
+      assert.equal(qc.getQueryData(options.queryKey), base.body);
+      assert.deepEqual(qc.getQueryData(docKey(2)), base);
+    });
+  }
+});
+
+for (const cancel of ["last card unmount", "explicit revision cancellation"]) {
+  test(`an inline diff settles after ${cancel}`, async (t) => {
+    const { pageRevisionQuery, pageRecentDiffBaselinePrefetchOptions } = require("../../lib/pages/page-revision-query.ts");
+    const client = makeClient();
+    t.after(() => client.clear());
+    const args = ["reader", "sp-1", "shared", "tok", 2];
+    const base = makeDoc("shared", 3, "Earlier text", { revision: 2 });
+    const { started, release, read } = holdPageRead(t, base);
+    const body = pageRecentDiffBaselinePrefetchOptions(...args);
+    const pending = client.fetchQuery(body);
+    const signal = await started;
+    const revision = pageRevisionQuery(...args);
+    if (cancel === "last card unmount") {
+      // A virtualized row can mount and scroll away while the diff stays visible.
+      const leave = new QueryObserver(client, revision).subscribe(() => {});
+      leave();
+      release();
+      assert.equal(await pending, base.body);
+      assert.deepEqual(client.getQueryData(revision.queryKey), base);
+    } else {
+      const rejected = assert.rejects(pending);
+      await client.cancelQueries({ queryKey: revision.queryKey });
+      release();
+      await rejected;
+      assert.equal(signal.aborted, true);
+      assert.equal(client.getQueryData(body.queryKey), undefined);
+    }
+    assert.equal(client.getQueryState(body.queryKey).fetchStatus, "idle");
+    assert.equal(read.mock.callCount(), 1);
+    assert.equal(client.getQueryCache().find({ queryKey: revision.queryKey }).getObserversCount(), 0);
+  });
+}
+
+test("leaving the sidebar stops the next linked page without aborting a visible page", async (t) => {
+  const { currentPageDocumentQuery } = require("../../lib/pages/page-document-query.ts");
+  const client = makeClient();
+  t.after(() => client.clear());
+  const lane = new AbortController();
+  const doc = makeDoc("visible", 2);
+  const { started, release, read } = holdPageRead(t, doc);
+  const warming = prefetchMissingLinkedPageDocuments(
+    client, "reader", "sp-1", "tok", ["visible", "next"], lane.signal, () => true,
+  );
+  await started;
+  const query = currentPageDocumentQuery({ userId: "reader" }, "sp-1", "visible", "tok");
+  const page = new QueryObserver(client, query);
+  t.after(page.subscribe(() => {}));
+  lane.abort();
+  release();
+  await warming;
+  assert.deepEqual(page.getCurrentResult().data, doc);
+  assert.deepEqual(read.mock.calls.map(call => call.arguments[1]), ["visible"]);
 });

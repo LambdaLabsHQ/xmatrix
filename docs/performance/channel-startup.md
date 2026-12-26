@@ -211,13 +211,23 @@ hits the historical revision cap, fetch the remaining endpoints in the same
 desktop lane, one at a time, up to the existing 12-revision prefetch limit.
 Recheck eligibility before each read. A hover can also prepare these
 snapshots. On selection the card shares the pending revision query.
+An inline diff, Page history or recent changes can request just the Markdown
+before an edit card asks for the same revision. A cached body can satisfy
+a diff, but only the complete document can supply the card. On a cache miss,
+the same user, Space, Page and revision share one document request in either
+order. A pending body read observes the complete document until the
+shared request settles. Scrolling the last card out of view cannot strand a
+visible diff. Explicit cancellation of the document must also settle the
+body query without publishing a cancelled response.
 
 A manual link keeps its source when the Flow edits the Page. Its inline
 view needs a current document even if the opening contains the summary
 and both immutable diff endpoints. The visibility gate checks that the
 sidebar starts this read before the press. A completed read permits a
 first-frame hit. A pending read must be shared with the selected Channel
-without a second document or opening request.
+without a second document or opening request. Leaving the sidebar stops
+the next speculative read. Only the shared query can abort a document
+request already in progress.
 
 For the load plan, an HTTP response alone cannot justify a ready preload.
 If the only missing dependencies are already fetching, record a preload,

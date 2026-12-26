@@ -8,8 +8,13 @@ require("./typescript-require.cjs").installTypeScriptRequire();
 
 const { FleetCellAgentReadout, FleetMatrix, cellDetailLine } = require("./fleet-matrix.tsx");
 const {
-  FLEET_MATRIX_COLUMN_WIDTH_CLASS, FLEET_MATRIX_TABLE_CLASS, FLEET_MATRIX_MACHINE_TH_CLASS,
+  FLEET_MATRIX_CELL_CLASS, FLEET_MATRIX_CELL_TD_CLASS, FLEET_MATRIX_COLUMN_WIDTH_CLASS,
+  FLEET_MATRIX_MACHINE_TH_CLASS, FLEET_MATRIX_ROW_TH_CLASS, FLEET_MATRIX_TABLE_CLASS,
 } = require("./fleet-matrix-frames.ts");
+
+const renderMatrix = (columns, rows) => renderToStaticMarkup(createElement(FleetMatrix, {
+  columns, rows, selected: null, onSelect: () => {}, editors: [],
+}));
 
 test("FleetMatrix cell shows every quota window and the activity detail beyond the label", () => {
   const cell = {
@@ -49,9 +54,7 @@ test("FleetMatrix keeps column widths fixed so long cell text wraps vertically i
       },
     },
   }];
-  const html = renderToStaticMarkup(createElement(FleetMatrix, {
-    columns, rows, selected: null, onSelect: () => {}, editors: [],
-  }));
+  const html = renderMatrix(columns, rows);
   // One fixed-width heading for every agent column (even beyond the old six-column fill cutoff).
   assert.equal((html.match(/<th scope="col"/g) ?? []).length, 9);
   assert.equal((html.match(/<th scope="col" class="[^"]*\bw-\[9\.5rem\]/g) ?? []).length, 8);
@@ -64,4 +67,49 @@ test("FleetMatrix keeps column widths fixed so long cell text wraps vertically i
   assert.match(detail, /whitespace-normal/);
   assert.match(detail, /overflow-wrap:anywhere/);
   assert.doesNotMatch(detail, /\btruncate\b/);
+});
+
+test("FleetMatrix top-aligns row headings and cell contents instead of vertically centering them", () => {
+  assert.match(FLEET_MATRIX_ROW_TH_CLASS, /\balign-top\b/);
+  assert.doesNotMatch(FLEET_MATRIX_ROW_TH_CLASS, /\balign-middle\b/);
+  assert.match(FLEET_MATRIX_CELL_TD_CLASS, /\balign-top\b/);
+  assert.doesNotMatch(FLEET_MATRIX_CELL_TD_CLASS, /\balign-middle\b/);
+  assert.match(FLEET_MATRIX_CELL_CLASS, /\bjustify-start\b/);
+  assert.doesNotMatch(FLEET_MATRIX_CELL_CLASS, /\bjustify-center\b/);
+
+  const columns = [
+    { harness: "antigravity", summary: "1 working" },
+    { harness: "codex", summary: "Ready" },
+    { harness: "claude", summary: "Off" },
+    { harness: "deepseek", summary: "Not installed" },
+    { harness: "auggie", summary: "Unavailable" },
+  ];
+  const rows = [{
+    key: "srv", name: "srv", heading: "srv", dimmed: false,
+    cells: {
+      antigravity: {
+        kind: "agent", state: "running", label: "1 working", working: 1,
+        detail: "1 working in #long-channel-name",
+        usage: [
+          { key: "5h", label: "Gemini · 5h", percent: 6 },
+          { key: "1w", label: "Gemini · 1w", percent: 8 },
+        ],
+      },
+      codex: { kind: "agent", state: "running", label: "Ready", working: 0, detail: "Ready", usage: [] },
+      claude: { kind: "off" },
+      deepseek: { kind: "absent" },
+      auggie: { kind: "unsupported" },
+    },
+  }];
+  const html = renderMatrix(columns, rows);
+  const rowTh = /<th scope="row" class="([^"]+)">/.exec(html)?.[1] ?? "";
+  assert.match(rowTh, /\balign-top\b/);
+  const dataTds = [...html.matchAll(/<td class="([^"]+)">/g)].map((m) => m[1]);
+  assert.equal(dataTds.length, 5);
+  for (const cls of dataTds) {
+    assert.match(cls, /\balign-top\b/);
+    assert.doesNotMatch(cls, /\balign-middle\b/);
+  }
+  const unsupported = /<span class="([^"]+)" data-testid="fleet-cell" data-state="unsupported"/.exec(html)?.[1] ?? "";
+  assert.match(unsupported, /\bpy-2\b/);
 });

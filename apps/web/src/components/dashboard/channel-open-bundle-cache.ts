@@ -30,7 +30,7 @@ import {
   pageReferenceSummaryQueryKey,
   pageRevisionBodyQueryKey,
 } from "@/lib/pages/page-document-query";
-import { readCachedPageRevisionBody, writeCachedPageRevisionBody } from "@/lib/pages/page-presentation-cache";
+import { pageRecentDiffBaselinePrefetchOptions, pageRevisionQuery } from "@/lib/pages/page-revision-query";
 import type { PersistedChannelOpenBundle } from "@/lib/relay-v2/product-tail-cache";
 import type { QueryClient } from "@tanstack/react-query";
 import {
@@ -51,7 +51,7 @@ import {
   type PageMessageEdit,
 } from "@xmatrix/protocol";
 import { openingTailRowTarget } from "./mobile-dock-policy";
-import { pageApi, type PageDocument } from "@/lib/pages/page-client";
+import type { PageDocument } from "@/lib/pages/page-client";
 import {
   hasMissingPrivateConnectorResults,
   prefetchChannelPrivateConnectorResults,
@@ -721,18 +721,17 @@ export async function prefetchMissingPageEditSnapshots(
     }
   }
   const refs = cobcPlanPrefetchEditSnapshots(candidatePageIds, candidateRevs, cachedKeys, MAX_PREFETCHED_EDIT_REVISIONS);
+  // The lane signal stops subsequent reads. Only QueryClient can cancel a
+  // shared read already joined by a card or another Flow.
   const fetchRevision = ({ pageId, revision }: typeof refs[number]) => {
-    const revKey = xmatrixQueryKeys.domain(identity, "page-document-revision", [spaceId, pageId, revision]);
-    const bodyKey = xmatrixQueryKeys.domain(identity, "page-document-revision-body", [spaceId, pageId, revision]);
-    return queryClient.prefetchQuery<PageDocument>({
-      ...flowLayoutRetention,
-      queryKey: revKey,
-      staleTime: Infinity,
-      retry: false,
-      queryFn: async ({ signal: querySignal }) => {
-        const { page } = await pageApi.read(spaceId, pageId, token, revision, signal ?? querySignal);
+    const snapshot = pageRevisionQuery(userId, spaceId, pageId, token, revision);
+    return queryClient.prefetchQuery({
+      ...snapshot,
+      queryFn: async (context) => {
+        const page = await snapshot.queryFn(context);
+        const bodyKey = pageRevisionBodyQueryKey(userId, spaceId, pageId, revision);
         ensureFlowSeededQueryRetention(queryClient, bodyKey);
-        queryClient.setQueryData<string>(bodyKey, page.body, { updatedAt: Date.now() });
+        queryClient.setQueryData<string>(bodyKey, page.body);
         return page;
       },
     });
@@ -786,11 +785,11 @@ export async function prefetchMissingLinkedPageDocuments(
       ...flowLayoutRetention,
       staleTime: 0,
       retry: false,
-      queryFn: async ({ client, signal: querySignal }) => {
-        const page = await query.queryFn({
-          client,
-          signal: signal ? AbortSignal.any([signal, querySignal]) : querySignal,
-        });
+      queryFn: async (context) => {
+        // The lane controls the next read. A mounted window may already
+        // depend on this one, so only the shared query owns its signal.
+        const page = await query.queryFn(context);
+        context.signal.throwIfAborted();
         if (page.headRevision > 0) {
           const now = Date.now();
           const revKey = xmatrixQueryKeys.domain(identity, "page-document-revision", [spaceId, pageId, page.headRevision]);
@@ -853,26 +852,9 @@ export async function prefetchMissingInlineDiffBaselines(
     missing.push(baseline);
   }
   if (!missing.length) return;
-  const fetchBaseline = ({ pageId, revision }: { readonly pageId: string; readonly revision: number }) => {
-    const bodyKey = pageRevisionBodyQueryKey(userId, spaceId, pageId, revision);
-    return queryClient.prefetchQuery<string>({
-      ...flowLayoutRetention,
-      queryKey: bodyKey,
-      staleTime: Infinity,
-      retry: false,
-      queryFn: async ({ signal: querySignal }) => {
-        const effectiveSignal = signal ? AbortSignal.any([signal, querySignal]) : querySignal;
-        const cached = await readCachedPageRevisionBody(userId, spaceId, pageId, revision);
-        if (cached !== null) return cached;
-        const { page } = await pageApi.read(spaceId, pageId, token, revision, effectiveSignal);
-        const revKey = xmatrixQueryKeys.domain(identity, "page-document-revision", [spaceId, pageId, revision]);
-        ensureFlowSeededQueryRetention(queryClient, revKey);
-        queryClient.setQueryData<PageDocument>(revKey, page, { updatedAt: Date.now() });
-        void writeCachedPageRevisionBody(userId, spaceId, pageId, revision, page.body);
-        return page.body;
-      },
-    });
-  };
+  const fetchBaseline = ({ pageId, revision }: typeof missing[number]) => queryClient.prefetchQuery(
+    pageRecentDiffBaselinePrefetchOptions(userId, spaceId, pageId, token, revision),
+  );
   if (!continueLane) {
     await Promise.all(missing.map(fetchBaseline));
     return;
@@ -1066,23 +1048,13 @@ export async function hydrateMissingWindowLayoutDeps(
       tasks.push(
         docRequest
           .then(async (doc) => {
-            if (!doc || doc.headRevision <= 1) return;
+            if (signal?.aborted || !doc || doc.headRevision <= 1) return;
             const latestInChannel = Boolean(doc.revisionInfo?.conversationIds?.includes(channelId));
             if (!latestInChannel) return;
             const prevRev = doc.headRevision - 1;
-            const prevBodyKey = xmatrixQueryKeys.domain(identity, "page-document-revision-body", [
-              spaceId,
-              pageId,
-              prevRev,
-            ]);
-            if (queryClient.getQueryData<string>(prevBodyKey) !== undefined) return;
-            await queryClient.fetchQuery<string>({
-              queryKey: prevBodyKey,
-              staleTime: Infinity,
-              retry: false,
-              queryFn: ({ signal: querySignal }) =>
-                pageApi.read(spaceId, pageId, token, prevRev, signal ?? querySignal).then((res) => res.page.body),
-            }).catch(() => undefined);
+            await queryClient.prefetchQuery(
+              pageRecentDiffBaselinePrefetchOptions(userId, spaceId, pageId, token, prevRev),
+            );
           })
           .catch(() => undefined),
       );
