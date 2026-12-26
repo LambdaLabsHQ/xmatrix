@@ -27,11 +27,11 @@ xmatrix agent add codex --space <space-id> --workspace ~/xmatrix/project-wiki
 
 請將 `<space-id>` 替換為你開啟的 Space ID。若使用的是 Claude Code，請將 `codex` 改為 `claude`。在 Windows 上，可以建立如 `C:\xmatrix\project-wiki` 的資料夾，並將該路徑填入 `--workspace`。
 
-在 macOS 或 Linux 上執行 `echo "$HOME/xmatrix/project-wiki"`，或在 PowerShell 執行 `Resolve-Path C:\xmatrix\project-wiki`，即可取得資料夾的完整路徑。將該路徑（含雙引號）填入下方訊息中。關於註冊方式與支援的工具清單，請參考[與 Agent 協作](agents.md)。
+在 macOS 或 Linux 上執行 `echo "$HOME/xmatrix/project-wiki"`，或在 PowerShell 執行 `Resolve-Path C:\xmatrix\project-wiki`，即可取得資料夾的完整路徑。將該路徑（含雙引號）填入下方區塊中。關於註冊方式與支援的工具清單，請參考[與 Agent 協作](agents.md)。
 
 ## 請 Agent 建立第一份頁面
 
-在你的 Space 中建立一個新對話。貼上以下訊息，並將路徑與範例筆記換成你專案的真實資訊。如果你加入的是 Claude Code，請改用 `@claude`。
+在你的 Space 中建立一個新對話。貼上以下區塊，並將路徑與範例筆記換成你專案的真實資訊。如果你加入的是 Claude Code，請改用 `@claude`。
 
 ```text
 @codex pwd:"/full/path/to/project-wiki"

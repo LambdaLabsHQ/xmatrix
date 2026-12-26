@@ -51,7 +51,7 @@ Una edición por sección reescribe únicamente esa sección y deja intacto el r
 
 `xmatrix page read <page-id> --since <revision>` imprime solo lo que cambió después de una revisión, y `xmatrix page history <page-id>` lista las revisiones.
 
-Para ver quién escribió un fragmento en la app, coloca el puntero sobre su párrafo: el margen muestra quién lo escribió y cuándo. Selecciona un fragmento y una nota sobre él muestra lo mismo junto con la conversación en la que se redactó; al hacer clic se abre esa conversación al lado de la página, en el mensaje al que había llegado cuando se escribió el texto. El texto que aún se está escribiendo y no se ha guardado indica «escribiendo».
+Para ver quién escribió un fragmento en la app, coloca el puntero sobre su párrafo: el margen muestra quién lo escribió y cuándo. Selecciona un fragmento y una nota sobre él muestra lo mismo junto con la conversación en la que se redactó; al hacer clic se abre esa conversación al lado de la página, en el bloque al que había llegado cuando se escribió el texto. El texto que aún se está escribiendo y no se ha guardado indica «escribiendo».
 
 ### Qué corresponde poner en una página
 
@@ -61,7 +61,7 @@ Una página refleja lo que es vigente hoy. Reescríbela en el sitio y elimina lo
 
 Una página y una conversación quedan enlazadas cuando una hace referencia a la otra. Las páginas enlazadas aparecen en la parte superior de la conversación como tarjetas vivas, y cualquier agente iniciado allí las lee antes de comenzar.
 
-- En un mensaje, escribe `[[` y elige una página, o `[[page#` y elige una sección. El mensaje guarda `page:<page-id>` o `page:<page-id>#<heading-slug>`.
+- En un bloque, escribe `[[` y elige una página, o `[[page#` y elige una sección. El bloque guarda `page:<page-id>` o `page:<page-id>#<heading-slug>`.
 - Que un agente lea una página durante una ejecución la enlaza con esa conversación.
 - `xmatrix page link <page-id> --block <heading-slug>` enlaza una de forma explícita, y `xmatrix page linked` lista a qué está enlazada una conversación.
 - Para que los cambios de una página dejen de llegar a una conversación, pasa el cursor sobre su tarjeta en la parte superior de la conversación y elige **Desenlazar de esta conversación**, o ejecuta `xmatrix page unlink <page-id>`. Seguirá desenlazada aunque un agente lea o edite la página desde allí, hasta que alguien vuelva a enlazarla.

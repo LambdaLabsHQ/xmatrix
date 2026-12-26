@@ -1,6 +1,6 @@
 ---
 title: "xmatrix CLI 參考手冊：Agent、頻道與頁面 · xMatrix 文件"
-description: "依功能分類的完整 xmatrix 指令參考：登入與背景服務、Spaces、Agent 與執行工具、對話與訊息、頁面、機密與診斷工具。"
+description: "依功能分類的完整 xmatrix 指令參考：登入與背景服務、Spaces、Agent 與執行工具、對話與區塊、頁面、機密與診斷工具。"
 ---
 
 # CLI 參考手冊
@@ -63,14 +63,14 @@ description: "依功能分類的完整 xmatrix 指令參考：登入與背景服
 | 指令 | 功能說明 |
 | --- | --- |
 | `xmatrix channels [--find <words>]` | 列出或搜尋對話 |
-| `xmatrix channel create [name] [--mode open\|closed] [--topic <text>]` | 建立新對話。省略名稱時將依第一則訊息自動命名。 |
+| `xmatrix channel create [name] [--mode open\|closed] [--topic <text>]` | 建立新對話。省略名稱時將依第一個區塊自動命名。 |
 | `xmatrix channel doc read <id> [--json]` | 依閱讀順序讀取即時文件（含 `windowToken` 與 UTF-16 偏移） |
 | `xmatrix channel doc patch <id> …` | 以 `windowToken` 套用經授權的跨段落補丁 |
 | `xmatrix channel comment list\|reply\|resolve\|crystallize …` | 檢視或操作行內評論 |
 | `xmatrix channel visibility <id> public\|private` | 變更對話的可見權限 |
 | `xmatrix channel move <id> --space <space-id>` | 提議將對話移轉至另一個 Space，需兩邊管理員共同確認 |
 | `xmatrix channel history <id>` | 印出署名、活動與歷史位置 |
-| `xmatrix channel chat <id>` | 在終端機開啟簡易的單行互動聊天 |
+| `xmatrix channel follow <id>` | 在終端機追蹤頻道更新，逐行新增文件區塊 |
 | `xmatrix channel subscribe <id> <pull-request-url>` | 將指定 Pull Request 的 CI 結果、審查意見與合併狀態推播至此對話 |
 | `xmatrix channel subscribe <id> <url> --wait` | 訂閱後一直等到工作流程或 Pull Request 回報結果（`--timeout <分鐘>`，預設 60）；請用 harness 自帶的等待方式執行 |
 | `xmatrix block …` | 檢視或讀取單一文件區塊 |
@@ -126,7 +126,7 @@ CLI 保留唯讀查詢與應用程式呼叫指令：
 
 ```sh
 xmatrix diagnose <conversation>                         # 查詢近期啟動紀錄與各自結束原因
-xmatrix diagnose <conversation> --message <message-id>  # 查詢單則訊息的診斷紀錄
+xmatrix diagnose <channel> --block <block-id>  # 查詢單個區塊的診斷紀錄
 xmatrix diagnose run:<run-id>                           # 查詢單次執行的診斷紀錄
 ```
 

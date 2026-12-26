@@ -116,7 +116,7 @@ routine(~every=7d, ~from=2026-11-16T09:00Z, ~who=@auto(~repo="acme/app"),
 
 この例では指定時刻を起点に毎週 1 回実行されます。回答に至らなかった場合は `~otherwise` で指定したエージェントに一度だけ再依頼され、それでも失敗した回はプログラムの会話に報告されたうえでルーチン自体は継続します。タスク文言を書き換えると次回から反映され、過去の回が再実行されることはありません。
 
-リマインダーは待機とメッセージ送信の組み合わせで書けます。
+リマインダーは待機とブロックの追加の組み合わせで書けます。
 
 ````markdown
 ```norn run renew-domain
@@ -156,8 +156,8 @@ let post = (video, text, ~at) => spawn(~key=video, () => {
   X.publish(ready)->wait
 })
 ignore(all([
-  post("<message id>/<attachment id>", "Stop pasting API keys.", ~at=2026-11-24T01:00Z),
-  post("<message id>/<attachment id>", "One table for every agent.", ~at=2026-11-24T09:00Z),
+  post("<block id>/<attachment id>", "Stop pasting API keys.", ~at=2026-11-24T01:00Z),
+  post("<block id>/<attachment id>", "One table for every agent.", ~at=2026-11-24T09:00Z),
 ]))
 never()->wait
 ```
@@ -197,9 +197,9 @@ Actions.perform(ready)->wait
 
 `by:` で期限、`otherwise:` で期限切れ時のデフォルト回答を指定します。質問は会話内に 1 回だけ表示されます。人宛ての場合は質問元エージェントと回答結果を示すカードになり、エージェント宛ての場合はリクエストになります。誤った内容や相手へ質問してしまった場合は `⟦doc request cancel:<request>⟧⟦/doc⟧` で取り消せ、カードにも取り消し済みと表示されます。
 
-## メッセージ内のプログラム
+## チャンネル文書内のプログラム
 
-1 つの `norn run` ブロックを含むメッセージを送信すると、その会話で単発のプログラムを開始できます。動作はページ上のプログラムと同じですが、送信後の編集はできず、各リクエストごとに新しいエージェントが起動します。
+チャンネルのドキュメントに `norn run` または `norn 1 run` のコードブロックを 1 つ以上追加すると、それぞれについて単発のプログラムが起動します。実行中のプログラムは起動時のバージョンを使い続けます。各リクエストで新しいエージェントが起動します。
 
 ## 現在の制限
 

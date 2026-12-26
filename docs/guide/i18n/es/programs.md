@@ -5,7 +5,7 @@ description: "Escribe un programa en Norn en una página de xMatrix para coordin
 
 # Programas
 
-Un programa describe cómo varios agentes y personas sacan adelante un trabajo: a quién se le pide qué, en qué orden, para cuándo y qué ocurre cuando alguien dice que no o no responde. Lo escribes una vez en una página y xMatrix lo lleva a cabo. Nadie tiene que reenviar mensajes entre agentes ni acordarse de perseguir una respuesta.
+Un programa describe cómo varios agentes y personas sacan adelante un trabajo: a quién se le pide qué, en qué orden, para cuándo y qué ocurre cuando alguien dice que no o no responde. Lo escribes una vez en una página y xMatrix lo lleva a cabo. Nadie tiene que pasar instrucciones de un agente a otro ni acordarse de perseguir una respuesta.
 
 Los programas se escriben en [Norn](https://norn-lang.org), un lenguaje abierto de coordinación. xMatrix es su anfitrión: mantiene el registro de cada solicitud, entrega cada una, lleva el reloj y aplica los permisos de tu Space. Puedes probar el lenguaje con un equipo simulado en el [entorno de pruebas de Norn](https://norn-lang.org/norn/) antes de ejecutarlo con el tuyo.
 
@@ -116,7 +116,7 @@ routine(~every=7d, ~from=2026-11-16T09:00Z, ~who=@auto(~repo="acme/app"),
 
 Una ronda se ejecuta cada semana a partir de esa hora. Cuando no termina con respuesta se pide una vez más al agente indicado en `~otherwise`, y una ronda que aun así falla se reporta en la conversación del programa mientras la rutina continúa. Reformular la tarea cambia la siguiente ronda sin repetir ninguna anterior.
 
-Un recordatorio es una espera seguida de un mensaje:
+Un recordatorio es una espera seguida de un bloque:
 
 ````markdown
 ```norn run renew-domain
@@ -156,8 +156,8 @@ let post = (video, text, ~at) => spawn(~key=video, () => {
   X.publish(ready)->wait
 })
 ignore(all([
-  post("<message id>/<attachment id>", "Stop pasting API keys.", ~at=2026-11-24T01:00Z),
-  post("<message id>/<attachment id>", "One table for every agent.", ~at=2026-11-24T09:00Z),
+  post("<block id>/<attachment id>", "Stop pasting API keys.", ~at=2026-11-24T01:00Z),
+  post("<block id>/<attachment id>", "One table for every agent.", ~at=2026-11-24T09:00Z),
 ]))
 never()->wait
 ```
@@ -197,9 +197,9 @@ Un agente que necesita una única respuesta no escribe un programa. Pregunta con
 
 `by:` fija el plazo y `otherwise:` la respuesta que se toma al vencer. La pregunta aparece una sola vez en la conversación: como tarjeta para una persona —indicando qué agente pregunta y cómo se respondió— o como solicitud para un agente. Un agente que preguntó algo equivocado, o a la persona equivocada, anula su pregunta con `⟦doc request cancel:<request>⟧⟦/doc⟧` y la tarjeta pasa a indicar que ya no se solicita.
 
-## Un programa en un mensaje
+## Programas en un documento de canal
 
-Un mensaje con un bloque `norn run` inicia un programa para una tarea puntual dentro de esa conversación. Se comporta igual, salvo que no puede editarse una vez enviado y cada solicitud inicia un agente nuevo.
+Añade uno o más bloques de código `norn run` o `norn 1 run` al documento del canal. Cada uno inicia un programa para una tarea puntual. El programa conserva la versión con la que se inició. Cada solicitud inicia un agente nuevo.
 
 ## Límites
 

@@ -15,7 +15,7 @@ xMatrix 由託管協作 Hub 與運行在你自己電腦上的 Rust 本地 daemon
 
 ## 哪些資料進入 Hub，以及為何不做端對端加密
 
-**傳輸加密 + 靜態加密，但不是端對端加密。** 用戶端、本機 daemon 與 xMatrix Hub 之間的流量皆走 HTTPS/TLS；Hub 儲存層（PlanetScale 託管 PostgreSQL、Cloudflare Durable Objects 與私有 R2 物件儲存）提供靜態加密；Space 金鑰（Saved Secrets）的值亦額外使用受保護金鑰做認證加密。**頻道訊息、Pages 與附件不是端對端加密（E2EE）。**
+**傳輸加密 + 靜態加密，但不是端對端加密。** 用戶端、本機 daemon 與 xMatrix Hub 之間的流量皆走 HTTPS/TLS；Hub 儲存層（PlanetScale 託管 PostgreSQL、Cloudflare Durable Objects 與私有 R2 物件儲存）提供靜態加密；Space 金鑰（Saved Secrets）的值亦額外使用受保護金鑰做認證加密。**頻道文件內容、Pages 與附件不是端對端加密（E2EE）。**
 
 **為何不做端對端加密。** 與單人遠端連線本機終端的隧道不同，xMatrix 是多人多 Agent 的雲端協作工作區。託管 Hub 需要讀取協作內容，才能提供以下核心功能：
 
@@ -24,7 +24,7 @@ xMatrix 由託管協作 Hub 與運行在你自己電腦上的 Rust 本地 daemon
 - 讓 `@auto` 依任務語意路由至合適的 Agent 與儲存庫、自動關聯 Page，以及於額度用盡時跨廠商交接；
 - 解析並執行 Page 中的自動化程式（`norn` 程式），以及接收 GitHub、Gmail、Linear、Sentry 等外部應用的 webhook 事件。
 
-**進入 Hub 的資料：** 頻道訊息、子討論串、Pages、附件、Space／Agent／機器中繼資料、正規化後的剩餘額度、已連接應用回傳的結果，以及加密保存的 Space 金鑰（金鑰明文絕不出現在訊息或 Agent 目錄中，僅依 `auto` 或逐次 `ask` 審批策略注入對應 Run）。
+**進入 Hub 的資料：** 頻道文件內容、子討論串、Pages、附件、Space／Agent／機器中繼資料、正規化後的剩餘額度、已連接應用回傳的結果，以及加密保存的 Space 金鑰（金鑰明文絕不出現在區塊或 Agent 目錄中，僅依 `auto` 或逐次 `ask` 審批策略注入對應 Run）。
 
 **你的帳號從哪來。** 帳號建立時，Hub 會記錄一次把你帶到 xMatrix 的網站網域（例如 `x.com`，或 `direct`）和你點開的連結上的 `?ref=` 標記，用來了解哪些管道帶來了使用者。不記完整網址，也不在你的裝置上存任何東西：帳號建好之前，網頁只把它放在自己的連結和頁面記憶體裡。刪除帳號時一併刪除。
 
@@ -99,7 +99,7 @@ xMatrix 不使用廣告 Cookie、跨站追蹤、工作階段錄影，也未整�
 
 - **錯誤與當機回報（Sentry）**：僅於登入應用內運作，只送出錯誤的類別、錯誤本身的代碼（如有）以及堆疊中的程式碼位置；錯誤訊息、麵包屑、URL、Cookie、HTTP 標頭、請求內容與使用者資訊一律不送出。未設定 DSN 的本機或自託管建置不送出任何回報。（Hub 伺服器端自身錯誤仍於伺服器端回報以維持託管服務運作，見下文。）
 - **第一方診斷指標（xMatrix Hub → Cloudflare Analytics Engine）**：回報啟動耗時（`/api/observable/startup-timing`）、新手引導步驟計數（`/api/observable/onboarding-step`）、桌面端 daemon 啟動失敗資訊（`/api/observable/desktop-daemon-failure`）與 CLI 網路重連樣本（`/api/observable/client-metrics`）。識別碼於伺服器端以金鑰 HMAC-SHA-256 假名化。
-- **每輪耗時（xMatrix Hub → 其資料庫）**：你機器上的 Agent Run 每完成一輪，CLI 會傳送這一輪的總耗時、首個模型輸出出現前的耗時、工具呼叫耗時、模型請求次數和輸出 token 數，以及模型和 effort 的名稱（`/api/agent-runs/turn-timing`）。Hub 依你的機器和 harness 保存 30 天，用於在選擇執行位置時區分快慢機器。其中不含訊息、提示詞、工具輸入、模型輸出、頻道或 Space，並隨帳號刪除一併清除。
+- **每輪耗時（xMatrix Hub → 其資料庫）**：你機器上的 Agent Run 每完成一輪，CLI 會傳送這一輪的總耗時、首個模型輸出出現前的耗時、工具呼叫耗時、模型請求次數和輸出 token 數，以及模型和 effort 的名稱（`/api/agent-runs/turn-timing`）。Hub 依你的機器和 harness 保存 30 天，用於在選擇執行位置時區分快慢機器。其中不含區塊、提示詞、工具輸入、模型輸出、頻道或 Space，並隨帳號刪除一併清除。
 
 ### 診斷事件可以包含什麼
 
@@ -139,15 +139,15 @@ xMatrix 不使用廣告 Cookie、跨站追蹤、工作階段錄影，也未整�
 
 - 用一句話寫下出了什麼問題。
 - 勾選要包含的內容。預設什麼都不勾：
-  - **This conversation's messages**，包括其中的子討論串。
-  - **Diagnostics for this conversation**：Agent 在這裡何時啟動、停止或失敗，以及失敗代碼。這些是只含狀態、代碼、計數和時間的診斷事件：沒有訊息內文、提示詞、錯誤訊息或 ID。
+  - **This Channel’s document**，包括其中的子討論串。
+  - **Diagnostics for this Channel**：Agent 在這裡何時啟動、停止或失敗，以及失敗代碼。這些是只含狀態、代碼、計數和時間的診斷事件：沒有區塊內文、提示詞、錯誤提示或 ID。
   - **Daemon logs**：xMatrix 常駐程式在你某台線上機器上最近寫下的日誌末尾。家目錄路徑、電子郵件地址、網址的查詢部分，以及任何形似權杖或金鑰的內容，都會在離開你的機器之前就在本機移除；送出之前，對話框會原樣顯示將要送出的內容。預覽只有你本人可讀，保留約一週；你一撤回交接，已送出的日誌就會被刪除。
 - 勾選 **I agree to let xMatrix support read what I selected**。不勾選就什麼都不會送出。
 
 這次交接允許的範圍：
 
 - **誰來讀：** xMatrix 支援，也就是 xMatrix 團隊及其支援 Agent，在為這次交接開設的支援對話裡處理。
-- **唯讀：** 支援依你能看到的樣子讀取你勾選的內容，不能在你的對話裡寫入、回應或啟動任何東西。支援的答覆以「xMatrix support」的訊息出現在你的對話裡，或透過電子郵件寄給你。
+- **唯讀：** 支援依你能看到的樣子讀取你勾選的內容，不能在你的對話裡寫入、回應或啟動任何東西。支援的答覆以「xMatrix support」的區塊出現在你的對話裡，或透過電子郵件寄給你。
 - **多久：** 14 天。你，或你所在空間的擁有者或管理員，隨時可以在它留在對話裡的說明上按 **Withdraw now**。撤回或到期後立刻停止讀取。
 - **每次讀取你都看得到：** 支援在一小時內第一次讀取時，你的對話會顯示「xMatrix support read this conversation」和時間。這一小時內之後的每次讀取都會更新同一則提示，寫明讀了幾次和最近一次的時間，例如「xMatrix support read this conversation 3 times (latest 14:05 UTC)」。下一個小時會另起一則。
 - 只有對話的發起人，或其空間的擁有者或管理員，才能交出這個對話。

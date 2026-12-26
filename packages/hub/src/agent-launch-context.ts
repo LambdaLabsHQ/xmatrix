@@ -1,4 +1,4 @@
-import { voiceHandoffOf, channelActivityOf, channelActivityLine, isAddressableAgentInstance, isRetiredPlanActivity, isWorkActivity, type ChannelMessage,
+import { compareBlockOrder, voiceHandoffOf, channelActivityOf, channelActivityLine, isAddressableAgentInstance, isRetiredPlanActivity, isWorkActivity, type ChannelMessage,
   type ChannelSummarySource, type InstanceRecord, type PageDocument } from "@xmatrix/protocol";
 import { browserPageLine, needsDocumentWindow, renderAgentTurnMessage, type AgentTurnReader } from "./agent-turn-message";
 
@@ -13,12 +13,9 @@ import { browserPageLine, needsDocumentWindow, renderAgentTurnMessage, type Agen
  * would turn every old message into a turn of its own.
  */
 
-/** Ceiling on the transcript: the newest part of the conversation, about its last few dozen
- * messages. What came before is carried by the linked pages (the conversation's state) and the
- * Channel's About summary, which a cut transcript brings along; the Run reads older messages with
- * `xmatrix channel history` when it needs them. Read whole, a long conversation put 150k+ tokens in
- * front of every new Run's first turn (about 2s more to its first output on Claude) and wrote them
- * to the prompt cache again on every summon. */
+/** Bound the prompt. The activity window establishes replay coverage, while
+ * visible blocks within it use document order. Linked pages and About provide
+ * context for larger documents. */
 const LAUNCH_HISTORY_MAX_CHARS = 24_000;
 
 /** Ceiling on the linked pages put in front of the transcript. A page that does not fit whole is
@@ -260,10 +257,11 @@ export function renderLaunchContext(input: {
   }
   if (safeFromSequence !== undefined) result.snapshotFromSequence = safeFromSequence;
   if (Object.keys(editedVersions).length > 0) result.editedVersions = editedVersions;
-  const startedFor = input.startedForId
+  const trigger = input.startedForId
     ? all.find(message => message.messageId === input.startedForId) ??
       input.reader?.document?.find(message => message.channelId === input.channelId && message.messageId === input.startedForId)
     : undefined;
+  const startedFor = trigger?.recalledAt || trigger?.deletedAt ? undefined : trigger;
   const summonedTarget = summonedTargetOf(startedFor, input.channelId, all, input.reader?.document);
   if (startedFor) {
     const backfilledAttachments = !startedFor.attachments?.length && summonedTarget?.attachments?.length
@@ -315,7 +313,8 @@ export function renderLaunchContext(input: {
     message.messageId !== summonedTarget?.messageId &&
     !isWorkActivity(message.metadata) &&
     !voiceHandoffOf(message.metadata) && message.messageId !== voice?.voiceBlockId);
-  // A new conversation's only message is the one the Run was started for: nothing goes in front of it.
+  // Sort only the presentation. The replay floor and latest co-write above use sequence.
+  shown.sort(compareBlockOrder);
   if (!shown.length) return result;
   const kept: string[] = [];
   let used = 0;
@@ -329,9 +328,9 @@ export function renderLaunchContext(input: {
   kept.reverse();
   const cut = kept.length < shown.length || !input.complete;
   const coverage = !cut
-    ? `all ${shown.length} block(s), in order`
-    : `the latest ${kept.length} block(s); earlier blocks were left out to fit — run ` +
-      `\`xmatrix channel doc read ${input.channelId}\` (or \`xmatrix channel history ${input.channelId}\`) to read them`;
+    ? `all ${shown.length} block(s) in document order`
+    : `${kept.length} block(s) in document order, partial view. Read the current document with ` +
+      `\`xmatrix channel doc read ${input.channelId}\``;
   const clock = input.readAt ? ` Read at ${input.readAt}.` : "";
   const transcript = `Channel document for ${input.channelId} — ${coverage}.\n` +
     "Every timestamp below is UTC (RFC-3339, trailing `Z`), and each line carries how long before the " +

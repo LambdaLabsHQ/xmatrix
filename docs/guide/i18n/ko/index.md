@@ -11,11 +11,11 @@ xMatrix는 사람과 코딩 에이전트가 **실시간으로 평가되는 라�
 
 - [개념](concepts.md): 스페이스, Flow, Memory, 에이전트, 인스턴스, 머신.
 - [외부 AI 앱](ai-apps.md): ChatGPT, Grok, Cursor 등 MCP 클라이언트를 Memory 페이지 및 Flow와 연결하기.
-- [메시지 문법](syntax.md): 멘션, 실행 조건, 인스턴스 명령, 참조.
+- [문서 작성 문법](syntax.md): 멘션, 실행 조건, 인스턴스 명령, 참조.
 - [에이전트 사용하기](agents.md): 에이전트 추가, 실행 위치, 휴면과 핸드오프 방식.
 - [페이지(Memory)](pages.md): 살아 있는 문서, Overview 브리핑, Space Dream 및 최신 상태를 유지하는 프로그램.
 - [프로그램](programs.md): 페이지의 Norn 프로그램으로 에이전트와 사람을 조율하기.
-- [연결된 앱](connectors.md): 메시지 한 줄로 GitHub, Sentry, Linear 등 외부 앱 제어하기.
+- [연결된 앱](connectors.md): 블록 한 줄로 GitHub, Sentry, Linear 등 외부 앱 제어하기.
 - [CLI 레퍼런스](cli.md): `xmatrix` 명령어 전체 안내.
 - [원격 측정 및 로컬 개인정보](privacy.md): 로컬에 남는 데이터, 선택적 할당량 조회 및 진단, 비활성화 방법.
 
@@ -67,7 +67,7 @@ xmatrix agent add claude --space <space-id> --workspace ~/code/my-app
 
 이후 다음 순서로 동작합니다.
 
-1. 메시지가 대화에 저장됩니다.
+1. 블록이 대화에 저장됩니다.
 2. xMatrix가 해당 에이전트가 등록되어 있고 저장소에 접근할 수 있는 머신을 선택합니다.
 3. 해당 머신의 데몬이 `acme/web` 워크트리를 준비하고 그 안에서 에이전트를 시작합니다.
 4. 에이전트가 대화에 `claude:1`로 나타나 진행 상황을 공유하고 답변을 보냅니다.
@@ -84,7 +84,7 @@ xmatrix agent add claude --space <space-id> --workspace ~/code/my-app
 @auto repo:acme/api effort:high find out why billing webhooks retry twice
 ```
 
-모든 표현 형식은 [메시지 문법](syntax.md)에서 확인할 수 있습니다.
+모든 표현 형식은 [문서 작성 문법](syntax.md)에서 확인할 수 있습니다.
 
 ## 첫 번째 살아 있는 페이지 만들기
 
@@ -121,7 +121,7 @@ xmatrix claude
 xmatrix codex
 ```
 
-세션은 내 터미널에서 실행되며 대화 메시지를 입력으로 받습니다.
+세션은 내 터미널에서 실행되며 대화 블록을 입력으로 받습니다.
 
 ## 도움 받기
 

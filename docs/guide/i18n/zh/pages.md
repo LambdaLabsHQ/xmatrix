@@ -51,7 +51,7 @@ xmatrix page edit <page-id> --base <revision> --section <slug> -f section.md
 
 `xmatrix page read <page-id> --since <revision>` 仅打印某个版本之后的变更内容，`xmatrix page history <page-id>` 列出完整修订历史。
 
-在应用中想查看某段文字是谁写的，将指针悬停在该段落上，页边会显示作者与时间。选中一段文字后，上方浮层还会一并显示它出自哪条对话；点击即可在页面旁侧打开该对话，并定位到当时写下这段文字时的消息位置。正在输入但尚未保存的文字会标注为“正在输入”。
+在应用中想查看某段文字是谁写的，将指针悬停在该段落上，页边会显示作者与时间。选中一段文字后，上方浮层还会一并显示它出自哪条对话；点击即可在页面旁侧打开该对话，并定位到当时写下这段文字时的区块位置。正在输入但尚未保存的文字会标注为“正在输入”。
 
 ### 页面里该写什么
 
@@ -61,7 +61,7 @@ xmatrix page edit <page-id> --base <revision> --section <slug> -f section.md
 
 只要页面与对话相互引用，二者就会建立关联。已关联的页面会以实时卡片的形式置顶显示在对话上方，该对话中启动的 Agent 会在开工前先阅读这些页面。
 
-- 在消息中输入 `[[` 选择页面，或输入 `[[page#` 选择具体章节。消息中存储为 `page:<page-id>` 或 `page:<page-id>#<heading-slug>`。
+- 在区块中输入 `[[` 选择页面，或输入 `[[page#` 选择具体章节。区块中存储为 `page:<page-id>` 或 `page:<page-id>#<heading-slug>`。
 - Agent 在运行过程中读取某个页面时，也会自动将该页面关联到当前对话。
 - 运行 `xmatrix page link <page-id> --block <heading-slug>` 可手动关联指定章节，`xmatrix page linked` 可列出当前对话已关联的所有页面。
 - 如果不希望某页面的更新再同步到当前对话，将鼠标悬停在对话顶部的页面卡片上选择 **取消关联（Unlink from this conversation）**，或运行 `xmatrix page unlink <page-id>`。取消后，即使该对话里的 Agent 继续读写该页面，也不会重新关联，直到有人手动再次关联。

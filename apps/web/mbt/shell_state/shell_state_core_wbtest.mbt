@@ -103,13 +103,13 @@ test "channel_high_water: merge, preload, sidecars, query scope, head updates" {
   assert_eq(warmHeld1.action, "warm_from_held")
   assert_true(warmHeld1.prefetchMissingEdits)
   assert_false(warmHeld1.prefetchVerifiedEdits)
-  let warmHeld2 = ss_plan_preload_channel_history({
+  let missingEditsNet = ss_plan_preload_channel_history({
     hasToken: true, hasUserId: true, hasHeldWindow: true, heldMessageCount: 5,
     heldIsStale: false, heldHasOlderMessages: false, heldNeedsMoreOpeningRows: true,
     isWarming: false, hasOpeningMemory: true, hasVerifiedEdits: false, hasHeldContentRevision: true,
   })
-  assert_eq(warmHeld2.action, "warm_from_held")
-  assert_true(warmHeld2.prefetchVerifiedEdits)
+  assert_eq(missingEditsNet.action, "start_network")
+  assert_false(missingEditsNet.prefetchVerifiedEdits)
   let netPre = ss_plan_preload_channel_history({
     hasToken: true, hasUserId: true, hasHeldWindow: true, heldMessageCount: 5,
     heldIsStale: true, heldHasOlderMessages: false, heldNeedsMoreOpeningRows: false,

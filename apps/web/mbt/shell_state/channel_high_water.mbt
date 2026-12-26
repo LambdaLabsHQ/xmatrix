@@ -109,12 +109,14 @@ pub fn ss_plan_preload_channel_history(
     input.heldMessageCount > 0 &&
     !input.heldIsStale &&
     !(input.heldHasOlderMessages && input.heldNeedsMoreOpeningRows)
-  if windowUpToDate && !input.isWarming && input.hasOpeningMemory {
+  if windowUpToDate &&
+    !input.isWarming &&
+    input.hasOpeningMemory &&
+    input.hasVerifiedEdits {
     return {
       action: "warm_from_held",
-      prefetchMissingEdits: input.hasVerifiedEdits,
-      prefetchVerifiedEdits: !input.hasVerifiedEdits &&
-        input.hasHeldContentRevision,
+      prefetchMissingEdits: true,
+      prefetchVerifiedEdits: false,
       prefetchPrivateConnectors: true,
     }
   }

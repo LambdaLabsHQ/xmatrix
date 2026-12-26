@@ -3,7 +3,7 @@
 Read the current document with `xmatrix channel doc read <channel-id>`. Check the
 original receipt before retrying a write whose outcome is uncertain.
 
-The compatibility `send` and `channel send` commands use the current daemon Run capability
+Journaled submissions use the current daemon Run capability
 to save a private operation before submitting a block. The record contains
 the original block ID, body and uploaded attachment bindings. It does not
 contain the transport token or execution key. If that journal path returns
@@ -17,23 +17,14 @@ automatic retry using the saved ID and content. An explicit HTTP rejection does
 not permit that automatic retry. Receipt lookup failure, missing legacy evidence
 or conflicting identities leave the outcome unconfirmed.
 
-To recover a saved operation explicitly, run this inside its original live Agent
-Run:
+Use the original operation ID when retrying an identical document patch.
+Read the current document first. For marked writes, check the receipt supplied
+with the next input. An uncertain outcome alone does not justify a new block.
 
-```sh
-xmatrix send <channel-url-or-id> --recover <block-id>
-# Equivalent:
-xmatrix channel send <channel-url-or-id> --recover <block-id>
-```
-
-Recovery cannot be combined with a new body, `--final-for`, `--file`, `--attachment`, `--stdin`,
-`--escape-newlines` or `--message-id`. It queries the receipt first and rechecks
-the registered Run before retrying. Concurrent recovery of the same operation
-is rejected. A pending record can be retried within 24 hours of its creation;
-the local age check restricts retries and never grants server permission.
-Expired records and records already confirmed locally cannot create another
-append. A committed receipt can still be read subject to the Hub's retention
-and current access checks.
+The daemon checks the registered Run before retrying a journaled operation.
+Concurrent recovery is rejected. A pending record can be retried within 24
+hours of its creation. Expired records and records confirmed locally cannot
+create another append.
 
 For a read-only check, including when the original Run is no longer active:
 
@@ -59,17 +50,9 @@ separate work.
 ## Explicit final replies
 
 Mark the final document edit with `final`, for example `⟦doc edit:self final⟧Result⟦/doc⟧`.
-When recovering a workflow using the older command interface, the corresponding
-original submission would be
-
-```sh
-xmatrix send <channel-url-or-id> --final-for <execution-uuid> "Result"
-```
-
-Codex, Claude and ACP prompts include this reference when the wrapper has a
-block-associated execution. Ordinary progress blocks omit `--final-for`.
-The option requires an authenticated Agent Run and a canonical lowercase UUID;
-the sender never guesses the execution from whichever request is active later.
+For block-associated executions, the wrapper binds the intent to the
+authenticated Run and its execution reference. Keep `final` off progress
+blocks. Runtimes without marked output follow their launch contract.
 
 The daemon stores the final intent with the original operation. Its v2
 submission fingerprint includes the execution UUID; other writes keep their

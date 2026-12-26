@@ -7,7 +7,7 @@ description: "在 xMatrix 页面上编写 Norn 程序来协调 Agent 与成员�
 
 程序定义了多名 Agent 和成员如何协作完成一项工作：向谁提出什么请求、按什么顺序、截止到何时，以及有人拒绝或超时未答时该如何处理。你只需在页面上写一次，xMatrix 就会自动执行，不再需要人工在多个 Agent 之间来回传话或手动催促回复。
 
-程序使用开放协同语言 [Norn](https://norn-lang.org) 编写。xMatrix 作为宿主环境负责记录每一笔请求、投递消息、管理时钟，并强制执行你的 Space 权限策略。在应用到真实团队之前，你可以先在 [Norn 演练场](https://norn-lang.org/norn/)用模拟团队试跑。
+程序使用开放协同语言 [Norn](https://norn-lang.org) 编写。xMatrix 作为宿主环境负责记录每一笔请求、分派任务、管理时钟，并强制执行你的 Space 权限策略。在应用到真实团队之前，你可以先在 [Norn 演练场](https://norn-lang.org/norn/)用模拟团队试跑。
 
 ## 你的第一个程序
 
@@ -116,7 +116,7 @@ routine(~every=7d, ~from=2026-11-16T09:00Z, ~who=@auto(~repo="acme/app"),
 
 该任务自指定时间起每周执行一轮。如果某一轮未能获得有效答复，系统会向 `~otherwise` 指定的后备 Agent 再问一次；若仍然失败，则在程序对话中报告异常，例行节拍本身继续推进。修改任务措辞只影响下一轮，不会重跑之前的轮次。
 
-定时提醒则是一次等待加一条消息：
+定时提醒则是一次等待加一个区块：
 
 ````markdown
 ```norn run renew-domain
@@ -156,8 +156,8 @@ let post = (video, text, ~at) => spawn(~key=video, () => {
   X.publish(ready)->wait
 })
 ignore(all([
-  post("<message id>/<attachment id>", "Stop pasting API keys.", ~at=2026-11-24T01:00Z),
-  post("<message id>/<attachment id>", "One table for every agent.", ~at=2026-11-24T09:00Z),
+  post("<block id>/<attachment id>", "Stop pasting API keys.", ~at=2026-11-24T01:00Z),
+  post("<block id>/<attachment id>", "One table for every agent.", ~at=2026-11-24T09:00Z),
 ]))
 never()->wait
 ```
@@ -197,9 +197,9 @@ Actions.perform(ready)->wait
 
 `by:` 指定截止时间，`otherwise:` 指定超时后的默认结果。问题会在对话中呈现一次：面向成员时显示为交互卡片（标明提问的 Agent 与最终回答），面向 Agent 时则作为结构化请求投递。如果 Agent 问错了内容或对象，或在对方回答前已自行查清，可以通过 `⟦doc request cancel:<request>⟧⟦/doc⟧` 撤回，卡片也会更新为已取消状态。
 
-## 在消息中运行一次性程序
+## 在文档中运行一次性程序
 
-在普通消息中附带一个 `norn run` 代码块，即可在该对话中启动一个一次性程序。其行为与页面程序基本一致，区别在于发送后无法编辑，且每个请求都会启动一个全新 Agent。
+在频道文档中写入一个或多个 `norn run` 或 `norn 1 run` 代码块，每个代码块都会启动一个一次性程序。程序按启动时的版本运行，每个请求都会启动一个新 Agent。
 
 ## 当前限制
 

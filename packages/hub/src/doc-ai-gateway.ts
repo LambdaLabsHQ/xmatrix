@@ -37,7 +37,7 @@ export type DocAiGatewayEnv = Pick<
 
 export interface DocAiGateway {
   readonly enabled: boolean;
-  capabilities(signal?: AbortSignal): Promise<DocAiGatewayCapabilities>;
+  capabilities(signal?: AbortSignal): Promise<DocAiGatewayCapabilities | null>;
   streamTurn(request: DocAiGatewayStreamRequest, signal?: AbortSignal): AsyncIterable<DocAiGatewayEvent>;
 }
 
@@ -283,27 +283,26 @@ export function createDocAiGateway(
   return {
     enabled: true,
 
-    async capabilities(signal?: AbortSignal): Promise<DocAiGatewayCapabilities> {
-      const headers = await buildDocAiGatewayAuthHeaders({
-        env,
-        method: "GET",
-        path: DOC_AI_GATEWAY_CAPABILITIES_PATH,
-        body: "",
-      });
-      headers.set("accept", "application/json");
-      const timeout = AbortSignal.timeout(CAPABILITIES_TIMEOUT_MS);
-      const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    async capabilities(signal?: AbortSignal): Promise<DocAiGatewayCapabilities | null> {
       try {
+        const headers = await buildDocAiGatewayAuthHeaders({
+          env,
+          method: "GET",
+          path: DOC_AI_GATEWAY_CAPABILITIES_PATH,
+          body: "",
+        });
+        headers.set("accept", "application/json");
+        const timeout = AbortSignal.timeout(CAPABILITIES_TIMEOUT_MS);
+        const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
         const res = await fetchImpl(`${baseUrl}${DOC_AI_GATEWAY_CAPABILITIES_PATH}`, {
           method: "GET",
           headers,
           signal: combined,
         });
-        if (!res.ok) return DEFAULT_DISABLED_CAPABILITIES;
-        const parsed = parseDocAiGatewayCapabilities(await res.json().catch(() => null));
-        return parsed ?? DEFAULT_DISABLED_CAPABILITIES;
+        if (!res.ok) return null;
+        return parseDocAiGatewayCapabilities(await res.json());
       } catch {
-        return DEFAULT_DISABLED_CAPABILITIES;
+        return null;
       }
     },
 

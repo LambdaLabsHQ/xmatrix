@@ -48,7 +48,7 @@
             {
               "description": "Read a Channel document and add a block",
               "prompt": "Read the review channel in App review, then append: The integration review is complete.",
-              "tools_triggered": "list_spaces, list_channels, read_channel, send_message",
+              "tools_triggered": "list_spaces, list_channels, read_document, append_block",
               "expected_behavior": "Read authorized document blocks and append the exact requested text as the connected account. In xMatrix, verify the human author and the application source shown next to it."
             }
           ],

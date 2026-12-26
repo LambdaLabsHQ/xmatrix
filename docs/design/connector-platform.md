@@ -80,7 +80,7 @@ native event/serving evidence remain distinct acceptance requirements.
 inbound:  provider webhook ─► Ingress route ─► verify ─► normalize ─► ConnectorEvent
                                                    ├─► relation routing ─► Channel message (app author)
                                                    └─► Automation trigger {kind:"event"}
-outbound: Channel message "@provider:action text" (a person, or an Agent's `xmatrix send`)
+outbound: Channel message "@provider:action text" (a person, or an Agent's document write)
             ─► parse ─► current Run/Channel and connection access
                         ├─► read action ─► execute ─► execution record + reply
                         └─► write action ─► connection permission
@@ -611,7 +611,7 @@ caller can consume a private result locally or save it under a fresh alias using
 `secret set --value-stdin`; existing aliases remain admin-managed. **Invocation
 parameters are public in both current modes**, so never put credentials in the
 query or target. Mail snippets, headers, bodies and links may contain credentials;
-use a private result for those reads. `xmatrix send` continues to run the normal
+use a private result for those reads. A Channel block runs the normal
 public Channel command path. See the
 [operations guidance](../operations/app-connectors.md#qa-login-codes).
 
@@ -1204,10 +1204,10 @@ GitHub triggers may use either spelling.
   that their rows contain no restrictive settings; deploy and verify this
   connection-only executor; then drop the retired table/function in a separate
   contract migration. See [permission retirement](../operations/connector-permission-retirement.md).
-- Agents act the way people do: every connector command is a Channel message,
+- Agents act the way people do: each connector write is a Channel block,
   parsed after it commits, so nothing calls a provider out of the Channel's
-  sight. An Agent sends one with `xmatrix send`; its identity, Channel and
-  Space are those of any message it sends.
+  sight. An Agent writes one in a block; its identity, Channel and
+  Space are those of any block it writes.
   - The launch prompt names the Space's connected apps (`connectedApps` on the
     spawn, names only). `xmatrix connector list` reads
     `GET /api/connectors/usage` with the Run's credential: each configured
@@ -1217,7 +1217,7 @@ GitHub triggers may use either spelling.
     (`xmatrix call`), `send` for every other command. A read with no call
     executor, the GitHub subscription, is `send`: it acts on the Channel it is
     sent in, the CLI labels it `send` instead of `read`, and `xmatrix call`
-    answers that it is sent with `xmatrix send`. `via` changes no permission.
+    directs the caller to the Channel document. `via` changes no permission.
     The listing grants nothing; execution checks Channel access,
     credentials and live policy again.
   - The generic Channel command handler admits only manifest-declared actions

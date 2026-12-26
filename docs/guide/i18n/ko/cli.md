@@ -1,6 +1,6 @@
 ---
 title: "xmatrix CLI 레퍼런스: 에이전트, 채널, 페이지 · xMatrix 문서"
-description: "영역별 xmatrix 전체 명령어 레퍼런스: 로그인과 데몬, 스페이스, 에이전트와 하네스, 대화와 메시지, 페이지, 시크릿, 진단."
+description: "영역별 xmatrix 전체 명령어 레퍼런스: 로그인과 데몬, 스페이스, 에이전트와 하네스, 대화와 블록, 페이지, 시크릿, 진단."
 ---
 
 # CLI 레퍼런스
@@ -63,14 +63,14 @@ description: "영역별 xmatrix 전체 명령어 레퍼런스: 로그인과 데�
 | 명령 | 동작 |
 | --- | --- |
 | `xmatrix channels [--find <words>]` | 대화 목록 조회 또는 검색 |
-| `xmatrix channel create [name] [--mode open\|closed] [--topic <text>]` | 새 대화 시작 (이름 생략 시 첫 메시지로 자동 명명) |
+| `xmatrix channel create [name] [--mode open\|closed] [--topic <text>]` | 새 대화 시작 (이름 생략 시 첫 번째 블록으로 자동 명명) |
 | `xmatrix channel doc read <id> [--json]` | 대화를 라이브 문서 순서대로 읽기 (`windowToken` 및 UTF-16 오프셋 포함) |
 | `xmatrix channel doc patch <id> …` | `windowToken`으로 승인된 문단 간 패치 적용 |
 | `xmatrix channel comment list\|reply\|resolve\|crystallize …` | 인라인 코멘트 조회·답변·해결·결정화 |
 | `xmatrix channel visibility <id> public\|private` | 공개 범위 변경 |
 | `xmatrix channel move <id> --space <space-id>` | 다른 스페이스로 이동 제안 (양쪽 관리자 승인 필요) |
 | `xmatrix channel history <id>` | 작성자, 활동, 배치 이력 출력 |
-| `xmatrix channel chat <id>` | 터미널용 간단한 라인 기반 채팅 |
+| `xmatrix channel follow <id>` | 터미널에서 채널 변경 사항을 확인하고 한 줄씩 블록 추가 |
 | `xmatrix channel subscribe <id> <pull-request-url>` | PR의 CI 결과, 리뷰, 병합 알림을 대화로 구독 |
 | `xmatrix channel subscribe <id> <url> --wait` | 구독한 뒤 실행 또는 PR 결과가 올 때까지 대기(`--timeout <분>`, 기본 60); 하네스 자체 대기 도구로 실행 |
 | `xmatrix block …` | 개별 문서 블록 조회 |
@@ -126,7 +126,7 @@ CLI에는 읽기 전용 조회 및 앱 호출 명령이 제공됩니다.
 
 ```sh
 xmatrix diagnose <conversation>                         # 최근 실행 내역과 각 종료 사유
-xmatrix diagnose <conversation> --message <message-id>  # 특정 메시지 진단
+xmatrix diagnose <channel> --block <block-id>  # 특정 블록 진단
 xmatrix diagnose run:<run-id>                           # 특정 실행 진단
 ```
 

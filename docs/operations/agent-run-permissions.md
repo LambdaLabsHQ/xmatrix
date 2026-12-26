@@ -191,13 +191,13 @@ A Run with the permission can attach images, Markdown, or other files of any siz
 share the Space upload scope; a closed Channel's scope needs the exact Run's
 access to that Channel:
 
-```sh
-xmatrix send <channel-id> --attachment ./deployment-guide.md "Deployment guide"
+```text
+⟦doc append attach:./deployment-guide.md⟧Deployment guide⟦/doc⟧
 ```
 
 The CLI uses the checksum-verified private-R2 intent, upload, verification, and
 business-reference flow. It then sends bounded attachment owner descriptors
-with message creation so Hub can validate the live permission and finish the
+with block creation so Hub can validate the live permission and finish the
 Core binding before returning. File bytes are never embedded in message JSON.
 The older standalone binding endpoint remains available for compatible clients.
 
