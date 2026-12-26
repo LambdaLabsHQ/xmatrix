@@ -901,11 +901,14 @@ node scripts/channel-release-probe.mjs "$version" "$previous"
 
 The probe checks the public build before and after testing. It skips identical
 Web content keys. A hash of the deployed commit and Channel ID selects up to
-one open Channel per size band (3–50, 51–500, 501–5000, above 5000). Only
-rounded lengths from at most 44 trailing messages and a representative
-sequence head enter the fixtures. A catalog count can exceed the number
-of readable messages even when there is no older page. Only model
-`hasMore` when the read reached its 44-row limit and the sequence head
+one open Channel per size band (3–50, 51–500, 501–5000, above 5000).
+The sampler reads `xmatrix channel doc read <id> --limit 44 --json` and
+uses the visible blocks' UTF-16 spans in document order. Only rounded
+lengths and a representative sequence head enter the fixtures. Never
+log the raw document or parse activity headers to infer block boundaries.
+A catalog count can exceed the number of visible blocks even when
+there is no older page. Only model
+`hasMore` when the projection contains 44 visible blocks and the sequence head
 is higher. Keep the separate short, incomplete batch case to verify that
 an actual pending fill still counts as a preload. The list changes over time. Keep the
 anonymous shape vector locally to reproduce a run with the same harness.

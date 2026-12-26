@@ -266,6 +266,37 @@ pub fn plan_edit_candidate_preflight_json(
 }
 
 ///|
+/// Persist only the display identity, never the whole actor snapshot (email,
+/// runtime or work context). The creator is already in the sender snapshot.
+fn retain_paragraph_author(
+  authors : Array[Json],
+  actor : Map[String, Json],
+) -> Unit {
+  let kind = obj_get_str(actor, "kind").unwrap_or("")
+  if kind != "user" && kind != "agent" { return }
+  let field = if kind == "agent" { "instanceId" } else { "userId" }
+  let id = obj_get_trimmed_str(actor, field).unwrap_or("")
+  let label = obj_get_trimmed_str(actor, "label").unwrap_or("")
+  if id == "" || label == "" { return }
+  let author : Map[String, Json] = Map([])
+  author.set("kind", json_str(kind))
+  author.set("label", json_str(label))
+  author.set(field, json_str(id))
+  for i = 0; i < authors.length(); i = i + 1 {
+    match authors[i] {
+      Object(prior) =>
+        if obj_get_str(prior, "kind") == Some(kind) &&
+          obj_get_str(prior, field) == Some(id) {
+          authors[i] = json_obj(author)
+          return
+        }
+      _ => ()
+    }
+  }
+  authors.push(json_obj(author))
+}
+
+///|
 /// Plans `residual`, `appMetadata`, `recordBlockRevision`, and `editedBy` for
 /// `prepareEditedCandidate` once the merged body & `editStart` have been computed.
 pub fn plan_edit_metadata_and_residual_json(
@@ -389,6 +420,39 @@ pub fn plan_edit_metadata_and_residual_json(
       None => Map([])
     }
     if obj_get_bool_or(inp, "bodyChanged", false) {
+      // Seed older paragraphs once from the only previously retained editor.
+      let authors = match obj_get_arr(next_res, "paragraphCoauthors") {
+        Some(saved) => saved.copy()
+        None => {
+          let initial : Array[Json] = []
+          match edited_by_from_meta_map(existing_app_meta) {
+            Some(editor) => retain_paragraph_author(initial, editor)
+            None => ()
+          }
+          initial
+        }
+      }
+      let live_authors = obj_get_arr(inp, "liveAuthors").unwrap_or([])
+      if live_authors.length() > 0 {
+        for editor in live_authors {
+          match editor {
+            Object(writer) =>
+              if obj_get_str(inp, "senderKind") != Some("user") ||
+                obj_get_str(writer, "userId") != obj_get_str(inp, "senderId") {
+                retain_paragraph_author(authors, writer)
+              }
+            _ => ()
+          }
+        }
+      } else if !is_original_author {
+        match actor_snapshot {
+          Some(editor) => retain_paragraph_author(authors, editor)
+          None => ()
+        }
+      }
+      if authors.length() > 0 {
+        next_res.set("paragraphCoauthors", json_arr(authors))
+      }
       match inp.get("editStart") {
         Some(es) => next_res.set("editStart", es)
         None => ()

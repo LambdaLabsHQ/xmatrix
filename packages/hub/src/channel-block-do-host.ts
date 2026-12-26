@@ -145,9 +145,10 @@ export class ChannelBlockDoHost {
     return new ChannelBlockSession({
       channelId, blockId,
       loadBlock: (principal) => this.loadAuthoritativeHead(channelId, blockId, principal),
-      commitBlock: async ({ principal, body, baseBody, diffPreviousBody, invocationSelections, recoveryOpIds, liveEdits }) => {
+      commitBlock: async ({ principal, body, baseBody, diffPreviousBody, invocationSelections, recoveryOpIds, liveEdits, liveAuthors }) => {
         const receipt = await channelMessageCommand(this.env, channelId, "edit-message", {
           commandId: `yjs-flush:${blockId}:${crypto.randomUUID()}`, messageId: blockId, channelId, body,
+          ...(liveAuthors ? { liveAuthors } : {}),
           ...(liveEdits ? { liveEdits } : {}), ...(baseBody !== undefined ? { baseBody } : {}),
           ...(diffPreviousBody !== undefined ? { diffPreviousBody } : {}),
           ...(principal.actorSnapshot ? { actorSnapshot: principal.actorSnapshot } : {}),
@@ -158,7 +159,7 @@ export class ChannelBlockDoHost {
         if (editPostCommit) await this.runPostCommit(dispatchProductMessageEditPostCommit({ env: this.env, ...editPostCommit }).catch(() => undefined));
         const sR = shieldJson(receipt);
         return unshieldValue(JSON.parse(channelBlockFormatCommitReceiptJson(sR.json, new Date().toISOString())) as {
-          entityVersion: number; editedAt: string; body?: string; editedBy?: Record<string, unknown>;
+          entityVersion: number; editedAt: string; body?: string; editedBy?: Record<string, unknown>; paragraphCoauthors?: readonly Record<string, unknown>[];
           wokenInstanceIds?: string[]; settledRecoveryOpIds?: string[];
         }, sR.shielded);
       },

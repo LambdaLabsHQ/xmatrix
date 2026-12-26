@@ -106,9 +106,9 @@ export function resolveDomSelectionRangeInMarkdown(
   range: Range,
 ): { readonly start: number; readonly end: number } | null {
   const resolveEndpoint = (node: Node, offset: number) => {
-    const split = splitScopeRanges(root, node, offset);
+    const split = splitScopeText(root, node, offset);
     if (!split) throw new Error("invalid range");
-    return resolveMarkdownCaretOffsetInSlice(markdown, 0, markdown.length, split.before.toString(), split.after.toString());
+    return resolveMarkdownCaretOffsetInSlice(markdown, 0, markdown.length, split.before, split.after);
   };
   try {
     const start = resolveEndpoint(range.startContainer, range.startOffset);

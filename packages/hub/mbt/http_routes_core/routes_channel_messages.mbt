@@ -480,7 +480,7 @@ pub fn shape_message_edit_content_json(
     Some(Null) | None => ()
     Some(v) => content.set("editedBy", v)
   }
-  for k in ["attachments", "wokenInstanceIds", "settledRecoveryOpIds"] {
+  for k in ["paragraphCoauthors", "attachments", "wokenInstanceIds", "settledRecoveryOpIds"] {
     match j_get_arr(payload, k) {
       Some(a) => content.set(k, Json::array(a))
       None => ()

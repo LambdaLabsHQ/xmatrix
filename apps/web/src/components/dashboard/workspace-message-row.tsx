@@ -828,6 +828,7 @@ function FastRowOuterShell({
     return window.getSelection()?.isCollapsed !== false;
   };
 
+  const dormantAuthors = message.paragraphCoauthors || message.editedBy ? blockAuthorsOfItems([message]) : undefined;
   const gutterNode = !props.compactLayout && !props.hideAuthorGutter && Boolean(message.author)
     ? (gutterState !== "dormant" ? (
         <HydratedFastRowGutter message={message} autoFocus={gutterState === "focused"} />
@@ -835,10 +836,10 @@ function FastRowOuterShell({
         <div
           data-testid="block-author-gutter"
           data-gutter-revealed="hover"
-          data-gutter-authors={message.editedBy ? "2" : "1"}
+          data-gutter-authors={dormantAuthors?.length ?? 1}
           tabIndex={0}
           role="group"
-          aria-label={message.author}
+          aria-label={dormantAuthors?.map(author => author.name).join(" · ") ?? message.author}
           onFocus={() => setGutterState("focused")}
           className={FAST_DORMANT_GUTTER_CLASS_NAME}
         />
@@ -3168,10 +3169,10 @@ function FullMessageRow({
             <div
               data-testid="block-author-gutter"
               data-gutter-revealed="hover"
-              data-gutter-authors={message.editedBy ? "2" : "1"}
+              data-gutter-authors={gutterAuthors.length}
               tabIndex={0}
               role="group"
-              aria-label={message.author}
+              aria-label={gutterAuthors.map(author => author.name).join(" · ")}
               onFocus={() => setFullGutterState("focused")}
               className={FAST_DORMANT_GUTTER_CLASS_NAME}
             />

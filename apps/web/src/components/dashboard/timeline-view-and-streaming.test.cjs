@@ -578,3 +578,16 @@ test("block-author-gutter-model deduplicates authors/co-editors, slices overflow
   assert.equal(formatGutterTime("invalid", ref, "en-US", "UTC"), null);
   assert.equal(formatGutterTime(null, ref), null);
 });
+
+test("paragraph authors use stable user and instance keys, including on legacy edits", () => {
+  const user = { kind: "user", userId: "u1", label: "Lee" };
+  const base = { author: "Lee", senderKind: "user", senderId: "user:u1" };
+  assert.equal(blockAuthorsOfItems([item("p1", { ...base, editedBy: user })]).length, 1);
+  const paragraphCoauthors = [
+    user, { kind: "agent", instanceId: "a1", label: "Writer" },
+    { kind: "agent", instanceId: "a2", label: "Writer" },
+    { kind: "user", userId: "u2", label: "Lee" },
+  ];
+  const authors = blockAuthorsOfItems([item("p1", { ...base, paragraphCoauthors, editedBy: user })]);
+  assert.deepEqual(authors.map(author => author.key), ["user:u1", "agent:a1", "agent:a2", "user:u2"]);
+});

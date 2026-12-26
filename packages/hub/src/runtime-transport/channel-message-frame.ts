@@ -325,6 +325,7 @@ export type ChannelMessageFrameInput = {
   thread?: unknown;
   editedAt?: unknown;
   editedBy?: unknown;
+  paragraphCoauthors?: unknown;
   editStart?: unknown;
   previousBody?: unknown;
   movedAt?: unknown;
@@ -417,6 +418,8 @@ export function channelMessage(input: ChannelMessageFrameInput): ChannelMessage 
     thread: normalizedThreadSummary(input.thread),
     editedAt: fields.editedAt || undefined,
     editedBy: fields.editedAt && plainRecord(input.editedBy) ? (input.editedBy as ChannelMessage["editedBy"]) : undefined,
+    paragraphCoauthors: fields.editedAt && !fields.deletedAt && !fields.recalledAt && presentArray(input.paragraphCoauthors)
+      ? input.paragraphCoauthors as ChannelMessage["paragraphCoauthors"] : undefined,
     editStart: fields.hasValidEditStart ? fields.editStart : undefined,
     previousBody: fields.keepPreviousBody ? (input.previousBody as string) : undefined,
     movedAt: fields.movedAt || undefined,

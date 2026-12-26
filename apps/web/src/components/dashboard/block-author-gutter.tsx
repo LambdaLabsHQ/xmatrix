@@ -4,6 +4,7 @@ import { memo, useCallback, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ChevronRight } from "lucide-react";
 import { PaperPopover } from "@/components/ui/material-surfaces";
+import { useReaderLocale } from "@/lib/onboarding-locale";
 import { cn } from "@/lib/utils";
 import { formatMessageDateTime } from "./channel-history";
 import { Face } from "./face";
@@ -16,6 +17,11 @@ import type { ProofTermSummary } from "./proof-term-model";
 
 const POPOVER_MAX_WIDTH = 216;
 const VIEWPORT_MARGIN = 8;
+
+function ParagraphAuthorHeading({ count }: { readonly count: number }) {
+  const locale = useReaderLocale();
+  return <div className="text-muted-foreground">{locale === "zh" ? "段落作者" : count > 1 ? "Paragraph authors" : "Paragraph author"}</div>;
+}
 
 interface PopoverAnchor {
   readonly left: number;
@@ -266,6 +272,7 @@ export const BlockAuthorGutter = memo(function BlockAuthorGutter({
             data-testid="block-author-popover"
             className="px-2.5 py-1.5 text-[11px] leading-[1.35]"
           >
+            <ParagraphAuthorHeading count={authors.length} />
             <div className="font-semibold text-foreground break-words">{allNames}</div>
             {(fullTimeText || meta) && (
               <div className="mt-0.5 text-muted-foreground tabular-nums">

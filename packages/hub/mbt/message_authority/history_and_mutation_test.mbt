@@ -489,3 +489,32 @@ test "reanchor, document patch ops, history meta, edit envelope, and eval trace 
   assert_true(et.ok)
   assert_false(@message_authority.plan_evaluation_trace_upsert_json("cmd1", "", "inst1", "Codex").ok)
 }
+
+///|
+test "paragraph coauthors survive creator edits and stay out of removed content" {
+  let input =
+    #|{"family":"edit-message","bodyChanged":true,"existingAppMetadata":{"xmatrixLastEditedBy":{"kind":"user","userId":"u1","label":"Lee","email":"private"}},"actorSnapshot":{"kind":"agent","instanceId":"a1","label":"Lee","goal":"private"}}
+  let edit = @message_authority.plan_edit_metadata_and_residual_json(input).payloadJson
+  let authors =
+    #|"paragraphCoauthors":[{"kind":"user","label":"Lee","userId":"u1"},{"kind":"agent","label":"Lee","instanceId":"a1"}]
+  assert_true(edit.contains(authors))
+  assert_false(edit.contains("email"))
+  let saved = "{" + authors + "}"
+  let creator =
+    #|{"family":"edit-message","bodyChanged":true,"isOriginalAuthor":true,"bundleResidual":
+  let repeat_editor =
+    #|{"family":"edit-message","bodyChanged":true,"actorSnapshot":{"kind":"user","userId":"u1","label":"Lee"},"bundleResidual":
+  for prefix in [creator, repeat_editor] {
+    let result = @message_authority.plan_edit_metadata_and_residual_json(prefix + saved + "}")
+    assert_true(result.payloadJson.contains(authors))
+  }
+  let metadata_only =
+    #|{"family":"edit-message","bodyChanged":false,"actorSnapshot":{"kind":"user","userId":"u2","label":"Ada"}}
+  assert_false(@message_authority.plan_edit_metadata_and_residual_json(metadata_only).payloadJson.contains("paragraphCoauthors"))
+  for hidden in ["", ",\"recalledAt\":\"now\"", ",\"deletedAt\":\"now\""] {
+    let block = @message_authority.project_product_message_json(
+      "{\"message\":{\"editedAt\":\"now\"" + hidden + "},\"payload\":{\"body\":\"edit\",\"residual\":" + saved + "}}",
+    )
+    assert_eq(block.contains("paragraphCoauthors"), hidden == "")
+  }
+}

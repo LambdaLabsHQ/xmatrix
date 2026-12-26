@@ -581,6 +581,10 @@ pub fn channel_block_format_commit_receipt_json(receipt_json : String, now_iso :
     Some(eb) => out["editedBy"] = j_obj(eb)
     None => ()
   }
+  match json_arr_opt(r, "paragraphCoauthors") {
+    Some(authors) => out["paragraphCoauthors"] = j_arr(authors)
+    None => ()
+  }
   match json_arr_opt(r, "wokenInstanceIds") {
     Some(w) => out["wokenInstanceIds"] = j_arr(w)
     None => ()
