@@ -67,6 +67,32 @@ const assertAll = (html, patterns) => {
   for (const p of patterns) assert.match(html, p);
 };
 
+const settingsCardStubs = {
+  "./connector-credentials": { CredentialValueForm: () => React.createElement("form", null, "cred") },
+  "./harness-sign-in": { HarnessSignInSection: () => React.createElement("button", null, "Sign in") },
+};
+
+test("connector cards distinguish a missing connection from a requested reconnect", () => {
+  for (const [locale, state, label] of [
+    ["en", "missing", "Connect GitHub"],
+    ["en", "invalid", "Reconnect GitHub"],
+    ["zh", "missing", "连接 GitHub"],
+    ["zh", "verified", "重新连接 GitHub"],
+  ]) {
+    const setting = {
+      address: "connector:github/connect", scope: "GitHub", label: "Connection", control: "connect",
+      state, canWrite: true, satisfied: false, href: "/app/sp-1/apps?connector=github",
+    };
+    const { SettingsCard } = loadWith({ spaceId: "sp-1", settings: [setting], satisfied: false }, {
+      ...settingsCardStubs,
+      "@/lib/onboarding-locale": { useReaderLocale: () => locale },
+    }).load("settings-card.tsx");
+    const html = render(SettingsCard, { ...CTX, messageId: "m1", sequence: 1 });
+    assert.ok(html.includes(`aria-label="${label}"`), `card heading: ${label}`);
+    assert.ok(html.includes(`>${label}</a>`), `connection link: ${label}`);
+  }
+});
+
 function nornReq(overrides = {}) {
   return {
     ref: "req-1",
@@ -179,10 +205,7 @@ test("approval, questionnaire, secret, settings, and signed-out cards delegate c
             writer: "admin",
           }],
         },
-        {
-          "./connector-credentials": { CredentialValueForm: () => React.createElement("form", null, "cred") },
-          "./harness-sign-in": { HarnessSignInSection: () => React.createElement("button", null, "Sign in") },
-        },
+        settingsCardStubs,
       ).load("settings-card.tsx").SettingsCard,
       props: { ...CTX, messageId: "m1", sequence: 1 },
       panelMatch: [/>Allow</u],

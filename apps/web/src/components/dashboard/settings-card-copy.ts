@@ -14,6 +14,7 @@ export interface SettingsCardCopy {
   anAgent: string;
   settings: string;
   checking: string;
+  connect: (scope: string, reconnect: boolean) => string;
   ranAgain: (summary: string) => string;
   waitsOn: { "space-admin": string; "machine-owner": string };
   allSet: string;
@@ -42,6 +43,7 @@ const EN: SettingsCardCopy = {
   anAgent: "An Agent",
   settings: "Settings",
   checking: "Checking…",
+  connect: (scope, reconnect) => `${reconnect ? "Reconnect" : "Connect"} ${scope}`,
   ranAgain: (summary) => `Ran it again: ${summary}`,
   waitsOn: { "space-admin": "A Space admin can make this.", "machine-owner": "The Machine's owner signs in on it." },
   allSet: "All set",
@@ -74,6 +76,7 @@ const ZH: SettingsCardCopy = {
   anAgent: "一个 Agent",
   settings: "设置",
   checking: "检查中…",
+  connect: (scope, reconnect) => `${reconnect ? "重新连接" : "连接"} ${scope}`,
   ranAgain: (summary) => `已重新运行：${summary}`,
   waitsOn: { "space-admin": "需要 Space 管理员来设置。", "machine-owner": "需要这台机器的主人在上面登录。" },
   allSet: "全部完成",
