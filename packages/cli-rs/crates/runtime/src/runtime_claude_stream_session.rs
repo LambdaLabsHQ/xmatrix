@@ -1291,7 +1291,7 @@ impl ClaudeStreamSession {
                         return transport_failed(
                             "The Claude process was terminated by an external signal, so \
                              this turn did not finish. The session was not restarted \
-                             automatically; send another message to restart it, or \
+                             automatically. Mention Claude in the document again, or \
                              restart it from the Collaborators panel to resume the conversation."
                                 .to_string(),
                             last_usage,
