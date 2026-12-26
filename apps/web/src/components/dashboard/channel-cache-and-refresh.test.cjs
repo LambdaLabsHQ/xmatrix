@@ -11,6 +11,7 @@ installTypeScriptRequire();
 const { decideChannelFrame } = require("@xmatrix/core-mbt");
 const { XMatrixApiError } = require("../../lib/query/api-client.ts");
 const { flowLayoutRetention } = require("../../lib/query/flow-layout-retention.ts");
+const { xmatrixQueryKeys } = require("../../lib/query/query-keys.ts");
 const { pageReferenceSummaryQueryKey } = require("../../lib/pages/page-document-query.ts");
 const { privateConnectorResultQueryKey } = require("../../lib/private-connector-result.ts");
 const { pageApi } = require("../../lib/pages/page-client.ts");
@@ -1144,6 +1145,9 @@ test("openingContextStatus requires inline MemoryLiveBlockWindow diff baselines 
     await baseFetch;
     assert.equal(openingContextStatus(qc, userId, spaceId, channelId, held), "ready");
     assert.deepEqual(reads, [`${trailEditPageId}:head`, `${editPageId}:2`, `${trailEditPageId}:1`]);
+    // Fetching a diff baseline must also seed page-document-revision so PageEditCard reuses it without a duplicate read.
+    assert.equal(qc.getQueryData(xmatrixQueryKeys.domain({ userId }, "page-document-revision", [spaceId, editPageId, 2]))?.body, editDocV2.body);
+    assert.equal(qc.getQueryData(xmatrixQueryKeys.domain({ userId }, "page-document-revision", [spaceId, trailEditPageId, 1]))?.body, trailDocV1.body);
   } finally {
     pageApi.read = origRead;
     qc.clear();

@@ -325,6 +325,13 @@ export function useChannelHistoryWarmup(input: Pick<ChannelHistoryReadContext, "
                     linkedPageIds, signal, keepWarmingHeld,
                   );
                 }
+                if (bundlePage.openBundle?.pageEdits?.spaceId === task.spaceId) {
+                  await prefetchMissingPageEditSnapshots(
+                    queryClient, userId, task.spaceId, queue.token,
+                    openingTailEdits(queryClient, userId, task.id, held, openingContext), signal,
+                    keepWarmingHeld,
+                  );
+                }
                 const diffBaselines = openingInlineDiffBaselines(
                   queryClient, userId, targetSpaceId, task.id, held, openingContext,
                 );
@@ -332,13 +339,6 @@ export function useChannelHistoryWarmup(input: Pick<ChannelHistoryReadContext, "
                   await prefetchMissingInlineDiffBaselines(
                     queryClient, userId, targetSpaceId, queue.token,
                     diffBaselines, signal, keepWarmingHeld,
-                  );
-                }
-                if (bundlePage.openBundle?.pageEdits?.spaceId === task.spaceId) {
-                  await prefetchMissingPageEditSnapshots(
-                    queryClient, userId, task.spaceId, queue.token,
-                    openingTailEdits(queryClient, userId, task.id, held, openingContext), signal,
-                    keepWarmingHeld,
                   );
                 }
               }
