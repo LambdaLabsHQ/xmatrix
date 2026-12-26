@@ -2752,8 +2752,9 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       commitInlineBlock: commitInlineDocumentBlock,
       uploadInlineImage: uploadInlineDocumentImage,
       mentionCandidates: inlineMentionCandidates,
+      onOpenInternalAppLink: handleTimelineOpenInternalAppLink,
     }),
-    [liveBlockCompletionContext, commitInlineDocumentBlock, uploadInlineDocumentImage, inlineMentionCandidates],
+    [liveBlockCompletionContext, commitInlineDocumentBlock, uploadInlineDocumentImage, inlineMentionCandidates, handleTimelineOpenInternalAppLink],
   );
   /* The same holds for the header, the details, the rail and the search
      dialog: each is memoized, and a shell render that changes nothing of
