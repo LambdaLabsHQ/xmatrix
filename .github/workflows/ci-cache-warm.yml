@@ -134,9 +134,15 @@ jobs:
         if: success()
         uses: ./.github/actions/node-checks-caches-save
         with:
-          turbo-cache-hit: ${{ steps.node-caches.outputs.turbo-cache-hit }}
-          chrome-extension-cache-hit: ${{ steps.node-caches.outputs.chrome-extension-cache-hit }}
           test-pass-cache-hit: ${{ steps.node-caches.outputs.test-pass-cache-hit }}
+          test-pass-fingerprint: ${{ steps.node-caches.outputs.test-pass-fingerprint }}
+          chrome-extension-entry-count: ${{ steps.node-caches.outputs.chrome-extension-entry-count }}
+          chrome-extension-fingerprint: ${{ steps.node-caches.outputs.chrome-extension-fingerprint }}
+          chrome-extension-matched-key: ${{ steps.node-caches.outputs.chrome-extension-matched-key }}
+          chrome-extension-cache-hit: ${{ steps.node-caches.outputs.chrome-extension-cache-hit }}
+          turbo-fingerprint: ${{ steps.node-caches.outputs.turbo-fingerprint }}
+          turbo-matched-key: ${{ steps.node-caches.outputs.turbo-matched-key }}
+          turbo-cache-hit: ${{ steps.node-caches.outputs.turbo-cache-hit }}
       - name: Save built Hub workspace dist cache on the default branch for release tags
         if: success()
         uses: actions/cache/save@v6

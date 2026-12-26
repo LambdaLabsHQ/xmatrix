@@ -156,6 +156,7 @@ const ringRes = JSON.parse(
 if (!ringRes.ok) fail(ringRes.error);
 
 const { scripts } = JSON.parse(readFileSync(path.join(rootDir, "package.json"), "utf8"));
+const turboInv = resolveDirectNodeBin("turbo/package.json", "bin/turbo", ["exec", "turbo"]);
 const oxlintInv = resolveDirectNodeBin("oxlint/package.json", "bin/oxlint", [
   "exec", "oxlint", "--config", ".oxlintrc.json", "--type-aware", "--deny-warnings", ".",
 ]);
@@ -192,6 +193,8 @@ const planRes = JSON.parse(ciBuildStagePlanJson(JSON.stringify({
   playwrightFixtureEnv: WEB_E2E_FIXTURE_ENV,
   hubTestShard: process.env.XMATRIX_HUB_TEST_SHARD || "",
   nodeTestParallelGroup,
+  turboCommand: turboInv.command,
+  turboPrefixArgs: turboInv.args,
   turboCacheArgs: turboCacheArgs(),
   androidEnv: androidToolchainEnv(),
   scripts,

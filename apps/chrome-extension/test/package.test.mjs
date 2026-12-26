@@ -47,7 +47,10 @@ test("a version the production Hub refuses cannot replace a working package", as
 test("the package is an extension Chrome loads, with the app built into it", async (t) => {
   const out = fs.mkdtempSync(path.join(os.tmpdir(), "xmatrix-extension-"));
   t.after(() => fs.rmSync(out, { recursive: true, force: true }));
-  const built = await packageExtension({ out, release: "9.8.7-beta.1" });
+  // Production `package.mjs` CLI still defaults to `minify: true`; skipping JS/CSS
+  // minification here keeps every bundle, CSP, MV3 remote-code, and SW boot
+  // assertion identical (and stricter without identifier mangling) while saving ~1-2s per Web PR.
+  const built = await packageExtension({ out, release: "9.8.7-beta.1", minify: false });
   const shipped = files(out);
 
   const manifest = JSON.parse(fs.readFileSync(path.join(out, "manifest.json"), "utf8"));

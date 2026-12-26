@@ -3,7 +3,14 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { partitionCachedTests, writeTestContentCachePlan } from "./test-content-cache.mjs";
+import { execFileSync } from "node:child_process";
+import {
+  inspectPureGeneratedModules,
+  isTestContentCacheDirty,
+  partitionCachedTests,
+  testContentCacheFingerprint,
+  writeTestContentCachePlan,
+} from "./test-content-cache.mjs";
 
 async function setupFixture(t, files) {
   const root = await mkdtemp(path.join(os.tmpdir(), "xmatrix-test-cache-"));
@@ -2264,4 +2271,44 @@ test("pure-generated export hash disk cache replays identically, hydrates new sy
   const writeOnlyEnv = { ...env, XMATRIX_TEST_CONTENT_CACHE_MODE: "write-only" };
   const writeOnlyPlan = partitionCachedTests({ rootDir: root, scope: "pg-a", files: ["packages/core/test/a.test.mjs"], env: writeOnlyEnv });
   assert.equal(writeOnlyPlan.hashes.get("packages/core/test/a.test.mjs"), coldA.hashes.get("packages/core/test/a.test.mjs"));
+
+  // inspectPureGeneratedModules reuses and populates pure-generated-exports.json when cache dir is enabled.
+  const inspect1 = inspectPureGeneratedModules(root, ["packages/core/src/generated/bundle.js"], { env });
+  assert.deepEqual(inspect1, { "packages/core/src/generated/bundle.js": true });
+  const inspect2 = inspectPureGeneratedModules(root, ["packages/core/src/generated/bundle.js"], { env });
+  assert.deepEqual(inspect2, { "packages/core/src/generated/bundle.js": true });
+  await writeFile(path.join(root, "packages/core/src/generated/bundle.js"), "export const x = eval('1');\n");
+  const inspect3 = inspectPureGeneratedModules(root, ["packages/core/src/generated/bundle.js"], { env });
+  assert.deepEqual(inspect3, { "packages/core/src/generated/bundle.js": false });
+});
+
+test("testContentCacheFingerprint and check-dirty CLI detect JSON cache updates and ignore tmp files", async (t) => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "xmatrix-tcc-fp-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  assert.equal(testContentCacheFingerprint(dir), "empty");
+  assert.equal(isTestContentCacheDirty(dir, "empty").dirty, false);
+
+  await writeFile(path.join(dir, "node-scripts.json"), '{"schemaVersion":4,"entries":{"a":"1"}}\n');
+  const fp1 = testContentCacheFingerprint(dir);
+  assert.notEqual(fp1, "empty");
+  assert.equal(isTestContentCacheDirty(dir, fp1).dirty, false);
+
+  // Staging .tmp files must not mark the cache dirty.
+  await writeFile(path.join(dir, "node-scripts.json.123.tmp"), "partial");
+  assert.equal(testContentCacheFingerprint(dir), fp1);
+
+  await writeFile(path.join(dir, "node-scripts.json"), '{"schemaVersion":4,"entries":{"a":"1","b":"2"}}\n');
+  const status = isTestContentCacheDirty(dir, fp1);
+  assert.equal(status.dirty, true);
+  assert.notEqual(status.after, fp1);
+
+  const ghOut = path.join(dir, "gh-out.txt");
+  execFileSync(
+    process.execPath,
+    [new URL("./test-content-cache.mjs", import.meta.url).pathname, "check-dirty", "--dir", dir, "--before", fp1, "--github-output"],
+    { env: { ...process.env, GITHUB_OUTPUT: ghOut } },
+  );
+  const outText = await readFile(ghOut, "utf8");
+  assert.match(outText, /^dirty=true$/mu);
+  assert.match(outText, new RegExp(`^fingerprint=${status.after}$`, "mu"));
 });
