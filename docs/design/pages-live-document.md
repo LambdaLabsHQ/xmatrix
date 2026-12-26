@@ -339,14 +339,18 @@ fact is about.
   carries shows pressed and its button takes it off. Link asks for the address.
   *Comment* follows; commenting and asking for a change are the same box, so
   there is no separate AI action.
-  In editable Flow and Memory prose, clicking a link places the caret and
-  dragging across its label selects text. Hold Command on Mac or Ctrl on
-  Windows and Linux while clicking to follow the link. This also applies
-  before the live editor loads. Taps, keyboard activation and clicks in
-  read-only prose still follow links directly. Internal destinations use
-  workspace navigation. External web links open in a new tab. Email and
-  telephone links keep their handlers. Clicking a link's visible destination
-  edits the address.
+  Flow and Memory operate in one WYSIWYG live document state with no separate
+  Read/Edit interaction modes. Internal workspace chips (`channel:`, `page:`,
+  and `xmatrix:connector/`, whether written bare or as labeled Markdown links)
+  render as chips/pills and open on a plain click or tap everywhere; moving
+  the caret into one with the keyboard reveals its source for editing. For
+  regular prose links (`http:`, `https:`, `mailto:`, `tel:`, and in-document
+  hashes), clicking places the caret and dragging selects text, while
+  Command/Ctrl+click (or tap/keyboard activation, or plain click on genuinely
+  read-only views) follows the link. Internal destinations use workspace
+  navigation, external web links open in a new tab, email and telephone links
+  keep their handlers, and clicking a link's visible destination edits the
+  address.
 - **Copy and cut** show a brief confirmation by the selection without taking
   focus. Each editor writes plain text and HTML. Flow writes Markdown for
   selections spanning blocks and checks the range again before removing text.

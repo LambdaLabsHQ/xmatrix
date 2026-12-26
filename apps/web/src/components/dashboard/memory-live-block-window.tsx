@@ -1248,6 +1248,7 @@ export function MemoryLiveBlockWindow({
                       ariaLabel={`Edit ${resolvedTitle}${resolvedSectionTitle ? ` › ${resolvedSectionTitle}` : ""}`}
                       completion={composeContext?.completion}
                       mentionCandidates={composeContext?.mentionCandidates}
+                      onOpenInternalAppLink={composeContext?.onOpenInternalAppLink}
                       onFocusChange={handleLiveFocusChange}
                       onTaskEdit={commitTaskEdit}
                       onCommit={handleLiveCommit}
@@ -1269,7 +1270,10 @@ export function MemoryLiveBlockWindow({
                   )}
                 >
                   <DocumentBlockFoldProvider value={blockFoldStore}>
-                    <RichMessageContent body={displayMarkdown} />
+                    <RichMessageContent
+                      body={displayMarkdown}
+                      onOpenInternalAppLink={composeContext?.onOpenInternalAppLink}
+                    />
                   </DocumentBlockFoldProvider>
                 </div>
               )}

@@ -1,6 +1,9 @@
 "use client";
 
-import { activatesDocumentLink, isExternalDocumentLinkProtocol, reserveLinkPress } from "../document/document-link";
+import {
+  activatesDocumentLink, isDirectOpenDocumentLink, isExternalDocumentLinkProtocol,
+  reserveLinkPress, resolveDocumentLinkHref,
+} from "../document/document-link";
 import { channelEditFocusPreventScroll, liveMediaCanRevokeLocalUrl } from "@xmatrix/core-mbt";
 import { hasIncompleteAgentDeclaration, pendingBlockCommands, type ChannelAttachment } from "@xmatrix/protocol";
 import { pageSchema, preserveLiveEmptyParagraphs } from "@xmatrix/protocol/page-document";
@@ -703,6 +706,8 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
       },
       pointerdown: (ptrView, event) => {
         if (!isTargetOwnedByEditorDom(ptrView.dom, event.target)) return false;
+        const pressedAnchor = event.target instanceof Element ? event.target.closest<HTMLAnchorElement>("a[href]") : null;
+        if (pressedAnchor && ptrView.dom.contains(pressedAnchor) && isDirectOpenDocumentLink(pressedAnchor)) return false;
         propsRef.current.onUserInputEngaged?.();
         const pe = event as PointerEvent;
         if (!isPersistentEdit() || pe.button !== 0) return false;
@@ -724,8 +729,9 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
         if (action === "blur_cross_doc") { event.preventDefault(); event.stopPropagation(); clearPointerDownEditIntent(clickedView.dom.ownerDocument); clickedView.dom.blur(); return true; }
         if (action === "ignore") return false;
         event.preventDefault();
-        if (action === "open_link" && anchor && (!clickedView.editable || activatesDocumentLink(event))) {
-          if (!propsRef.current.onOpenInternalAppLink?.(anchor.href)
+        if (action === "open_link" && anchor && (!clickedView.editable || isDirectOpenDocumentLink(anchor) || activatesDocumentLink(event))) {
+          const targetHref = resolveDocumentLinkHref(anchor);
+          if (!propsRef.current.onOpenInternalAppLink?.(targetHref)
             && isExternalDocumentLinkProtocol(anchor.protocol)) {
             window.open(anchor.href, "_blank", "noopener,noreferrer");
           }
