@@ -141,13 +141,13 @@ test("docAiGatewaySigningPayload formats canonical Ed25519 and HMAC strings", ()
   assert.deepEqual(DOC_AI_SETUP_TOOL_DEFINITIONS.map((t) => t.name).sort(), ["settings_request_card", "space_inspect_status"]);
   const validSpec = buildWorkerDispatchSpec({
     harness: "Codex",
-    machine: "srv2006562",
+    machine: "workstation-1",
     repo: "LambdaLabsHQ/xmatrix",
     prompt: "Fix failing test in hub",
   });
   assert.equal(typeof validSpec, "object");
-  assert.equal(validSpec.declarationLine, "@codex machine:srv2006562 repo:LambdaLabsHQ/xmatrix");
-  assert.equal(validSpec.body, "@codex machine:srv2006562 repo:LambdaLabsHQ/xmatrix\nFix failing test in hub");
+  assert.equal(validSpec.declarationLine, "@codex machine:workstation-1 repo:LambdaLabsHQ/xmatrix");
+  assert.equal(validSpec.body, "@codex machine:workstation-1 repo:LambdaLabsHQ/xmatrix\nFix failing test in hub");
   const neutralized = buildWorkerDispatchSpec({
     harness: "codex",
     prompt: "Check why @claude and @xmatrix failed (email foo@bar.com, code `@grok`)",

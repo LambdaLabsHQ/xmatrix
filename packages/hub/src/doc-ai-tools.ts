@@ -8,6 +8,7 @@
  *   - Connectors: `listAppConnections` (redacted) + `recordedRead` (read-only)
  */
 import { pageSectionEditGate } from "@xmatrix/core-mbt";
+import { summarizeMessageSummonDispatches } from "@xmatrix/db";
 import {
   DOC_AI_TOOL_NAMES,
   MAX_SETTINGS_PER_CARD,
@@ -33,6 +34,7 @@ import { pageRepository, sessionCall, sessionPrincipal } from "./page-session-cl
 import { readDocumentExcerpt } from "./channel-document-window";
 import { dispatchProductMessageAppend } from "./product-message-append";
 import { dispatchRegistrationLaunchesAfterMessage } from "./registration-launch-dispatch";
+import { runtimePlacement } from "./runtime";
 import { runPrincipalOf } from "./run-principal";
 import { requestCardAppend } from "./secret-request-card";
 import {
@@ -86,7 +88,12 @@ export interface DocAiToolContext {
       readonly body: string;
       readonly actorUserId: string;
       readonly declarationLine: string;
-    }) => Promise<{ readonly selectionCount: number; readonly rejected?: readonly { readonly code: string; readonly sourceMention?: string }[] }>;
+      readonly reused: boolean;
+    }) => Promise<{
+      readonly launchedCount: number;
+      readonly pendingCount?: number;
+      readonly rejected?: readonly { readonly code: string; readonly sourceMention?: string }[];
+    }>;
   };
 }
 
@@ -205,14 +212,38 @@ async function defaultLaunchDispatchedMessage(input: {
   readonly body: string;
   readonly actorUserId: string;
   readonly declarationLine: string;
-}): Promise<{ readonly selectionCount: number; readonly rejected?: readonly { readonly code: string; readonly sourceMention?: string }[] }> {
+  readonly reused: boolean;
+}): Promise<{
+  readonly launchedCount: number;
+  readonly pendingCount?: number;
+  readonly rejected?: readonly { readonly code: string; readonly sourceMention?: string }[];
+}> {
   const durable = await reconcileMessageSummonsAfterAppend(input.env, {
     channelId: input.channelId,
     messageId: input.messageId,
     senderKind: "user",
   }).catch(() => null);
   if (durable !== null) {
-    return { selectionCount: durable.selectionCount, rejected: durable.rejected };
+    const summary = await summarizeMessageSummonDispatches(runtimePlacement(input.env).database, {
+      channelId: input.channelId,
+      messageId: input.messageId,
+    });
+    const rejectedMap = new Map<string, { readonly code: string; readonly sourceMention?: string }>();
+    for (const item of [...durable.rejected, ...summary.rejected]) {
+      const key = `${item.code}\0${item.sourceMention ?? ""}`;
+      if (!rejectedMap.has(key)) {
+        rejectedMap.set(key, {
+          code: item.code,
+          ...(item.sourceMention ? { sourceMention: item.sourceMention } : {}),
+        });
+      }
+    }
+    const rejected = [...rejectedMap.values()];
+    return {
+      launchedCount: summary.launchedCount,
+      ...(summary.pending > 0 ? { pendingCount: summary.pending } : {}),
+      ...(rejected.length > 0 ? { rejected } : {}),
+    };
   }
   const result = await dispatchRegistrationLaunchesAfterMessage({
     env: input.env,
@@ -222,7 +253,10 @@ async function defaultLaunchDispatchedMessage(input: {
     actorUserId: input.actorUserId,
     allowedSummonTexts: [input.declarationLine],
   });
-  return { selectionCount: result.selectionCount, ...(result.rejected ? { rejected: result.rejected } : {}) };
+  return {
+    launchedCount: result.prepared.length,
+    ...(result.rejected?.length ? { rejected: result.rejected } : {}),
+  };
 }
 
 // Bound the serialized JSON, including escaping. Keep the document tail
@@ -763,6 +797,8 @@ export function createHubDocAiToolExecutor(ctx: DocAiToolContext): DocAiToolExec
             messageId,
             channelId,
             body: spec.body,
+            // Top-level `launch: true` is read by `message-control-mutations.ts` to authorize durable summons.
+            launch: true,
             ...(ctx.sourceMessageId ? { underMessageId: ctx.sourceMessageId } : {}),
             principal: { kind: "user", id: ctx.authUser.id },
             senderSnapshot: {
@@ -774,7 +810,6 @@ export function createHubDocAiToolExecutor(ctx: DocAiToolContext): DocAiToolExec
               name: senderLabel,
             },
             residual: {
-              launch: true,
               appMetadata: {
                 xmatrixAiWorkerDispatch: true,
                 sourceTool: "dispatch_worker",
@@ -785,24 +820,13 @@ export function createHubDocAiToolExecutor(ctx: DocAiToolContext): DocAiToolExec
               ...(ctx.sourceMessageId ? { replyToMessageId: ctx.sourceMessageId } : {}),
             },
           });
-          const receiptBase = {
-            ok: true,
-            channelId,
-            messageId,
-            harness: spec.harness,
-            ...(spec.machine ? { machine: spec.machine } : {}),
-            declarationLine: spec.declarationLine,
-          };
-          if (response.status === 409) {
-            return {
-              ok: true,
-              summary: `Worker @${spec.harness} already dispatched for this request`,
-              content: serializeResult({ ...receiptBase, dispatched: true, deduplicated: true }),
-            };
-          }
-          if (!response.ok) {
+          if (!response.ok && response.status !== 409) {
             return toolFailure(`Worker handoff append failed (${response.status})`, "dispatch_append_failed");
           }
+          const appendPayload = response.ok
+            ? (await response.clone().json().catch(() => null)) as { reused?: unknown } | null
+            : null;
+          const reused = response.status === 409 || appendPayload?.reused === true;
 
           const launch = ctx.workerDispatchPort?.launchMessage ?? defaultLaunchDispatchedMessage;
           const launched = await launch({
@@ -812,17 +836,32 @@ export function createHubDocAiToolExecutor(ctx: DocAiToolContext): DocAiToolExec
             body: spec.body,
             actorUserId: ctx.authUser.id,
             declarationLine: spec.declarationLine,
+            reused,
           });
+          const dispatched = launched.launchedCount > 0;
+          const rejected = launched.rejected ?? [];
+          const summary = dispatched
+            ? (reused
+              ? `Worker @${spec.harness} already dispatched for this request`
+              : `Dispatched @${spec.harness}${spec.machine ? ` on ${spec.machine}` : ""}`)
+            : rejected.length > 0
+              ? `Worker launch for @${spec.harness} was rejected (${rejected.map((r) => r.code).join(", ")})`
+              : `Worker launch for @${spec.harness} did not start a Run`;
           return {
             ok: true,
-            summary: launched.selectionCount > 0
-              ? `Dispatched @${spec.harness}${spec.machine ? ` on ${spec.machine}` : ""}`
-              : `Posted handoff for @${spec.harness}, but scheduler rejected launch`,
+            summary,
             content: serializeResult({
-              ...receiptBase,
-              dispatched: launched.selectionCount > 0,
-              selectionCount: launched.selectionCount,
-              ...(launched.rejected?.length ? { rejected: launched.rejected } : {}),
+              ok: true,
+              dispatched,
+              ...(reused ? { deduplicated: true } : {}),
+              channelId,
+              messageId,
+              harness: spec.harness,
+              ...(spec.machine ? { machine: spec.machine } : {}),
+              declarationLine: spec.declarationLine,
+              launchedCount: launched.launchedCount,
+              ...(launched.pendingCount ? { pendingCount: launched.pendingCount } : {}),
+              ...(rejected.length > 0 ? { rejected } : {}),
             }),
           };
         }
