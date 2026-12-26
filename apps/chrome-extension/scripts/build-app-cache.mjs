@@ -57,16 +57,27 @@ export function reactCompilerCacheKey({ repoRoot, file, source, compilerFingerpr
 }
 
 /**
+ * Lists sorted compiled `.tsx` cache entry filenames currently in `directory`.
+ */
+function listBuildAppCacheEntries(directory) {
+  if (!directory || !existsSync(directory)) return [];
+  return readdirSync(directory, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && CACHE_ENTRY_FILE.test(entry.name))
+    .map((entry) => entry.name)
+    .sort();
+}
+
+export function countBuildAppCacheEntries(directory) {
+  return listBuildAppCacheEntries(directory).length;
+}
+
+/**
  * Content fingerprint of compiled `.tsx` cache entries currently in `directory`.
  * Returns `"empty"` when absent or empty, or the SHA-256 hex digest of the
  * sorted entry filenames so CI uploads PR caches only when new transforms ran.
  */
 export function buildAppCacheFingerprint(directory) {
-  if (!directory || !existsSync(directory)) return "empty";
-  const names = readdirSync(directory, { withFileTypes: true })
-    .filter((entry) => entry.isFile() && CACHE_ENTRY_FILE.test(entry.name))
-    .map((entry) => entry.name)
-    .sort();
+  const names = listBuildAppCacheEntries(directory);
   return names.length === 0 ? "empty" : createHash("sha256").update(names.join("\n")).digest("hex");
 }
 
@@ -79,6 +90,52 @@ export function isBuildAppCacheDirty(directory, beforeFingerprint = "") {
   const before = String(beforeFingerprint ?? "").trim();
   if (after === "empty") return { dirty: false, before, after };
   return { dirty: !before || after !== before, before, after };
+}
+
+/**
+ * Evaluates whether CI should save the Chrome extension React Compiler cache.
+ * Default-branch warm runs (`isMain`) and prefix mismatches save on any
+ * non-empty dirty cache; pull requests that already restored a matching prefix
+ * only upload the 32 MiB archive when at least `minPrNewEntries` fresh `.tsx`
+ * modules were compiled during the run.
+ */
+export function evaluateBuildAppCacheSave(
+  directory,
+  {
+    beforeFingerprint = "",
+    beforeCount = 0,
+    isMain = false,
+    matchedPrefix = false,
+    minPrNewEntries = 25,
+  } = {},
+) {
+  const names = listBuildAppCacheEntries(directory);
+  const afterCount = names.length;
+  const after = afterCount === 0 ? "empty" : createHash("sha256").update(names.join("\n")).digest("hex");
+  const before = String(beforeFingerprint ?? "").trim();
+  const dirty = after !== "empty" && (!before || after !== before);
+  const parsedBeforeCount = Number.isFinite(Number(beforeCount)) && Number(beforeCount) >= 0 ? Number(beforeCount) : 0;
+  const newEntries = Math.max(0, afterCount - parsedBeforeCount);
+  let shouldSave = false;
+  let reason = "unchanged";
+  if (after === "empty") {
+    reason = "empty";
+  } else if (!matchedPrefix) {
+    shouldSave = true;
+    reason = "prefix-miss";
+  } else if (isMain) {
+    shouldSave = dirty;
+    reason = dirty ? "main-dirty" : "main-unchanged";
+  } else if (!dirty) {
+    reason = "pr-unchanged";
+  } else if (newEntries >= minPrNewEntries) {
+    shouldSave = true;
+    reason = `pr-dirty-${newEntries}-entries`;
+  } else {
+    shouldSave = false;
+    reason = `pr-small-delta-${newEntries}-entries`;
+  }
+  return { dirty, shouldSave, reason, before, after, beforeCount: parsedBeforeCount, afterCount, newEntries };
 }
 
 /**
@@ -154,6 +211,11 @@ function main(argv = process.argv.slice(2)) {
       "max-mb": { type: "string" },
       dir: { type: "string" },
       before: { type: "string" },
+      "before-count": { type: "string" },
+      "min-pr-new-entries": { type: "string" },
+      "is-main": { type: "string" },
+      "matched-key": { type: "string" },
+      "key-prefix": { type: "string" },
       "github-output": { type: "boolean", default: false },
     },
   });
@@ -168,15 +230,39 @@ function main(argv = process.argv.slice(2)) {
     );
   };
   if (command === "fingerprint") {
-    const fingerprint = buildAppCacheFingerprint(directory);
-    emitOutput({ fingerprint });
+    const names = listBuildAppCacheEntries(directory);
+    const fingerprint = names.length === 0 ? "empty" : createHash("sha256").update(names.join("\n")).digest("hex");
+    emitOutput({ fingerprint, entry_count: String(names.length) });
     console.log(fingerprint);
     return;
   }
   if (command === "check-dirty") {
-    const { dirty, before, after } = isBuildAppCacheDirty(directory, values.before ?? "");
-    emitOutput({ dirty: String(dirty), fingerprint: after });
-    console.log(`[chrome-extension-cache] ${dirty ? "changed" : "unchanged"} (${before.slice(0, 12) || "none"} -> ${after.slice(0, 12)})`);
+    const isMain = values["is-main"] === "true";
+    const keyPrefix = values["key-prefix"] ?? "";
+    const matchedKey = values["matched-key"] ?? "";
+    const matchedPrefix = keyPrefix ? matchedKey.startsWith(keyPrefix) : false;
+    const minPrNewEntries = values["min-pr-new-entries"] !== undefined
+      ? Number(values["min-pr-new-entries"])
+      : 25;
+    const status = evaluateBuildAppCacheSave(directory, {
+      beforeFingerprint: values.before ?? "",
+      beforeCount: values["before-count"] ?? 0,
+      isMain,
+      matchedPrefix,
+      minPrNewEntries: Number.isFinite(minPrNewEntries) && minPrNewEntries >= 0 ? minPrNewEntries : 25,
+    });
+    emitOutput({
+      dirty: String(status.dirty),
+      should_save: String(status.shouldSave),
+      fingerprint: status.after,
+      entry_count: String(status.afterCount),
+      new_entries: String(status.newEntries),
+    });
+    console.log(
+      `[chrome-extension-cache] ${status.dirty ? "changed" : "unchanged"} `
+      + `(${status.before.slice(0, 12) || "none"} -> ${status.after.slice(0, 12)}, `
+      + `+${status.newEntries} entries, should_save=${status.shouldSave}, reason=${status.reason})`,
+    );
     return;
   }
   const maxMiB = Number(values["max-mb"]);

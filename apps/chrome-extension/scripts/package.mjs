@@ -138,8 +138,10 @@ export async function packageExtension({ out, release, unpacked = false, hubUrl,
     fs.cpSync(path.join(root, entry), path.join(target, entry), { recursive: true });
   }
   fs.writeFileSync(path.join(target, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
-  await buildPageSnapshot(path.join(target, "src", "page-snapshot.js"), { minify });
-  const app = await buildApp({ extensionRoot: target, release: resolved, hubUrl, minify });
+  const [, app] = await Promise.all([
+    buildPageSnapshot(path.join(target, "src", "page-snapshot.js"), { minify }),
+    buildApp({ extensionRoot: target, release: resolved, hubUrl, minify }),
+  ]);
   return { out: target, version: manifest.version, versionName: manifest.version_name, app };
 }
 

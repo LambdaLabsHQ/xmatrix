@@ -208,6 +208,15 @@ pub fn ci_build_stage_plan_json(input_json : String) -> String {
   let hub_test_shard = obj_get_str(cfg, "hubTestShard", "")
   let node_parallel_group = obj_get_str(cfg, "nodeTestParallelGroup", "node-tests")
   let turbo_cache = obj_get_str_array(cfg, "turboCacheArgs")
+  let turbo_cmd = obj_get_str(cfg, "turboCommand", "pnpm")
+  let raw_turbo_prefix = obj_get_str_array(cfg, "turboPrefixArgs")
+  let turbo_prefix : Array[String] = if raw_turbo_prefix.length() > 0 {
+    raw_turbo_prefix
+  } else if turbo_cmd == "pnpm" {
+    ["exec", "turbo"]
+  } else {
+    []
+  }
   let oxlint_cmd = obj_get_str(cfg, "oxlintCommand", "pnpm")
   let oxlint_args = obj_get_str_array(cfg, "oxlintArgs")
 
@@ -482,16 +491,22 @@ pub fn ci_build_stage_plan_json(input_json : String) -> String {
     "",
   )
 
-  let node_build_args : Array[String] = [
-    "exec", "turbo", "run", "build", "--filter=@xmatrix/protocol",
+  let node_build_args : Array[String] = []
+  for a in turbo_prefix {
+    node_build_args.push(a)
+  }
+  for a in [
+    "run", "build", "--filter=@xmatrix/protocol",
     "--filter=@xmatrix/billing-official", "--output-logs=new-only",
-  ]
+  ] {
+    node_build_args.push(a)
+  }
   for c in turbo_cache {
     node_build_args.push(c)
   }
   let node_build_stage = ci_make_step(
     "Build protocol and billing for executable evidence",
-    "pnpm",
+    turbo_cmd,
     node_build_args,
     "",
     Map([]),
@@ -499,17 +514,23 @@ pub fn ci_build_stage_plan_json(input_json : String) -> String {
     "",
     "",
   )
-  let node_checks_build_args : Array[String] = [
-    "exec", "turbo", "run", "build", "--filter=@xmatrix/protocol",
+  let node_checks_build_args : Array[String] = []
+  for a in turbo_prefix {
+    node_checks_build_args.push(a)
+  }
+  for a in [
+    "run", "build", "--filter=@xmatrix/protocol",
     "--filter=@xmatrix/billing-official", "--filter=@xmatrix/db",
     "--output-logs=new-only",
-  ]
+  ] {
+    node_checks_build_args.push(a)
+  }
   for c in turbo_cache {
     node_checks_build_args.push(c)
   }
   let node_checks_build_stage = ci_make_step(
     "Build protocol, billing, and database for executable evidence",
-    "pnpm",
+    turbo_cmd,
     node_checks_build_args,
     "",
     Map([]),
@@ -517,48 +538,45 @@ pub fn ci_build_stage_plan_json(input_json : String) -> String {
     "",
     "",
   )
+  let node_checks_turbo_args : Array[String] = []
+  for a in turbo_prefix {
+    node_checks_turbo_args.push(a)
+  }
+  for a in [
+    "run",
+    "@xmatrix/core-mbt#moon:check",
+    "@xmatrix/protocol#test",
+    "@xmatrix/db#test:unit",
+    "@xmatrix/chrome-extension#test",
+    "--output-logs=new-only",
+  ] {
+    node_checks_turbo_args.push(a)
+  }
+  for c in turbo_cache {
+    node_checks_turbo_args.push(c)
+  }
 
   let node_checks_steps : Array[Map[String, Json]] = [
     node_checks_build_stage,
     ci_make_step(
-      "Verify MoonBit core (check, test, Z3 moon prove, zero-drift ESM)",
-      "pnpm",
-      ci_turbo_args(["moon:check"], "@xmatrix/core-mbt", turbo_cache),
+      "Verify MoonBit core, protocol, PostgreSQL unit, and Chrome extension",
+      turbo_cmd,
+      node_checks_turbo_args,
       "",
       Map([]),
       "",
       node_parallel_group,
-      "moonbit-prove",
-    ),
-    ci_make_step(
-      "Test protocol",
-      "pnpm",
-      ci_turbo_args(["test"], "@xmatrix/protocol", turbo_cache),
-      "",
-      Map([]),
-      "",
-      node_parallel_group,
-      "protocol-test",
+      "node-turbo-suite",
     ),
     ci_make_step(
       "Test the default billing policy",
-      "pnpm",
-      ["--filter", "@xmatrix/billing", "exec", "node", "--test", "test/**/*.test.mjs"],
+      node_exec,
+      ["--test", "packages/billing/test/**/*.test.mjs"],
       "",
       Map([]),
       "",
       node_parallel_group,
-      "billing-test",
-    ),
-    ci_make_step(
-      "Check PostgreSQL package and migrations",
-      "pnpm",
-      ci_turbo_args(["test:unit"], "@xmatrix/db", turbo_cache),
-      "",
-      Map([]),
-      "",
-      node_parallel_group,
-      "db-check",
+      "billing-and-migrations",
     ),
     ci_make_step(
       "Check PostgreSQL migrations",
@@ -568,17 +586,7 @@ pub fn ci_build_stage_plan_json(input_json : String) -> String {
       Map([]),
       "",
       node_parallel_group,
-      "db-check",
-    ),
-    ci_make_step(
-      "Test the Chrome extension",
-      "pnpm",
-      ci_turbo_args(["test"], "@xmatrix/chrome-extension", turbo_cache),
-      "",
-      Map([]),
-      "",
-      node_parallel_group,
-      "chrome-extension-test",
+      "billing-and-migrations",
     ),
     ci_make_step(
       "Check formal verification coverage ratchet (Z3 non-vacuity, COI, wiring)",

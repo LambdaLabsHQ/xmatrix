@@ -13933,9 +13933,9 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core13str__contains(s, ne
   return _M0FP37xmatrix12scripts__mbt20ci__and__gates__core20str__index__of__from(s, needle, 0) >= 0;
 }
 function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core28uifc__evaluate__purity__jsonN14record__directS6711(_env, fn_id, file, line, msg) {
-  const target_set = _env._2;
-  const fn_direct = _env._1;
-  const violations = _env._0;
+  const violations = _env._2;
+  const target_set = _env._1;
+  const fn_direct = _env._0;
   if (fn_id < 0) {
     if (_M0IPC16option6OptionPB2Eq5equalGbE(_M0MPB3Map3getGsbE(target_set, file), _M0FP37xmatrix12scripts__mbt20ci__and__gates__core28uifc__evaluate__purity__jsonN6constrS6712)) {
       _M0MPC15array5Array4pushGRP37xmatrix12scripts__mbt20ci__and__gates__core7IfcSinkE(violations, _M0FP37xmatrix12scripts__mbt20ci__and__gates__core21uifc__make__violation("PURITY_VIOLATION", file, line, msg));
@@ -14026,7 +14026,7 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core28uifc__evaluate__pur
   const violations = new _M0TPB5ArrayGRPC14json4JsonE([], 0);
   const _bind$7 = [];
   const fn_direct = _M0MPB3Map3MapGiRPB5ArrayGUisEEE(new _M0TPB9ArrayViewGUiRPB5ArrayGUisEEEE(_bind$7, 0, 0), undefined);
-  const _env = { _0: violations, _1: fn_direct, _2: target_set };
+  const _env = { _0: fn_direct, _1: target_set, _2: violations };
   const _bind$8 = _M0MPB3Map3getGsRPC14json4JsonE(root, "events");
   if (_bind$8 === undefined) {
   } else {
@@ -14775,8 +14775,8 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core16json__str__array(it
   return new _M0DTPC14json4Json5Array(arr);
 }
 function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN23record__exported__taintS7001(_env, file, is_all, names) {
-  const newly_tainted_exports = _env._1;
-  const use_demand = _env._0;
+  const use_demand = _env._1;
+  const newly_tainted_exports = _env._0;
   if (!use_demand) {
     return undefined;
   }
@@ -14836,8 +14836,8 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
   }
 }
 function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN9mark__symS7002(_env, file, sid, reason) {
-  const sym_exports = _env._2;
-  const _env$2 = _env._1;
+  const _env$2 = _env._2;
+  const sym_exports = _env._1;
   const tainted_syms = _env._0;
   if (sid < 0 || _M0MPB3Map8containsGisE(tainted_syms, sid)) {
     return false;
@@ -15077,9 +15077,9 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
   }
 }
 function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11resolve__wcS7006(_env, expr, include_containers, depth) {
-  const _env$2 = _env._2;
-  const write_cap_syms = _env._1;
-  const write_cap_returns = _env._0;
+  const write_cap_syms = _env._2;
+  const write_cap_returns = _env._1;
+  const _env$2 = _env._0;
   let _tmp = expr;
   let _tmp$2 = include_containers;
   let _tmp$3 = depth;
@@ -15313,10 +15313,10 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
   return _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11resolve__wcS7006(_env, expr, true, depth);
 }
 function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env, expr, depth) {
-  const _env$2 = _env._3;
-  const tainted_returns = _env._2;
-  const fn_param_to_ret = _env._1;
-  const tainted_syms = _env._0;
+  const tainted_returns = _env._3;
+  const fn_param_to_ret = _env._2;
+  const tainted_syms = _env._1;
+  const _env$2 = _env._0;
   let _tmp = expr;
   let _tmp$2 = depth;
   while (true) {
@@ -15668,29 +15668,29 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
   }
 }
 function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN10prop__nodeS7010(_env, expr, pc_taint, encl_fn) {
-  const newly_activated_files = _env._22;
+  const _env$2 = _env._22;
   const fn_file = _env._21;
-  const _cur_file = _env._20;
-  const fn_invokes_wc = _env._19;
-  const _env$2 = _env._18;
-  const activated_file_set = _env._17;
-  const assigned_fns = _env._16;
-  const fn_param_obj_bindings = _env._15;
-  const fn_param_names = _env._14;
-  const _env$3 = _env._13;
-  const fn_params = _env._12;
-  const use_demand = _env._11;
-  const changed = _env._10;
-  const _env$4 = _env._9;
-  const write_cap_syms = _env._8;
-  const setter_to_getter = _env._7;
-  const _env$5 = _env._6;
-  const write_cap_returns = _env._5;
-  const _env$6 = _env._4;
-  const target_set = _env._3;
-  const tainted_returns = _env._2;
-  const fn_exports = _env._1;
-  const fn_param_cb_calls = _env._0;
+  const fn_param_obj_bindings = _env._20;
+  const write_cap_syms = _env._19;
+  const activated_file_set = _env._18;
+  const _env$3 = _env._17;
+  const fn_param_names = _env._16;
+  const target_set = _env._15;
+  const setter_to_getter = _env._14;
+  const _cur_file = _env._13;
+  const _env$4 = _env._12;
+  const tainted_returns = _env._11;
+  const fn_exports = _env._10;
+  const fn_params = _env._9;
+  const write_cap_returns = _env._8;
+  const use_demand = _env._7;
+  const newly_activated_files = _env._6;
+  const changed = _env._5;
+  const assigned_fns = _env._4;
+  const fn_param_cb_calls = _env._3;
+  const _env$5 = _env._2;
+  const _env$6 = _env._1;
+  const fn_invokes_wc = _env._0;
   const _bind = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core6j__obj(expr);
   let m;
   if (_bind === undefined) {
@@ -15731,7 +15731,7 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
                   } else {
                     const _Some$3 = _bind$6;
                     const _c = _Some$3;
-                    const ct = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$4, _c, 0);
+                    const ct = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$5, _c, 0);
                     if (ct.length > 0) {
                       seq_pc = ct;
                     }
@@ -15785,7 +15785,7 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
           }
         }
       }
-      const t = pc_taint.length > 0 ? pc_taint : _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$4, _init_e, 0);
+      const t = pc_taint.length > 0 ? pc_taint : _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$5, _init_e, 0);
       if (t.length > 0) {
         const _bind$4 = syms.len;
         const _bind$5 = syms.buf;
@@ -15794,7 +15794,7 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
           const _ = _tmp;
           if (_ < _bind$4) {
             const sym = _bind$5[_];
-            if (_M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN9mark__symS7002(_env$2, _cur_file, sym, t)) {
+            if (_M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN9mark__symS7002(_env$4, _cur_file, sym, t)) {
               changed.val = true;
             }
             _tmp = _ + 1 | 0;
@@ -15857,7 +15857,7 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
           }
         }
       } else {
-        const cap = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN8expr__wcS7008(_env$5, _init_e, 0);
+        const cap = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN8expr__wcS7008(_env$3, _init_e, 0);
         if (cap.length > 0) {
           const _bind$4 = syms.len;
           const _bind$5 = syms.buf;
@@ -15879,7 +15879,7 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
       }
       const var_sym = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core13obj__get__int(m, "varSym", -1);
       if (var_sym >= 0) {
-        const _bind$4 = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN16resolve__calleesS7005(_env$3, _init_e, 0);
+        const _bind$4 = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN16resolve__calleesS7005(_env$6, _init_e, 0);
         const _bind$5 = _bind$4.len;
         const _bind$6 = _bind$4.buf;
         let _tmp = 0;
@@ -15933,8 +15933,8 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
         } else {
           const _Some$2 = _bind$5;
           const _usi = _Some$2;
-          const ti = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$4, _usi, 0);
-          if (ti.length > 0 && _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN9mark__symS7002(_env$2, _cur_file, state_sym, ti)) {
+          const ti = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$5, _usi, 0);
+          if (ti.length > 0 && _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN9mark__symS7002(_env$4, _cur_file, state_sym, ti)) {
             changed.val = true;
           }
         }
@@ -15951,7 +15951,7 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
       const _re = _Some;
       if (encl_fn >= 0) {
         if (!_M0MPB3Map8containsGisE(tainted_returns, encl_fn)) {
-          const t = pc_taint.length > 0 ? pc_taint : _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$4, _re, 0);
+          const t = pc_taint.length > 0 ? pc_taint : _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$5, _re, 0);
           if (t.length > 0) {
             _M0MPB3Map3setGisE(tainted_returns, encl_fn, t);
             changed.val = true;
@@ -15962,12 +15962,12 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
               const _x = _Some$2;
               const _is_all = _x._0;
               const _names = _x._1;
-              _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN23record__exported__taintS7001(_env$6, _cur_file, _is_all, _names);
+              _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN23record__exported__taintS7001(_env$2, _cur_file, _is_all, _names);
             }
           }
         }
         if (!_M0MPB3Map8containsGisE(write_cap_returns, encl_fn)) {
-          const cap = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN8expr__wcS7008(_env$5, _re, 0);
+          const cap = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN8expr__wcS7008(_env$3, _re, 0);
           if (cap.length > 0) {
             _M0MPB3Map3setGisE(write_cap_returns, encl_fn, cap);
             changed.val = true;
@@ -16000,7 +16000,7 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
       } else {
         const _Some = c_node;
         const _c = _Some;
-        cond_t = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$4, _c, 0);
+        cond_t = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$5, _c, 0);
       }
     }
     if (c_node === undefined) {
@@ -16036,7 +16036,7 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
       } else {
         const _Some = c_node;
         const _c = _Some;
-        cond_t = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$4, _c, 0);
+        cond_t = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$5, _c, 0);
       }
     }
     if (c_node === undefined) {
@@ -16089,7 +16089,7 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
       } else {
         const _Some = c_node;
         const _c = _Some;
-        cond_t = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$4, _c, 0);
+        cond_t = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$5, _c, 0);
       }
     }
     if (c_node === undefined) {
@@ -16118,7 +16118,7 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
               if (_bind$6.$tag === 1) {
                 const _Some$2 = _bind$6;
                 const _n = _Some$2._0;
-                if (_M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN9mark__symS7002(_env$2, _cur_file, _M0MPC16double6Double7to__int(_n), `${cond_t} -> loop item`)) {
+                if (_M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN9mark__symS7002(_env$4, _cur_file, _M0MPC16double6Double7to__int(_n), `${cond_t} -> loop item`)) {
                   changed.val = true;
                 }
               }
@@ -16164,7 +16164,7 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
       const _Some = _bind$2;
       const _be = _Some;
       if (fid >= 0 && !_M0MPB3Map8containsGisE(tainted_returns, fid)) {
-        const t = pc_taint.length > 0 ? pc_taint : _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$4, _be, 0);
+        const t = pc_taint.length > 0 ? pc_taint : _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$5, _be, 0);
         if (t.length > 0) {
           _M0MPB3Map3setGisE(tainted_returns, fid, t);
           changed.val = true;
@@ -16175,12 +16175,12 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
             const _x = _Some$2;
             const _is_all = _x._0;
             const _names = _x._1;
-            _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN23record__exported__taintS7001(_env$6, _cur_file, _is_all, _names);
+            _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN23record__exported__taintS7001(_env$2, _cur_file, _is_all, _names);
           }
         }
       }
       if (fid >= 0 && !_M0MPB3Map8containsGisE(write_cap_returns, fid)) {
-        const cap = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN8expr__wcS7008(_env$5, _be, 0);
+        const cap = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN8expr__wcS7008(_env$3, _be, 0);
         if (cap.length > 0) {
           _M0MPB3Map3setGisE(write_cap_returns, fid, cap);
           changed.val = true;
@@ -16208,7 +16208,7 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
       } else {
         const _Some = c_node;
         const _c = _Some;
-        cond_t = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$4, _c, 0);
+        cond_t = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$5, _c, 0);
       }
     }
     if (c_node === undefined) {
@@ -16246,7 +16246,7 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
         } else {
           const _Some = _bind$2;
           const _l = _Some;
-          left_t = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$4, _l, 0);
+          left_t = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$5, _l, 0);
         }
       }
       const _bind$2 = _M0MPB3Map3getGsRPC14json4JsonE(m, "l");
@@ -16273,7 +16273,7 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
       } else {
         const _Some = _bind$2;
         const _rhs = _Some;
-        const _bind$3 = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN16resolve__calleesS7005(_env$3, _rhs, 0);
+        const _bind$3 = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN16resolve__calleesS7005(_env$6, _rhs, 0);
         const _bind$4 = _bind$3.len;
         const _bind$5 = _bind$3.buf;
         let _tmp = 0;
@@ -16290,7 +16290,7 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
             break;
           }
         }
-        const cap = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN8expr__wcS7008(_env$5, _rhs, 0);
+        const cap = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN8expr__wcS7008(_env$3, _rhs, 0);
         if (cap.length > 0) {
           if (_M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN8mark__wcS7003(write_cap_syms, lhs_sym, cap)) {
             changed.val = true;
@@ -16299,12 +16299,12 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
             changed.val = true;
           }
         }
-        const t = pc_taint.length > 0 ? pc_taint : _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$4, _rhs, 0);
+        const t = pc_taint.length > 0 ? pc_taint : _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$5, _rhs, 0);
         if (t.length > 0) {
-          if (_M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN9mark__symS7002(_env$2, _cur_file, lhs_root_sym, t)) {
+          if (_M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN9mark__symS7002(_env$4, _cur_file, lhs_root_sym, t)) {
             changed.val = true;
           }
-          if (_M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN9mark__symS7002(_env$2, _cur_file, lhs_sym, t)) {
+          if (_M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN9mark__symS7002(_env$4, _cur_file, lhs_sym, t)) {
             changed.val = true;
           }
         }
@@ -16465,13 +16465,13 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
       const _Some = _bind$2;
       const _callee = _Some;
       if (encl_fn >= 0 && !_M0MPB3Map8containsGisE(fn_invokes_wc, encl_fn)) {
-        const dcap = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN16is__callable__wcS7007(_env$5, _callee, 0);
+        const dcap = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN16is__callable__wcS7007(_env$3, _callee, 0);
         if (dcap.length > 0) {
           _M0MPB3Map3setGisE(fn_invokes_wc, encl_fn, dcap);
           changed.val = true;
         }
       }
-      const callee_fns = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN16resolve__calleesS7005(_env$3, _callee, 0);
+      const callee_fns = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN16resolve__calleesS7005(_env$6, _callee, 0);
       const _bind$3 = callee_fns.len;
       const _bind$4 = callee_fns.buf;
       let _tmp = 0;
@@ -16538,7 +16538,7 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
                     const _ = _tmp$3;
                     if (_ < _bind$8) {
                       const a = _bind$9[_];
-                      if (_M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$4, a, 0).length > 0) {
+                      if (_M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$5, a, 0).length > 0) {
                         has_t = true;
                         break;
                       }
@@ -16557,7 +16557,7 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
                     const _x = _Some$2;
                     const _is_all = _x._0;
                     const _names = _x._1;
-                    _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN23record__exported__taintS7001(_env$6, _cur_file, _is_all, _names);
+                    _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN23record__exported__taintS7001(_env$2, _cur_file, _is_all, _names);
                   }
                 }
               }
@@ -16583,9 +16583,9 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
                 if (0 >= args.len) {
                   $panic();
                 }
-                tv = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$4, args.buf[0], 0);
+                tv = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$5, args.buf[0], 0);
               }
-              if (tv.length > 0 && _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN9mark__symS7002(_env$2, _cur_file, _state_sym, `${tv} -> setState()`)) {
+              if (tv.length > 0 && _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN9mark__symS7002(_env$4, _cur_file, _state_sym, `${tv} -> setState()`)) {
                 changed.val = true;
               }
             }
@@ -16621,8 +16621,8 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
                 const _ = _tmp$2;
                 if (_ < _bind$6) {
                   const a = _bind$7[_];
-                  const ta = pc_taint.length > 0 ? pc_taint : _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$4, a, 0);
-                  if (ta.length > 0 && _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN9mark__symS7002(_env$2, _cur_file, recv_sym, `${ta} -> .${meth}()`)) {
+                  const ta = pc_taint.length > 0 ? pc_taint : _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$5, a, 0);
+                  if (ta.length > 0 && _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN9mark__symS7002(_env$4, _cur_file, recv_sym, `${ta} -> .${meth}()`)) {
                     changed.val = true;
                   }
                   _tmp$2 = _ + 1 | 0;
@@ -16641,13 +16641,13 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
             } else {
               const _Some$2 = _bind$5;
               const _o = _Some$2;
-              recv_t = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$4, _o, 0);
+              recv_t = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$5, _o, 0);
             }
             if (recv_t.length > 0) {
               if (0 >= args.len) {
                 $panic();
               }
-              const _bind$6 = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN16resolve__calleesS7005(_env$3, args.buf[0], 0);
+              const _bind$6 = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN16resolve__calleesS7005(_env$6, args.buf[0], 0);
               const _bind$7 = _bind$6.len;
               const _bind$8 = _bind$6.buf;
               let _tmp$2 = 0;
@@ -16668,7 +16668,7 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
                       const _$2 = _tmp$3;
                       if (_$2 < _bind$10) {
                         const sym = _bind$11[_$2];
-                        if (_M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN9mark__symS7002(_env$2, _cur_file, sym, `${recv_t} -> .${meth}()`)) {
+                        if (_M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN9mark__symS7002(_env$4, _cur_file, sym, `${recv_t} -> .${meth}()`)) {
                           changed.val = true;
                         }
                         _tmp$3 = _$2 + 1 | 0;
@@ -16729,7 +16729,7 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
                         const _Some$4 = _bind$8;
                         const _prop_entries = _Some$4;
                         handled_obj = true;
-                        const spread_t = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core14obj__get__bool(_am, "hasSpread", false) ? _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$4, arg, 0) : "";
+                        const spread_t = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core14obj__get__bool(_am, "hasSpread", false) ? _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$5, arg, 0) : "";
                         let arg_props;
                         _L$2: {
                           _L$3: {
@@ -16779,7 +16779,7 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
                                       } else {
                                         const _Some$6 = _bind$14;
                                         const _ae = _Some$6;
-                                        pt = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$4, _ae, 0);
+                                        pt = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$5, _ae, 0);
                                         break;
                                       }
                                     }
@@ -16799,7 +16799,7 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
                                 const _$3 = _tmp$5;
                                 if (_$3 < _bind$11) {
                                   const sym = _bind$12[_$3];
-                                  if (_M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN9mark__symS7002(_env$2, _cur_file, sym, `${pt} -> param '${_pkey}'`)) {
+                                  if (_M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN9mark__symS7002(_env$4, _cur_file, sym, `${pt} -> param '${_pkey}'`)) {
                                     changed.val = true;
                                   }
                                   _tmp$5 = _$3 + 1 | 0;
@@ -16820,7 +16820,7 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
                   }
                 }
                 if (!handled_obj) {
-                  const t = pc_taint.length > 0 ? pc_taint : _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$4, arg, 0);
+                  const t = pc_taint.length > 0 ? pc_taint : _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$5, arg, 0);
                   if (t.length > 0) {
                     let pname;
                     if (idx < pnames.len) {
@@ -16842,7 +16842,7 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
                       const _$2 = _tmp$4;
                       if (_$2 < _bind$9) {
                         const sym = _bind$10[_$2];
-                        if (_M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN9mark__symS7002(_env$2, _cur_file, sym, `${t} -> param '${pname}'`)) {
+                        if (_M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN9mark__symS7002(_env$4, _cur_file, sym, `${t} -> param '${pname}'`)) {
                           changed.val = true;
                         }
                         _tmp$4 = _$2 + 1 | 0;
@@ -16854,7 +16854,7 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
                   }
                 }
               }
-              const cap = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN8expr__wcS7008(_env$5, arg, 0);
+              const cap = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN8expr__wcS7008(_env$3, arg, 0);
               if (cap.length > 0) {
                 const cfile = _M0MPC16option6Option10unwrap__orGUiiiEE(_M0MPB3Map3getGisE(fn_file, fid), "");
                 if (cfile.length > 0 && (_M0IPC16option6OptionPB2Eq5equalGbE(_M0MPB3Map3getGsbE(target_set, cfile), _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN6constrS7014) && _M0IP016_24default__implPB2Eq10not__equalGObE(_M0MPB3Map3getGsbE(activated_file_set, cfile), _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN6constrS7015))) {
@@ -16882,7 +16882,7 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
                   }
                 }
               }
-              const cb_fns = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN16resolve__calleesS7005(_env$3, arg, 0);
+              const cb_fns = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN16resolve__calleesS7005(_env$6, arg, 0);
               let _tmp$4;
               if (cb_fns.len > 0) {
                 if (idx < 0 || idx >= psyms.len) {
@@ -16917,7 +16917,7 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
                           if (cidx < 0 || cidx >= _bind$10.len) {
                             $panic();
                           }
-                          const ct = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$4, _bind$10.buf[cidx], 0);
+                          const ct = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$5, _bind$10.buf[cidx], 0);
                           if (ct.length > 0) {
                             const _bind$11 = cb_fns.len;
                             const _bind$12 = cb_fns.buf;
@@ -16939,7 +16939,7 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
                                     const _$4 = _tmp$8;
                                     if (_$4 < _bind$14) {
                                       const sym = _bind$15[_$4];
-                                      if (_M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN9mark__symS7002(_env$2, _cur_file, sym, `${ct} -> callback`)) {
+                                      if (_M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN9mark__symS7002(_env$4, _cur_file, sym, `${ct} -> callback`)) {
                                         changed.val = true;
                                       }
                                       _tmp$8 = _$4 + 1 | 0;
@@ -17013,14 +17013,14 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
   _M0MPC15array5Array4pushGRP37xmatrix12scripts__mbt20ci__and__gates__core7IfcSinkE(violations, _M0FP37xmatrix12scripts__mbt20ci__and__gates__core21uifc__make__violation(code, file, line, msg));
 }
 function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11check__nodeS7012(_env, expr, pc_taint) {
-  const fn_invokes_wc = _env._7;
-  const _cur_file = _env._6;
-  const _env$2 = _env._5;
-  const fn_param_to_sink = _env._4;
-  const _env$3 = _env._3;
-  const fn_name_map = _env._2;
-  const _env$4 = _env._1;
-  const _env$5 = _env._0;
+  const _cur_file = _env._7;
+  const _env$2 = _env._6;
+  const _env$3 = _env._5;
+  const fn_name_map = _env._4;
+  const fn_param_to_sink = _env._3;
+  const _env$4 = _env._2;
+  const _env$5 = _env._1;
+  const fn_invokes_wc = _env._0;
   const _bind = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core6j__obj(expr);
   let m;
   if (_bind === undefined) {
@@ -17465,8 +17465,8 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
     } else {
       const _Some = _bind$2;
       const _callee = _Some;
-      const direct_cap = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN16is__callable__wcS7007(_env$5, _callee, 0);
-      const callee_fns = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN16resolve__calleesS7005(_env$3, _callee, 0);
+      const direct_cap = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN16is__callable__wcS7007(_env$3, _callee, 0);
+      const callee_fns = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN16resolve__calleesS7005(_env$5, _callee, 0);
       let indirect_cap = "";
       const _bind$3 = callee_fns.len;
       const _bind$4 = callee_fns.buf;
@@ -17505,9 +17505,9 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
           const a = _bind$6[_];
           const at = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$4, a, 0);
           if (at.length > 0) {
-            let acap = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN16is__callable__wcS7007(_env$5, a, 0);
+            let acap = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN16is__callable__wcS7007(_env$3, a, 0);
             if (acap.length === 0) {
-              const _bind$7 = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN16resolve__calleesS7005(_env$3, a, 0);
+              const _bind$7 = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN16resolve__calleesS7005(_env$5, a, 0);
               const _bind$8 = _bind$7.len;
               const _bind$9 = _bind$7.buf;
               let _tmp$3 = 0;
@@ -18450,11 +18450,11 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
       break;
     }
   }
-  const _env = { _0: use_demand, _1: newly_tainted_exports };
-  const _env$2 = { _0: tainted_syms, _1: _env, _2: sym_exports };
+  const _env = { _0: newly_tainted_exports, _1: use_demand };
+  const _env$2 = { _0: tainted_syms, _1: sym_exports, _2: _env };
   const _env$3 = { _0: assigned_fns, _1: sym_fn_decl };
-  const _env$4 = { _0: write_cap_returns, _1: write_cap_syms, _2: _env$3 };
-  const _env$5 = { _0: tainted_syms, _1: fn_param_to_ret, _2: tainted_returns, _3: _env$3 };
+  const _env$4 = { _0: _env$3, _1: write_cap_returns, _2: write_cap_syms };
+  const _env$5 = { _0: _env$3, _1: tainted_syms, _2: fn_param_to_ret, _3: tainted_returns };
   const changed = new _M0TPB8MutLocalGbE(true);
   let iter = 0;
   while (true) {
@@ -18470,7 +18470,7 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
           const fpair = _bind$37[_];
           const _cur_file = fpair._0;
           const _file_body = fpair._1;
-          const _env$6 = { _0: fn_param_cb_calls, _1: fn_exports, _2: tainted_returns, _3: target_set, _4: _env, _5: write_cap_returns, _6: _env$4, _7: setter_to_getter, _8: write_cap_syms, _9: _env$5, _10: changed, _11: use_demand, _12: fn_params, _13: _env$3, _14: fn_param_names, _15: fn_param_obj_bindings, _16: assigned_fns, _17: activated_file_set, _18: _env$2, _19: fn_invokes_wc, _20: _cur_file, _21: fn_file, _22: newly_activated_files };
+          const _env$6 = { _0: fn_invokes_wc, _1: _env$3, _2: _env$5, _3: fn_param_cb_calls, _4: assigned_fns, _5: changed, _6: newly_activated_files, _7: use_demand, _8: write_cap_returns, _9: fn_params, _10: fn_exports, _11: tainted_returns, _12: _env$2, _13: _cur_file, _14: setter_to_getter, _15: target_set, _16: fn_param_names, _17: _env$4, _18: activated_file_set, _19: write_cap_syms, _20: fn_param_obj_bindings, _21: fn_file, _22: _env };
           _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN10prop__nodeS7010(_env$6, _file_body, "", -1);
           _tmp$3 = _ + 1 | 0;
           continue;
@@ -18512,7 +18512,7 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
         if (_M0IP016_24default__implPB2Eq10not__equalGObE(_M0MPB3Map3getGsbE(target_set, _cur_file), _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN6constrS7017)) {
           break _L$2;
         }
-        const _env$7 = { _0: _env$4, _1: _env$5, _2: fn_name_map, _3: _env$3, _4: fn_param_to_sink, _5: _env$6, _6: _cur_file, _7: fn_invokes_wc };
+        const _env$7 = { _0: fn_invokes_wc, _1: _env$3, _2: _env$5, _3: fn_param_to_sink, _4: fn_name_map, _5: _env$4, _6: _env$6, _7: _cur_file };
         _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11check__nodeS7012(_env$7, _file_body, "");
         break _L$2;
       }
@@ -33870,6 +33870,9 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core28ci__build__stage__p
   const hub_test_shard = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core13obj__get__str(cfg, "hubTestShard", "");
   const node_parallel_group = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core13obj__get__str(cfg, "nodeTestParallelGroup", "node-tests");
   const turbo_cache = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core20obj__get__str__array(cfg, "turboCacheArgs");
+  const turbo_cmd = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core13obj__get__str(cfg, "turboCommand", "pnpm");
+  const raw_turbo_prefix = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core20obj__get__str__array(cfg, "turboPrefixArgs");
+  const turbo_prefix = raw_turbo_prefix.len > 0 ? raw_turbo_prefix : turbo_cmd === "pnpm" ? new _M0TPB5ArrayGsE(["exec", "turbo"], 2) : new _M0TPB5ArrayGsE([], 0);
   const oxlint_cmd = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core13obj__get__str(cfg, "oxlintCommand", "pnpm");
   const oxlint_args = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core20obj__get__str__array(cfg, "oxlintArgs");
   const _bind = [];
@@ -34126,68 +34129,163 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core28ci__build__stage__p
   const _tmp$8 = new _M0TPB5ArrayGsE(["scripts/check-web-handoff.mjs"], 1);
   const _bind$18 = [];
   const web_handoff_step = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core14ci__make__step("Verify isolated Web deployment", node_exec, _tmp$8, "", _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind$18, 0, 0), undefined), "web-handoff-check", "", "");
-  const node_build_args = new _M0TPB5ArrayGsE(["exec", "turbo", "run", "build", "--filter=@xmatrix/protocol", "--filter=@xmatrix/billing-official", "--output-logs=new-only"], 7);
-  const _bind$19 = turbo_cache.len;
-  const _bind$20 = turbo_cache.buf;
+  const node_build_args = new _M0TPB5ArrayGsE([], 0);
+  const _bind$19 = turbo_prefix.len;
+  const _bind$20 = turbo_prefix.buf;
   let _tmp$9 = 0;
   while (true) {
     const _ = _tmp$9;
     if (_ < _bind$19) {
-      const c = _bind$20[_];
-      _M0MPC15array5Array4pushGRP37xmatrix12scripts__mbt20ci__and__gates__core7IfcSinkE(node_build_args, c);
+      const a = _bind$20[_];
+      _M0MPC15array5Array4pushGRP37xmatrix12scripts__mbt20ci__and__gates__core7IfcSinkE(node_build_args, a);
       _tmp$9 = _ + 1 | 0;
       continue;
     } else {
       break;
     }
   }
-  const _bind$21 = [];
-  const node_build_stage = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core14ci__make__step("Build protocol and billing for executable evidence", "pnpm", node_build_args, "", _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind$21, 0, 0), undefined), "node-build", "", "");
-  const node_checks_build_args = new _M0TPB5ArrayGsE(["exec", "turbo", "run", "build", "--filter=@xmatrix/protocol", "--filter=@xmatrix/billing-official", "--filter=@xmatrix/db", "--output-logs=new-only"], 8);
-  const _bind$22 = turbo_cache.len;
-  const _bind$23 = turbo_cache.buf;
+  let _bind_buf = ["run", "build", "--filter=@xmatrix/protocol", "--filter=@xmatrix/billing-official", "--output-logs=new-only"];
+  let _bind_len = 5;
+  const _bind$21 = _bind_len;
+  const _bind$22 = _bind_buf;
   let _tmp$10 = 0;
   while (true) {
     const _ = _tmp$10;
-    if (_ < _bind$22) {
-      const c = _bind$23[_];
-      _M0MPC15array5Array4pushGRP37xmatrix12scripts__mbt20ci__and__gates__core7IfcSinkE(node_checks_build_args, c);
+    if (_ < _bind$21) {
+      const a = _bind$22[_];
+      _M0MPC15array5Array4pushGRP37xmatrix12scripts__mbt20ci__and__gates__core7IfcSinkE(node_build_args, a);
       _tmp$10 = _ + 1 | 0;
       continue;
     } else {
       break;
     }
   }
-  const _bind$24 = [];
-  const node_checks_build_stage = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core14ci__make__step("Build protocol, billing, and database for executable evidence", "pnpm", node_checks_build_args, "", _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind$24, 0, 0), undefined), "node-checks-build", "", "");
-  const _tmp$11 = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core15ci__turbo__args(new _M0TPB5ArrayGsE(["moon:check"], 1), "@xmatrix/core-mbt", turbo_cache);
+  const _bind$23 = turbo_cache.len;
+  const _bind$24 = turbo_cache.buf;
+  let _tmp$11 = 0;
+  while (true) {
+    const _ = _tmp$11;
+    if (_ < _bind$23) {
+      const c = _bind$24[_];
+      _M0MPC15array5Array4pushGRP37xmatrix12scripts__mbt20ci__and__gates__core7IfcSinkE(node_build_args, c);
+      _tmp$11 = _ + 1 | 0;
+      continue;
+    } else {
+      break;
+    }
+  }
   const _bind$25 = [];
-  const _tmp$12 = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core14ci__make__step("Verify MoonBit core (check, test, Z3 moon prove, zero-drift ESM)", "pnpm", _tmp$11, "", _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind$25, 0, 0), undefined), "", node_parallel_group, "moonbit-prove");
-  const _tmp$13 = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core15ci__turbo__args(new _M0TPB5ArrayGsE(["test"], 1), "@xmatrix/protocol", turbo_cache);
-  const _bind$26 = [];
-  const _tmp$14 = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core14ci__make__step("Test protocol", "pnpm", _tmp$13, "", _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind$26, 0, 0), undefined), "", node_parallel_group, "protocol-test");
-  const _tmp$15 = new _M0TPB5ArrayGsE(["--filter", "@xmatrix/billing", "exec", "node", "--test", "test/**/*.test.mjs"], 6);
-  const _bind$27 = [];
-  const _tmp$16 = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core14ci__make__step("Test the default billing policy", "pnpm", _tmp$15, "", _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind$27, 0, 0), undefined), "", node_parallel_group, "billing-test");
-  const _tmp$17 = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core15ci__turbo__args(new _M0TPB5ArrayGsE(["test:unit"], 1), "@xmatrix/db", turbo_cache);
-  const _bind$28 = [];
-  const _tmp$18 = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core14ci__make__step("Check PostgreSQL package and migrations", "pnpm", _tmp$17, "", _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind$28, 0, 0), undefined), "", node_parallel_group, "db-check");
-  const _tmp$19 = new _M0TPB5ArrayGsE(["packages/db/scripts/migrate.mjs", "check"], 2);
-  const _bind$29 = [];
-  const _tmp$20 = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core14ci__make__step("Check PostgreSQL migrations", node_exec, _tmp$19, "", _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind$29, 0, 0), undefined), "", node_parallel_group, "db-check");
-  const _tmp$21 = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core15ci__turbo__args(new _M0TPB5ArrayGsE(["test"], 1), "@xmatrix/chrome-extension", turbo_cache);
-  const _bind$30 = [];
-  const _tmp$22 = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core14ci__make__step("Test the Chrome extension", "pnpm", _tmp$21, "", _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind$30, 0, 0), undefined), "", node_parallel_group, "chrome-extension-test");
+  const node_build_stage = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core14ci__make__step("Build protocol and billing for executable evidence", turbo_cmd, node_build_args, "", _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind$25, 0, 0), undefined), "node-build", "", "");
+  const node_checks_build_args = new _M0TPB5ArrayGsE([], 0);
+  const _bind$26 = turbo_prefix.len;
+  const _bind$27 = turbo_prefix.buf;
+  let _tmp$12 = 0;
+  while (true) {
+    const _ = _tmp$12;
+    if (_ < _bind$26) {
+      const a = _bind$27[_];
+      _M0MPC15array5Array4pushGRP37xmatrix12scripts__mbt20ci__and__gates__core7IfcSinkE(node_checks_build_args, a);
+      _tmp$12 = _ + 1 | 0;
+      continue;
+    } else {
+      break;
+    }
+  }
+  let _bind_buf$2 = ["run", "build", "--filter=@xmatrix/protocol", "--filter=@xmatrix/billing-official", "--filter=@xmatrix/db", "--output-logs=new-only"];
+  let _bind_len$2 = 6;
+  const _bind$28 = _bind_len$2;
+  const _bind$29 = _bind_buf$2;
+  let _tmp$13 = 0;
+  while (true) {
+    const _ = _tmp$13;
+    if (_ < _bind$28) {
+      const a = _bind$29[_];
+      _M0MPC15array5Array4pushGRP37xmatrix12scripts__mbt20ci__and__gates__core7IfcSinkE(node_checks_build_args, a);
+      _tmp$13 = _ + 1 | 0;
+      continue;
+    } else {
+      break;
+    }
+  }
+  const _bind$30 = turbo_cache.len;
+  const _bind$31 = turbo_cache.buf;
+  let _tmp$14 = 0;
+  while (true) {
+    const _ = _tmp$14;
+    if (_ < _bind$30) {
+      const c = _bind$31[_];
+      _M0MPC15array5Array4pushGRP37xmatrix12scripts__mbt20ci__and__gates__core7IfcSinkE(node_checks_build_args, c);
+      _tmp$14 = _ + 1 | 0;
+      continue;
+    } else {
+      break;
+    }
+  }
+  const _bind$32 = [];
+  const node_checks_build_stage = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core14ci__make__step("Build protocol, billing, and database for executable evidence", turbo_cmd, node_checks_build_args, "", _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind$32, 0, 0), undefined), "node-checks-build", "", "");
+  const node_checks_turbo_args = new _M0TPB5ArrayGsE([], 0);
+  const _bind$33 = turbo_prefix.len;
+  const _bind$34 = turbo_prefix.buf;
+  let _tmp$15 = 0;
+  while (true) {
+    const _ = _tmp$15;
+    if (_ < _bind$33) {
+      const a = _bind$34[_];
+      _M0MPC15array5Array4pushGRP37xmatrix12scripts__mbt20ci__and__gates__core7IfcSinkE(node_checks_turbo_args, a);
+      _tmp$15 = _ + 1 | 0;
+      continue;
+    } else {
+      break;
+    }
+  }
+  let _bind_buf$3 = ["run", "@xmatrix/core-mbt#moon:check", "@xmatrix/protocol#test", "@xmatrix/db#test:unit", "@xmatrix/chrome-extension#test", "--output-logs=new-only"];
+  let _bind_len$3 = 6;
+  const _bind$35 = _bind_len$3;
+  const _bind$36 = _bind_buf$3;
+  let _tmp$16 = 0;
+  while (true) {
+    const _ = _tmp$16;
+    if (_ < _bind$35) {
+      const a = _bind$36[_];
+      _M0MPC15array5Array4pushGRP37xmatrix12scripts__mbt20ci__and__gates__core7IfcSinkE(node_checks_turbo_args, a);
+      _tmp$16 = _ + 1 | 0;
+      continue;
+    } else {
+      break;
+    }
+  }
+  const _bind$37 = turbo_cache.len;
+  const _bind$38 = turbo_cache.buf;
+  let _tmp$17 = 0;
+  while (true) {
+    const _ = _tmp$17;
+    if (_ < _bind$37) {
+      const c = _bind$38[_];
+      _M0MPC15array5Array4pushGRP37xmatrix12scripts__mbt20ci__and__gates__core7IfcSinkE(node_checks_turbo_args, c);
+      _tmp$17 = _ + 1 | 0;
+      continue;
+    } else {
+      break;
+    }
+  }
+  const _bind$39 = [];
+  const _tmp$18 = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core14ci__make__step("Verify MoonBit core, protocol, PostgreSQL unit, and Chrome extension", turbo_cmd, node_checks_turbo_args, "", _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind$39, 0, 0), undefined), "", node_parallel_group, "node-turbo-suite");
+  const _tmp$19 = new _M0TPB5ArrayGsE(["--test", "packages/billing/test/**/*.test.mjs"], 2);
+  const _bind$40 = [];
+  const _tmp$20 = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core14ci__make__step("Test the default billing policy", node_exec, _tmp$19, "", _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind$40, 0, 0), undefined), "", node_parallel_group, "billing-and-migrations");
+  const _tmp$21 = new _M0TPB5ArrayGsE(["packages/db/scripts/migrate.mjs", "check"], 2);
+  const _bind$41 = [];
+  const _tmp$22 = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core14ci__make__step("Check PostgreSQL migrations", node_exec, _tmp$21, "", _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind$41, 0, 0), undefined), "", node_parallel_group, "billing-and-migrations");
   const _tmp$23 = new _M0TPB5ArrayGsE(["scripts/formal-coverage.mjs", "--check-ratchet"], 2);
-  const _bind$31 = [];
-  const node_checks_steps = new _M0TPB5ArrayGRPB3MapGsRPC14json4JsonEE([node_checks_build_stage, _tmp$12, _tmp$14, _tmp$16, _tmp$18, _tmp$20, _tmp$22, _M0FP37xmatrix12scripts__mbt20ci__and__gates__core14ci__make__step("Check formal verification coverage ratchet (Z3 non-vacuity, COI, wiring)", node_exec, _tmp$23, "", _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind$31, 0, 0), undefined), "", node_parallel_group, "formal-coverage-check")], 8);
-  const _bind$32 = active_script_stages.len;
-  const _bind$33 = active_script_stages.buf;
+  const _bind$42 = [];
+  const node_checks_steps = new _M0TPB5ArrayGRPB3MapGsRPC14json4JsonEE([node_checks_build_stage, _tmp$18, _tmp$20, _tmp$22, _M0FP37xmatrix12scripts__mbt20ci__and__gates__core14ci__make__step("Check formal verification coverage ratchet (Z3 non-vacuity, COI, wiring)", node_exec, _tmp$23, "", _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind$42, 0, 0), undefined), "", node_parallel_group, "formal-coverage-check")], 5);
+  const _bind$43 = active_script_stages.len;
+  const _bind$44 = active_script_stages.buf;
   let _tmp$24 = 0;
   while (true) {
     const _ = _tmp$24;
-    if (_ < _bind$32) {
-      const st = _bind$33[_];
+    if (_ < _bind$43) {
+      const st = _bind$44[_];
       _M0MPC15array5Array4pushGRP37xmatrix12scripts__mbt20ci__and__gates__core7IfcSinkE(node_checks_steps, st);
       _tmp$24 = _ + 1 | 0;
       continue;
@@ -34200,42 +34298,42 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core28ci__build__stage__p
   const dup_cmd = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core22ci__static__check__cmd("check:duplicates", scripts_map, node_exec);
   const _tmp$25 = dup_cmd._0;
   const _tmp$26 = dup_cmd._1;
-  const _bind$34 = [];
-  const _tmp$27 = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core14ci__make__step("Check duplicated code", _tmp$25, _tmp$26, "", _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind$34, 0, 0), undefined), "", node_parallel_group, "duplicates");
-  const _bind$35 = [];
-  const dup_steps = new _M0TPB5ArrayGRPB3MapGsRPC14json4JsonEE([node_build_stage, _tmp$27, _M0FP37xmatrix12scripts__mbt20ci__and__gates__core14ci__make__step("Check Oxlint (--type-aware --deny-warnings)", oxlint_cmd, oxlint_args, "", _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind$35, 0, 0), undefined), "", node_parallel_group, "oxlint")], 3);
-  const _bind$36 = static_specs_len;
-  const _bind$37 = static_specs_buf;
+  const _bind$45 = [];
+  const _tmp$27 = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core14ci__make__step("Check duplicated code", _tmp$25, _tmp$26, "", _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind$45, 0, 0), undefined), "", node_parallel_group, "duplicates");
+  const _bind$46 = [];
+  const dup_steps = new _M0TPB5ArrayGRPB3MapGsRPC14json4JsonEE([node_build_stage, _tmp$27, _M0FP37xmatrix12scripts__mbt20ci__and__gates__core14ci__make__step("Check Oxlint (--type-aware --deny-warnings)", oxlint_cmd, oxlint_args, "", _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind$46, 0, 0), undefined), "", node_parallel_group, "oxlint")], 3);
+  const _bind$47 = static_specs_len;
+  const _bind$48 = static_specs_buf;
   let _tmp$28 = 0;
   while (true) {
     const _ = _tmp$28;
-    if (_ < _bind$36) {
-      const spec = _bind$37[_];
+    if (_ < _bind$47) {
+      const spec = _bind$48[_];
       const _lbl = spec._0;
       const _sname = spec._1;
       const _lane = spec._2;
       const cmd = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core22ci__static__check__cmd(_sname, scripts_map, node_exec);
       const _tmp$29 = cmd._0;
       const _tmp$30 = cmd._1;
-      const _bind$38 = [];
-      _M0MPC15array5Array4pushGRP37xmatrix12scripts__mbt20ci__and__gates__core7IfcSinkE(dup_steps, _M0FP37xmatrix12scripts__mbt20ci__and__gates__core14ci__make__step(_lbl, _tmp$29, _tmp$30, "", _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind$38, 0, 0), undefined), "", node_parallel_group, _lane));
+      const _bind$49 = [];
+      _M0MPC15array5Array4pushGRP37xmatrix12scripts__mbt20ci__and__gates__core7IfcSinkE(dup_steps, _M0FP37xmatrix12scripts__mbt20ci__and__gates__core14ci__make__step(_lbl, _tmp$29, _tmp$30, "", _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind$49, 0, 0), undefined), "", node_parallel_group, _lane));
       if (_sname === "check:db-sql-schema") {
         const _tmp$31 = new _M0TPB5ArrayGsE(["scripts/version.mjs", "check"], 2);
-        const _bind$39 = [];
-        _M0MPC15array5Array4pushGRP37xmatrix12scripts__mbt20ci__and__gates__core7IfcSinkE(dup_steps, _M0FP37xmatrix12scripts__mbt20ci__and__gates__core14ci__make__step("Check synchronized versions", node_exec, _tmp$31, "", _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind$39, 0, 0), undefined), "", node_parallel_group, "static-guards-b"));
+        const _bind$50 = [];
+        _M0MPC15array5Array4pushGRP37xmatrix12scripts__mbt20ci__and__gates__core7IfcSinkE(dup_steps, _M0FP37xmatrix12scripts__mbt20ci__and__gates__core14ci__make__step("Check synchronized versions", node_exec, _tmp$31, "", _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind$50, 0, 0), undefined), "", node_parallel_group, "static-guards-b"));
       } else {
         if (_sname === "check:ifc-dsl") {
           const _tmp$31 = new _M0TPB5ArrayGsE(["scripts/google-play-discovery.mjs", "--check"], 2);
-          const _bind$39 = [];
-          _M0MPC15array5Array4pushGRP37xmatrix12scripts__mbt20ci__and__gates__core7IfcSinkE(dup_steps, _M0FP37xmatrix12scripts__mbt20ci__and__gates__core14ci__make__step("Check pinned Google Play API operation catalog", node_exec, _tmp$31, "", _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind$39, 0, 0), undefined), "", node_parallel_group, "static-guards-b"));
+          const _bind$50 = [];
+          _M0MPC15array5Array4pushGRP37xmatrix12scripts__mbt20ci__and__gates__core7IfcSinkE(dup_steps, _M0FP37xmatrix12scripts__mbt20ci__and__gates__core14ci__make__step("Check pinned Google Play API operation catalog", node_exec, _tmp$31, "", _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind$50, 0, 0), undefined), "", node_parallel_group, "static-guards-b"));
         } else {
           if (_sname === "check:css-duplicate-rules") {
             const _tmp$31 = new _M0TPB5ArrayGsE(["scripts/app-store-connect-openapi.mjs", "--check"], 2);
-            const _bind$39 = [];
-            _M0MPC15array5Array4pushGRP37xmatrix12scripts__mbt20ci__and__gates__core7IfcSinkE(dup_steps, _M0FP37xmatrix12scripts__mbt20ci__and__gates__core14ci__make__step("Check pinned Apple API types and operation catalog", node_exec, _tmp$31, "", _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind$39, 0, 0), undefined), "", node_parallel_group, "static-guards-b"));
+            const _bind$50 = [];
+            _M0MPC15array5Array4pushGRP37xmatrix12scripts__mbt20ci__and__gates__core7IfcSinkE(dup_steps, _M0FP37xmatrix12scripts__mbt20ci__and__gates__core14ci__make__step("Check pinned Apple API types and operation catalog", node_exec, _tmp$31, "", _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind$50, 0, 0), undefined), "", node_parallel_group, "static-guards-b"));
             const _tmp$32 = new _M0TPB5ArrayGsE(["scripts/x-ads-spec.mjs", "--check"], 2);
-            const _bind$40 = [];
-            _M0MPC15array5Array4pushGRP37xmatrix12scripts__mbt20ci__and__gates__core7IfcSinkE(dup_steps, _M0FP37xmatrix12scripts__mbt20ci__and__gates__core14ci__make__step("Check pinned X Ads API v12 operation catalog", node_exec, _tmp$32, "", _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind$40, 0, 0), undefined), "", node_parallel_group, "static-guards-b"));
+            const _bind$51 = [];
+            _M0MPC15array5Array4pushGRP37xmatrix12scripts__mbt20ci__and__gates__core7IfcSinkE(dup_steps, _M0FP37xmatrix12scripts__mbt20ci__and__gates__core14ci__make__step("Check pinned X Ads API v12 operation catalog", node_exec, _tmp$32, "", _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind$51, 0, 0), undefined), "", node_parallel_group, "static-guards-b"));
           }
         }
       }
@@ -34246,13 +34344,13 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core28ci__build__stage__p
     }
   }
   const pw_install_args = new _M0TPB5ArrayGsE(["--filter", "@xmatrix/web", "exec", "playwright", "install"], 5);
-  const _bind$38 = pw_engines.len;
-  const _bind$39 = pw_engines.buf;
+  const _bind$49 = pw_engines.len;
+  const _bind$50 = pw_engines.buf;
   let _tmp$29 = 0;
   while (true) {
     const _ = _tmp$29;
-    if (_ < _bind$38) {
-      const e = _bind$39[_];
+    if (_ < _bind$49) {
+      const e = _bind$50[_];
       _M0MPC15array5Array4pushGRP37xmatrix12scripts__mbt20ci__and__gates__core7IfcSinkE(pw_install_args, e);
       _tmp$29 = _ + 1 | 0;
       continue;
@@ -34261,17 +34359,17 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core28ci__build__stage__p
     }
   }
   const _tmp$30 = `Install Playwright ${_M0FP37xmatrix12scripts__mbt20ci__and__gates__core10join__strs(pw_engines, " and ")}`;
-  const _bind$40 = [];
-  const web_browser_steps = new _M0TPB5ArrayGRPB3MapGsRPC14json4JsonEE([_M0FP37xmatrix12scripts__mbt20ci__and__gates__core14ci__make__step(_tmp$30, "pnpm", pw_install_args, "", _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind$40, 0, 0), undefined), "", "", "")], 1);
+  const _bind$51 = [];
+  const web_browser_steps = new _M0TPB5ArrayGRPB3MapGsRPC14json4JsonEE([_M0FP37xmatrix12scripts__mbt20ci__and__gates__core14ci__make__step(_tmp$30, "pnpm", pw_install_args, "", _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind$51, 0, 0), undefined), "", "", "")], 1);
   if (linux_ci) {
     const deps_args = new _M0TPB5ArrayGsE(["scripts/playwright-linux-deps.mjs", playwright_deps_dir], 2);
-    const _bind$41 = pw_engines.len;
-    const _bind$42 = pw_engines.buf;
+    const _bind$52 = pw_engines.len;
+    const _bind$53 = pw_engines.buf;
     let _tmp$31 = 0;
     while (true) {
       const _ = _tmp$31;
-      if (_ < _bind$41) {
-        const e = _bind$42[_];
+      if (_ < _bind$52) {
+        const e = _bind$53[_];
         _M0MPC15array5Array4pushGRP37xmatrix12scripts__mbt20ci__and__gates__core7IfcSinkE(deps_args, e);
         _tmp$31 = _ + 1 | 0;
         continue;
@@ -34279,20 +34377,20 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core28ci__build__stage__p
         break;
       }
     }
-    const _bind$43 = [];
-    _M0MPC15array5Array4pushGRP37xmatrix12scripts__mbt20ci__and__gates__core7IfcSinkE(web_browser_steps, _M0FP37xmatrix12scripts__mbt20ci__and__gates__core14ci__make__step("Prepare Playwright Linux dependencies", node_exec, deps_args, "", _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind$43, 0, 0), undefined), "", "", ""));
+    const _bind$54 = [];
+    _M0MPC15array5Array4pushGRP37xmatrix12scripts__mbt20ci__and__gates__core7IfcSinkE(web_browser_steps, _M0FP37xmatrix12scripts__mbt20ci__and__gates__core14ci__make__step("Prepare Playwright Linux dependencies", node_exec, deps_args, "", _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind$54, 0, 0), undefined), "", "", ""));
   }
   _M0MPC15array5Array4pushGRP37xmatrix12scripts__mbt20ci__and__gates__core7IfcSinkE(web_browser_steps, web_build_step);
   if (mobile_matrix) {
-    const _bind$41 = [];
-    const mob_env = _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind$41, 0, 0), undefined);
+    const _bind$52 = [];
+    const mob_env = _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind$52, 0, 0), undefined);
     const _it$4 = _M0MPB3Map4iterGssE(pw_runtime_env);
     while (true) {
-      const _bind$42 = _M0MPB4Iter4nextGUisEE(_it$4);
-      if (_bind$42 === undefined) {
+      const _bind$53 = _M0MPB4Iter4nextGUisEE(_it$4);
+      if (_bind$53 === undefined) {
         break;
       } else {
-        const _Some = _bind$42;
+        const _Some = _bind$53;
         const _entry = _Some;
         _M0MPB3Map3setGsRPC14json4JsonE(mob_env, _entry._0, _entry._1);
         continue;
@@ -34302,15 +34400,15 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core28ci__build__stage__p
     _M0MPB3Map3setGsRPC14json4JsonE(mob_env, "XMATRIX_REQUIRE_MOBILE_BROWSERS", new _M0DTPC14json4Json6String(_p));
     _M0MPC15array5Array4pushGRP37xmatrix12scripts__mbt20ci__and__gates__core7IfcSinkE(web_browser_steps, _M0FP37xmatrix12scripts__mbt20ci__and__gates__core14ci__make__step("Verify mobile editing on Chromium and WebKit", node_exec, new _M0TPB5ArrayGsE(["--test", "--test-name-pattern=Mobile input contract|Android Process/229", "scripts/unidirectional-ifc-redteam.test.mjs"], 3), "", mob_env, "", "", ""));
   }
-  const _bind$41 = [];
-  const br_env = _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind$41, 0, 0), undefined);
+  const _bind$52 = [];
+  const br_env = _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind$52, 0, 0), undefined);
   const _it$4 = _M0MPB3Map4iterGssE(pw_runtime_env);
   while (true) {
-    const _bind$42 = _M0MPB4Iter4nextGUisEE(_it$4);
-    if (_bind$42 === undefined) {
+    const _bind$53 = _M0MPB4Iter4nextGUisEE(_it$4);
+    if (_bind$53 === undefined) {
       break;
     } else {
-      const _Some = _bind$42;
+      const _Some = _bind$53;
       const _entry = _Some;
       _M0MPB3Map3setGsRPC14json4JsonE(br_env, _entry._0, _entry._1);
       continue;
@@ -34318,11 +34416,11 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core28ci__build__stage__p
   }
   const _it$5 = _M0MPB3Map4iterGssE(pw_fixture_env);
   while (true) {
-    const _bind$42 = _M0MPB4Iter4nextGUisEE(_it$5);
-    if (_bind$42 === undefined) {
+    const _bind$53 = _M0MPB4Iter4nextGUisEE(_it$5);
+    if (_bind$53 === undefined) {
       break;
     } else {
-      const _Some = _bind$42;
+      const _Some = _bind$53;
       const _entry = _Some;
       _M0MPB3Map3setGsRPC14json4JsonE(br_env, _entry._0, _entry._1);
       continue;
@@ -34359,13 +34457,13 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core28ci__build__stage__p
     }
   }
   const br_args = new _M0TPB5ArrayGsE(["--filter", "@xmatrix/web", "test:e2e:ci"], 3);
-  const _bind$42 = br_extra.len;
-  const _bind$43 = br_extra.buf;
+  const _bind$53 = br_extra.len;
+  const _bind$54 = br_extra.buf;
   let _tmp$31 = 0;
   while (true) {
     const _ = _tmp$31;
-    if (_ < _bind$42) {
-      const a = _bind$43[_];
+    if (_ < _bind$53) {
+      const a = _bind$54[_];
       _M0MPC15array5Array4pushGRP37xmatrix12scripts__mbt20ci__and__gates__core7IfcSinkE(br_args, a);
       _tmp$31 = _ + 1 | 0;
       continue;
@@ -34374,25 +34472,25 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core28ci__build__stage__p
     }
   }
   _M0MPC15array5Array4pushGRP37xmatrix12scripts__mbt20ci__and__gates__core7IfcSinkE(web_browser_steps, _M0FP37xmatrix12scripts__mbt20ci__and__gates__core14ci__make__step(br_label, "pnpm", br_args, "", br_env, "", "", ""));
-  const _bind$44 = [];
-  const hub_pkg_env = _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind$44, 0, 0), undefined);
+  const _bind$55 = [];
+  const hub_pkg_env = _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind$55, 0, 0), undefined);
   const _p$3 = "packages";
   _M0MPB3Map3setGsRPC14json4JsonE(hub_pkg_env, "XMATRIX_HUB_SUITE_PART", new _M0DTPC14json4Json6String(_p$3));
-  const _bind$45 = [];
-  const hub_files_env = _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind$45, 0, 0), undefined);
+  const _bind$56 = [];
+  const hub_files_env = _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind$56, 0, 0), undefined);
   const _p$4 = "files";
   _M0MPB3Map3setGsRPC14json4JsonE(hub_files_env, "XMATRIX_HUB_SUITE_PART", new _M0DTPC14json4Json6String(_p$4));
-  const _bind$46 = [];
-  const partitions = _M0MPB3Map3MapGsRPB5ArrayGRPB3MapGsRPC14json4JsonEEE(new _M0TPB9ArrayViewGUsRPB5ArrayGRPB3MapGsRPC14json4JsonEEEE(_bind$46, 0, 0), undefined);
+  const _bind$57 = [];
+  const partitions = _M0MPB3Map3MapGsRPB5ArrayGRPB3MapGsRPC14json4JsonEEE(new _M0TPB9ArrayViewGUsRPB5ArrayGRPB3MapGsRPC14json4JsonEEEE(_bind$57, 0, 0), undefined);
   _M0MPB3Map3setGsRPB5ArrayGRPB3MapGsRPC14json4JsonEEE(partitions, "node-checks", node_checks_steps);
   _M0MPB3Map3setGsRPB5ArrayGRPB3MapGsRPC14json4JsonEEE(partitions, "web", new _M0TPB5ArrayGRPB3MapGsRPC14json4JsonEE([web_build_step, web_handoff_step], 2));
   const _tmp$32 = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core15ci__turbo__args(new _M0TPB5ArrayGsE(["test:ci"], 1), "@xmatrix/web", turbo_cache);
-  const _bind$47 = [];
-  _M0MPB3Map3setGsRPB5ArrayGRPB3MapGsRPC14json4JsonEEE(partitions, "web-unit", new _M0TPB5ArrayGRPB3MapGsRPC14json4JsonEE([_M0FP37xmatrix12scripts__mbt20ci__and__gates__core14ci__make__step("Test web", "pnpm", _tmp$32, "", _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind$47, 0, 0), undefined), "", "", "")], 1));
+  const _bind$58 = [];
+  _M0MPB3Map3setGsRPB5ArrayGRPB3MapGsRPC14json4JsonEEE(partitions, "web-unit", new _M0TPB5ArrayGRPB3MapGsRPC14json4JsonEE([_M0FP37xmatrix12scripts__mbt20ci__and__gates__core14ci__make__step("Test web", "pnpm", _tmp$32, "", _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind$58, 0, 0), undefined), "", "", "")], 1));
   _M0MPB3Map3setGsRPB5ArrayGRPB3MapGsRPC14json4JsonEEE(partitions, "web-build", new _M0TPB5ArrayGRPB3MapGsRPC14json4JsonEE([web_build_step, web_handoff_step], 2));
   const _tmp$33 = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core15ci__turbo__args(new _M0TPB5ArrayGsE(["check:ci"], 1), "@xmatrix/web", turbo_cache);
-  const _bind$48 = [];
-  _M0MPB3Map3setGsRPB5ArrayGRPB3MapGsRPC14json4JsonEEE(partitions, "web-check", new _M0TPB5ArrayGRPB3MapGsRPC14json4JsonEE([_M0FP37xmatrix12scripts__mbt20ci__and__gates__core14ci__make__step("Typecheck and lint web", "pnpm", _tmp$33, "", _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind$48, 0, 0), undefined), "", "", "")], 1));
+  const _bind$59 = [];
+  _M0MPB3Map3setGsRPB5ArrayGRPB3MapGsRPC14json4JsonEEE(partitions, "web-check", new _M0TPB5ArrayGRPB3MapGsRPC14json4JsonEE([_M0FP37xmatrix12scripts__mbt20ci__and__gates__core14ci__make__step("Typecheck and lint web", "pnpm", _tmp$33, "", _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind$59, 0, 0), undefined), "", "", "")], 1));
   _M0MPB3Map3setGsRPB5ArrayGRPB3MapGsRPC14json4JsonEEE(partitions, "web-browser", web_browser_steps);
   _M0MPB3Map3setGsRPB5ArrayGRPB3MapGsRPC14json4JsonEEE(partitions, "hub", new _M0TPB5ArrayGRPB3MapGsRPC14json4JsonEE([hub_workspace_build, hub_render_config, hub_typecheck, hub_test, hub_bundle], 5));
   _M0MPB3Map3setGsRPB5ArrayGRPB3MapGsRPC14json4JsonEEE(partitions, "hub-static", new _M0TPB5ArrayGRPB3MapGsRPC14json4JsonEE([hub_workspace_build, hub_render_config, hub_typecheck, _M0FP37xmatrix12scripts__mbt20ci__and__gates__core14ci__make__step("Test PostgreSQL workspace packages", "pnpm", new _M0TPB5ArrayGsE(["--filter", "@xmatrix/hub", "test:ci"], 3), "", hub_pkg_env, "", "hub-checks", "test"), hub_bundle], 5));
@@ -34400,8 +34498,8 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core28ci__build__stage__p
   _M0MPB3Map3setGsRPB5ArrayGRPB3MapGsRPC14json4JsonEEE(partitions, "hub-packages", new _M0TPB5ArrayGRPB3MapGsRPC14json4JsonEE([_M0FP37xmatrix12scripts__mbt20ci__and__gates__core14ci__make__step("Test PostgreSQL workspace packages", "pnpm", new _M0TPB5ArrayGsE(["--filter", "@xmatrix/hub", "test:ci"], 3), "", hub_pkg_env, "", "", "")], 1));
   _M0MPB3Map3setGsRPB5ArrayGRPB3MapGsRPC14json4JsonEEE(partitions, "hub-files", new _M0TPB5ArrayGRPB3MapGsRPC14json4JsonEE([_M0FP37xmatrix12scripts__mbt20ci__and__gates__core14ci__make__step(`Test hub files${hub_test_shard.length > 0 ? ` (shard ${hub_test_shard})` : ""}`, "pnpm", new _M0TPB5ArrayGsE(["--filter", "@xmatrix/hub", "test:ci"], 3), "", hub_files_env, "", "", "")], 1));
   const _tmp$34 = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core15ci__turbo__args(new _M0TPB5ArrayGsE(["test", "build"], 2), "@xmatrix/desktop", turbo_cache);
-  const _bind$49 = [];
-  _M0MPB3Map3setGsRPB5ArrayGRPB3MapGsRPC14json4JsonEEE(partitions, "desktop", new _M0TPB5ArrayGRPB3MapGsRPC14json4JsonEE([_M0FP37xmatrix12scripts__mbt20ci__and__gates__core14ci__make__step("Test and build desktop", "pnpm", _tmp$34, "", _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind$49, 0, 0), undefined), "", "", "")], 1));
+  const _bind$60 = [];
+  _M0MPB3Map3setGsRPB5ArrayGRPB3MapGsRPC14json4JsonEEE(partitions, "desktop", new _M0TPB5ArrayGRPB3MapGsRPC14json4JsonEE([_M0FP37xmatrix12scripts__mbt20ci__and__gates__core14ci__make__step("Test and build desktop", "pnpm", _tmp$34, "", _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind$60, 0, 0), undefined), "", "", "")], 1));
   _M0MPB3Map3setGsRPB5ArrayGRPB3MapGsRPC14json4JsonEEE(partitions, "android", new _M0TPB5ArrayGRPB3MapGsRPC14json4JsonEE([_M0FP37xmatrix12scripts__mbt20ci__and__gates__core14ci__make__step("Test and lint Android", is_win ? comspec : android_gradle, is_win ? new _M0TPB5ArrayGsE(["/d", "/c", android_gradle, ":app:testDebugUnitTest", ":app:lintDebug", "--stacktrace"], 6) : new _M0TPB5ArrayGsE([":app:testDebugUnitTest", ":app:lintDebug", "--stacktrace"], 3), android_dir, android_env, "", "", "")], 1));
   _M0MPB3Map3setGsRPB5ArrayGRPB3MapGsRPC14json4JsonEEE(partitions, "rust-cli", new _M0TPB5ArrayGRPB3MapGsRPC14json4JsonEE([rust_cli_test_build, rust_clippy_beside, rust_clippy_win_beside, rust_cli_test_beside], 4));
   _M0MPB3Map3setGsRPB5ArrayGRPB3MapGsRPC14json4JsonEEE(partitions, "rust-clippy-linux", new _M0TPB5ArrayGRPB3MapGsRPC14json4JsonEE([rust_clippy], 1));
@@ -34412,23 +34510,23 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core28ci__build__stage__p
   const valid_names = new _M0TPB5ArrayGsE([], 0);
   const _it$6 = _M0MPB3Map4iterGssE(partitions);
   while (true) {
-    const _bind$50 = _M0MPB4Iter4nextGUisEE(_it$6);
-    if (_bind$50 === undefined) {
+    const _bind$61 = _M0MPB4Iter4nextGUisEE(_it$6);
+    if (_bind$61 === undefined) {
       break;
     } else {
-      const _Some = _bind$50;
+      const _Some = _bind$61;
       const _entry = _Some;
       _M0MPC15array5Array4pushGRP37xmatrix12scripts__mbt20ci__and__gates__core7IfcSinkE(valid_names, _entry._0);
       continue;
     }
   }
-  const _bind$50 = selected.len;
-  const _bind$51 = selected.buf;
+  const _bind$61 = selected.len;
+  const _bind$62 = selected.buf;
   let _tmp$35 = 0;
   while (true) {
     const _ = _tmp$35;
-    if (_ < _bind$50) {
-      const p = _bind$51[_];
+    if (_ < _bind$61) {
+      const p = _bind$62[_];
       if (!_M0MPB3Map8containsGsRPB5ArrayGRPB3MapGsRPC14json4JsonEEE(partitions, p)) {
         return _M0FP37xmatrix12scripts__mbt20ci__and__gates__core7ci__err(`Unknown partition '${p}'. Expected one of: ${_M0FP37xmatrix12scripts__mbt20ci__and__gates__core10join__strs(valid_names, ", ")}.`);
       }
@@ -34438,24 +34536,24 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core28ci__build__stage__p
       break;
     }
   }
-  const _bind$52 = [];
-  const seen_stage_ids = _M0MPB3Map3MapGsbE(new _M0TPB9ArrayViewGUsbEE(_bind$52, 0, 0), undefined);
+  const _bind$63 = [];
+  const seen_stage_ids = _M0MPB3Map3MapGsbE(new _M0TPB9ArrayViewGUsbEE(_bind$63, 0, 0), undefined);
   const final_stages = new _M0TPB5ArrayGRPC14json4JsonE([], 0);
-  const _bind$53 = selected.len;
-  const _bind$54 = selected.buf;
+  const _bind$64 = selected.len;
+  const _bind$65 = selected.buf;
   let _tmp$36 = 0;
   while (true) {
     const _ = _tmp$36;
-    if (_ < _bind$53) {
-      const p = _bind$54[_];
+    if (_ < _bind$64) {
+      const p = _bind$65[_];
       const steps = _M0MPC16option6Option10unwrap__orGUiiiEE(_M0MPB3Map3getGsRPB5ArrayGRPB3MapGsRPC14json4JsonEEE(partitions, p), new _M0TPB5ArrayGRPB3MapGsRPC14json4JsonEE([], 0));
-      const _bind$55 = steps.len;
-      const _bind$56 = steps.buf;
+      const _bind$66 = steps.len;
+      const _bind$67 = steps.buf;
       let _tmp$37 = 0;
       while (true) {
         const _$2 = _tmp$37;
-        if (_$2 < _bind$55) {
-          const step = _bind$56[_$2];
+        if (_$2 < _bind$66) {
+          const step = _bind$67[_$2];
           _L$7: {
             const sid = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core13obj__get__str(step, "stageId", "");
             if (sid.length > 0) {
@@ -34471,13 +34569,13 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core28ci__build__stage__p
             _L$8: {
               if (is_win && raw_cmd === "pnpm") {
                 const quoted = new _M0TPB5ArrayGsE([_M0FP37xmatrix12scripts__mbt20ci__and__gates__core19ci__quote__win__arg(raw_cmd)], 1);
-                const _bind$57 = raw_args.len;
-                const _bind$58 = raw_args.buf;
+                const _bind$68 = raw_args.len;
+                const _bind$69 = raw_args.buf;
                 let _tmp$38 = 0;
                 while (true) {
                   const _$3 = _tmp$38;
-                  if (_$3 < _bind$57) {
-                    const a = _bind$58[_$3];
+                  if (_$3 < _bind$68) {
+                    const a = _bind$69[_$3];
                     _M0MPC15array5Array4pushGRP37xmatrix12scripts__mbt20ci__and__gates__core7IfcSinkE(quoted, _M0FP37xmatrix12scripts__mbt20ci__and__gates__core19ci__quote__win__arg(a));
                     _tmp$38 = _$3 + 1 | 0;
                     continue;
@@ -34494,8 +34592,8 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core28ci__build__stage__p
                 break _L$8;
               }
             }
-            const _bind$57 = [];
-            const out_step = _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind$57, 0, 0), undefined);
+            const _bind$68 = [];
+            const out_step = _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind$68, 0, 0), undefined);
             const _p$5 = `${p}: ${_M0FP37xmatrix12scripts__mbt20ci__and__gates__core13obj__get__str(step, "label", "")}`;
             _M0MPB3Map3setGsRPC14json4JsonE(out_step, "label", new _M0DTPC14json4Json6String(_p$5));
             _M0MPB3Map3setGsRPC14json4JsonE(out_step, "command", new _M0DTPC14json4Json6String(cmd));
@@ -34503,10 +34601,10 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core28ci__build__stage__p
             const cwd = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core13obj__get__str(step, "cwd", "");
             const _p$6 = cwd.length > 0 ? cwd : root_dir;
             _M0MPB3Map3setGsRPC14json4JsonE(out_step, "cwd", new _M0DTPC14json4Json6String(_p$6));
-            const _bind$58 = _M0MPB3Map3getGsRPC14json4JsonE(step, "env");
-            if (_bind$58 === undefined) {
+            const _bind$69 = _M0MPB3Map3getGsRPC14json4JsonE(step, "env");
+            if (_bind$69 === undefined) {
             } else {
-              const _Some = _bind$58;
+              const _Some = _bind$69;
               const _x = _Some;
               if (_x.$tag === 6) {
                 const _Object = _x;
