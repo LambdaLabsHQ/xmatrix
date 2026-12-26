@@ -46,6 +46,7 @@ export function createUnmeteredDocAiLedger(): DocAiLedger {
           tier: input.tier,
           pool: input.tier === "select" ? "select" : "standard",
           reservedCredits: existing.reservedCredits,
+          replayed: true,
           remainingCredits: 100_000,
         };
       }

@@ -22,7 +22,7 @@ test("PostgresAiCreditLedger validates bounds, caches, and Business/Trial/Credit
   const makeDb = (overrides = {}) =>
     recordingDatabase((query) => publicationPlacement(query) ?? ({
       ai_reserve_space_lock_v1: [{ space_id: "space-1", owner_user_id: "owner-1" }],
-      ai_reserve_idempotency_v1: [],
+      ai_reserve_idempotency_v2: [],
       ai_reserve_subscription_lock_v2: [],
       ai_reserve_trial_lock_v1: [{ trial_limit: 50, credits_used: 45 }],
       ...overrides,
@@ -129,6 +129,7 @@ integration("AI dual-pool ledger: lifetime trial across Spaces, Business waterfa
     });
     assert.equal(r1Replay.reservationId, r1.reservationId);
     assert.equal(r1Replay.remainingCredits, 20);
+    assert.equal(r1Replay.replayed, true);
 
     // Finalize with partial actual charge refunds remainder to lifetime trial.
     const f1 = await ledger.finalize({
@@ -163,6 +164,38 @@ integration("AI dual-pool ledger: lifetime trial across Spaces, Business waterfa
       }),
       (e) => e instanceof BillingControlError && e.status === 402 && e.code === "ai_business_required",
     );
+
+    // A default task can use the last 38 credits but cannot replay the inference.
+    const last = {
+      commandId: "trial-last", spaceId: "free-s2", ownerUserId: "owner-1", actorUserId: "owner-1",
+      tier: "auto", reserveCredits: 50, maxTaskCapCredits: 50, allowPartial: true,
+    };
+    const partial = await ledger.reserve({ ...last, requestId: randomUUID() });
+    assert.equal(partial.reservedCredits, 38);
+    assert.equal(partial.remainingCredits, 0);
+    const replay = await ledger.reserve({ ...last, requestId: randomUUID() });
+    assert.equal(replay.replayed, true);
+    assert.equal(replay.reservationId, partial.reservationId);
+    assert.equal(replay.reservedCredits, 38);
+    await assert.rejects(ledger.reserve({ ...last, actorUserId: "other", requestId: randomUUID() }),
+      (e) => e.status === 409 && e.code === "idempotency_conflict");
+    await assert.rejects(ledger.reserve({ ...last, commandId: "trial-empty", requestId: randomUUID() }),
+      (e) => e.status === 402 && e.code === "ai_trial_exhausted");
+    await ledger.finalize({
+      requestId: randomUUID(), spaceId: last.spaceId, reservationId: partial.reservationId,
+      actualCreditsCharged: 0, outcome: "failed_refundable",
+    });
+
+    // The first two reservations in different Spaces share a single trial row.
+    const race = ["race-a", "race-b"];
+    for (const spaceId of race) {
+      await seedSpaceGraph(client, { spaceId, ownerUserId: "race-owner", controlHead: true });
+    }
+    const shared = await Promise.all(race.map((spaceId) => ledger.reserve({
+      ...last, requestId: randomUUID(), commandId: spaceId, spaceId,
+      ownerUserId: "race-owner", actorUserId: "race-owner", reserveCredits: 40,
+    })));
+    assert.deepEqual(shared.map((r) => r.reservedCredits).sort((a, b) => a - b), [10, 40]);
 
     // 2. Upgrade free-s1 to Business (2 seats = 3,000 Standard + 1,000 Select).
     const applied = await billing.applyProviderEvent({

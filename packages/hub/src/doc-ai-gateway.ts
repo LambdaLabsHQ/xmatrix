@@ -244,6 +244,7 @@ export async function* parseDocAiSseStream(
     const finalEvt = flushFrame();
     if (finalEvt) yield finalEvt;
   } finally {
+    await reader.cancel().catch(() => undefined);
     reader.releaseLock();
   }
 }
@@ -341,15 +342,24 @@ export function createDocAiGateway(
 
       if (!response.ok) {
         const body = await response.json().catch(() => null) as Record<string, unknown> | null;
-        const code = typeof body?.code === "string" && body.code.trim()
-          ? body.code.trim().slice(0, 80)
+        const version = response.headers.get(XMATRIX_AI_PROTOCOL_HEADER)
+          ?? response.headers.get("x-xmatrix-ai-protocol");
+        const v2 = version === XMATRIX_AI_PROTOCOL_VERSION;
+        const detail = v2 && body?.error && typeof body.error === "object" && !Array.isArray(body.error)
+          ? body.error as Record<string, unknown>
+          : body;
+        const code = typeof detail?.code === "string" && detail.code.trim()
+          ? detail.code.trim().slice(0, 80)
           : `gateway_http_${response.status}`;
-        const message = typeof body?.message === "string" && body.message.trim()
-          ? body.message.trim().slice(0, 400)
+        const message = typeof detail?.message === "string" && detail.message.trim()
+          ? detail.message.trim().slice(0, 400)
           : "AI gateway rejected the request";
-        // Definitive 4xx rejections happen before inference and are refundable; 5xx are ambiguous.
-        const refundable = response.status >= 400 && response.status < 500;
-        const retryable = response.status === 429 || response.status >= 500;
+        // Generic 5xx responses remain ambiguous. Only an explicit v2 zero-cost
+        // rejection can release the reservation on a server error.
+        const refundable = (response.status >= 400 && response.status < 500)
+          || (v2 && detail?.outcomeHint === "failed_refundable" && detail.creditsCharged === 0);
+        const retryable = typeof detail?.retryable === "boolean"
+          ? detail.retryable : response.status === 429 || response.status >= 500;
         throw new DocAiGatewayError(code, message, retryable, refundable, response.status);
       }
 
