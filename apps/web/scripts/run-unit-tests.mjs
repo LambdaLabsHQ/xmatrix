@@ -31,10 +31,20 @@ const compileCacheDir = process.env.NODE_COMPILE_CACHE
   || path.join(webDir, "node_modules/.cache/xmatrix-node-compile-cache-v1");
 const childEnv = { ...process.env, NODE_COMPILE_CACHE: compileCacheDir };
 const testTimeoutMs = Math.max(5_000, Number(process.env.XMATRIX_WEB_UNIT_TEST_TIMEOUT_MS || 60_000));
-const subprocessTimeoutMs = Math.max(
-  testTimeoutMs + 15_000,
-  Number(process.env.XMATRIX_WEB_UNIT_SUBPROCESS_TIMEOUT_MS || 120_000),
-);
+const minSubprocessTimeoutMs = Math.max(testTimeoutMs + 15_000, 120_000);
+const explicitSubprocessTimeoutMs = process.env.XMATRIX_WEB_UNIT_SUBPROCESS_TIMEOUT_MS
+  ? Number(process.env.XMATRIX_WEB_UNIT_SUBPROCESS_TIMEOUT_MS)
+  : null;
+const maxAutoSubprocessTimeoutMs = 300_000;
+const perFileSubprocessBudgetMs = 10_000;
+
+function resolveSubprocessTimeoutMs(fileCount) {
+  if (explicitSubprocessTimeoutMs !== null && Number.isFinite(explicitSubprocessTimeoutMs)) {
+    return Math.max(testTimeoutMs + 15_000, explicitSubprocessTimeoutMs);
+  }
+  const scaled = Math.max(1, fileCount) * perFileSubprocessBudgetMs;
+  return Math.max(minSubprocessTimeoutMs, Math.min(maxAutoSubprocessTimeoutMs, scaled));
+}
 
 function compareHeavyFirst(a, b) {
   const rankA = HEAVY_TEST_RANK.get(a) ?? Number.MAX_SAFE_INTEGER;
@@ -54,6 +64,7 @@ function discoverTests(dir, out = []) {
 }
 
 function execSubprocess(args, { label = "worker", files = [] } = {}) {
+  const timeoutMs = resolveSubprocessTimeoutMs(files.length);
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, args, {
       cwd: webDir,
@@ -68,7 +79,7 @@ function execSubprocess(args, { label = "worker", files = [] } = {}) {
       timedOut = true;
       err.push(
         Buffer.from(
-          `\n[web-unit] ${label} timed out after ${subprocessTimeoutMs}ms (${files.length} files: ${files.join(", ")})\n`,
+          `\n[web-unit] ${label} timed out after ${timeoutMs}ms (${files.length} files: ${files.join(", ")})\n`,
           "utf8",
         ),
       );
@@ -85,7 +96,7 @@ function execSubprocess(args, { label = "worker", files = [] } = {}) {
         }
       }, 2_000);
       killTimer.unref();
-    }, subprocessTimeoutMs);
+    }, timeoutMs);
     watchdog.unref();
     child.stdout.on("data", (chunk) => out.push(chunk));
     child.stderr.on("data", (chunk) => err.push(chunk));
@@ -114,10 +125,10 @@ async function runPooledWorker(relativeFiles) {
   let passCount = 0;
   let failCount = 0;
   let lastStarted = "(startup)";
-  let completedFiles = 0;
+  const startedFiles = new Set();
   const onSigTerm = () => {
     process.stderr.write(
-      `[web-unit] pooled worker interrupted at ${lastStarted} (pass=${passCount} fail=${failCount} completedFiles=${completedFiles}/${relativeFiles.length})\n`,
+      `[web-unit] pooled worker interrupted at ${lastStarted} (pass=${passCount} fail=${failCount} filesSeen=${startedFiles.size}/${relativeFiles.length})\n`,
     );
     process.exit(143);
   };
@@ -132,13 +143,12 @@ async function runPooledWorker(relativeFiles) {
   ) {
     if (event.type === "test:start" || event.type === "test:dequeue") {
       const where = event.data.file ? path.relative(webDir, event.data.file) : "unknown";
+      if (event.data.file) startedFiles.add(where);
       lastStarted = `${where} > ${event.data.name}`;
     } else if (event.type === "test:pass") {
       if (!event.data.skip) passCount += 1;
-      if (event.data.nesting === 0) completedFiles += 1;
     } else if (event.type === "test:fail") {
       failCount += 1;
-      if (event.data.nesting === 0) completedFiles += 1;
       const err = event.data.details?.error;
       const where = event.data.file ? path.relative(webDir, event.data.file) : "unknown";
       process.stderr.write(`✖ ${where} > ${event.data.name}\n${err?.stack ?? err?.message ?? String(err)}\n`);
