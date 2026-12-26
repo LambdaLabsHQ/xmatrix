@@ -2442,3 +2442,52 @@ test("large-program IFC scopes nested tainted arrows to their enclosing export a
   );
   assert.equal(watchedBasenames.has("unrelated-importer.ts"), false, "importer of cleanHostUtil must not be activated");
 });
+
+test("port exposer catches cyclic wrapper types carrying HistoryBook write ports and per-function summary catches helper sinks", () => {
+  const { ifcViolations } = analyzeInMemoryTs(new Map(Object.entries({
+    "dashboard/channel-history-book.ts": `
+      export function createHistoryBook() {
+        return {
+          get() { return null; },
+          applyPage(_x: unknown) {},
+        };
+      }
+      export type HistoryBook = ReturnType<typeof createHistoryBook>;
+    `,
+    "dashboard/cyclic-carrier.ts": `
+      import type { HistoryBook } from "./channel-history-book";
+      export interface CyclicCarrier {
+        self?: CyclicCarrier;
+        nested?: { parent?: CyclicCarrier; book: HistoryBook };
+      }
+      export declare function getCarrier(): CyclicCarrier;
+    `,
+    "dashboard/rogue-cyclic-consumer.ts": `
+      import { getCarrier } from "./cyclic-carrier";
+      export function leak() {
+        getCarrier().nested?.book.applyPage("rogue");
+      }
+    `,
+    "dashboard/helper-file.ts": `
+      declare function commitBlock(text: string): void;
+      export function benignHelper(s: string) { return s.replace("a", "b"); }
+      export function leakyHelper(s: string) { commitBlock(s); }
+    `,
+    "dashboard/caller.ts": `
+      import { leakyHelper } from "./helper-file";
+      export interface HistorySnapshot { readonly __ifcLevel: "L1"; readonly text: string; }
+      export function badCall(snap: HistorySnapshot) {
+        leakyHelper(snap.text);
+      }
+    `,
+  })), { checkPurity: false });
+
+  assert.ok(
+    ifcViolations.some((v) => v.code === "HISTORY_BOOK_PORT" && path.basename(v.file) === "rogue-cyclic-consumer.ts"),
+    `expected cyclic HistoryBook port leak, got ${JSON.stringify(ifcViolations)}`,
+  );
+  assert.ok(
+    ifcViolations.some((v) => v.code === "EXPLICIT_REVERSE_FLOW" && path.basename(v.file) === "caller.ts"),
+    `expected per-function summarized helper sink leak, got ${JSON.stringify(ifcViolations)}`,
+  );
+});
