@@ -11,8 +11,7 @@ import { Switch } from "@/components/ui/switch";
 import { statusInkClass } from "@/components/ui/status-tone";
 import { useOptionalAuthUserId } from "@/lib/auth-context";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
-import { untilCallerAborts } from "@/lib/query/caller-abort";
-import { pageRevisionQuery } from "@/lib/pages/page-revision-query";
+import { pageRevisionQuery, readPageRevisionBody } from "@/lib/pages/page-revision-query";
 import { pageApi, type PageRevision } from "@/lib/pages/page-client";
 import { sameValue } from "@/lib/same-value";
 import { userErrorMessage } from "@/lib/user-facing-error";
@@ -178,9 +177,9 @@ export function usePageHistory({ open, spaceId, pageId, token, headRevision, sin
       domain: "page",
       cacheScope: [spaceId, pageId],
       listRevisions: (signal) => pageApi.history(spaceId, pageId, token, signal).then((result) => result.revisions),
-      readRevision: (revision, signal) => untilCallerAborts(
-        client.fetchQuery(pageRevisionQuery(userId, spaceId, pageId, token, revision)), signal,
-      ).then(page => page.body),
+      readRevision: (revision, signal) => readPageRevisionBody(
+        client, pageRevisionQuery(userId, spaceId, pageId, token, revision), signal,
+      ),
       restoreRevision: (revision, currentHead) => pageApi.promote(spaceId, pageId, token, revision, currentHead).then(() => undefined),
     };
   }, [client, userId, spaceId, pageId, token, headRevision]);
