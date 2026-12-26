@@ -104,9 +104,10 @@ fn resolve_at(
     }
     let (on, off) = harness_parameters::boolean_options(&parameter.options)
         .ok_or_else(|| format!("Harness parameter '{id}' is not a boolean switch"))?;
-    let sequence = message.sequence.filter(|s| *s > 0).ok_or(
-        "Cannot safely toggle a message without a delivery sequence; use an explicit value",
-    )?;
+    let sequence = message
+        .sequence
+        .filter(|s| *s > 0)
+        .ok_or("Cannot apply a toggle without a delivery sequence. Use an explicit value")?;
     let _lock = locked(path)?;
     let mut decisions = read(path)?;
     let key = key(message, &id);

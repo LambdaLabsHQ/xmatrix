@@ -23,7 +23,7 @@ const PAPER_SECONDARY_ACTION = `${PAPER_ACTION_BASE} bg-foreground/[0.07] text-f
 const PAPER_PRIMARY_ACTION = `${PAPER_ACTION_BASE} bg-foreground text-background hover:bg-foreground/85`;
 
 const PART_LABEL: Record<SupportHandoffPart, string> = {
-  messages: "Read the conversation", diagnostics: "Diagnostics", logs: "Daemon logs",
+  messages: "Read the document", diagnostics: "Diagnostics", logs: "Daemon logs",
 };
 
 const STATUS_LABEL = { approved: "Shared with xMatrix", revoked: "Withdrawn", expired: "Expired" } as const;
@@ -64,6 +64,7 @@ export function SupportHandoffCard({ card, body, token, userId, onHandleInSidePa
   const error = action.error && action.variables ? userErrorMessage(action.error, action.variables.failure) : null;
   const act = (work: () => Promise<void>, failure: ClientDefectAction) => action.mutate({ work, failure });
 
+  const { beforePosition, beforeBlockId } = read?.result.document ?? {};
   const live = handoff?.status === "approved";
   const support = handoff?.viewerRole === "support";
   const canWithdraw = live && (handoff.viewerRole === "owner" || handoff.viewerRole === "admin");
@@ -113,7 +114,17 @@ export function SupportHandoffCard({ card, body, token, userId, onHandleInSidePa
               ))}
             </div>
           )}
-          {read && <SupportHandoffPartView read={read} />}
+          {support && live && read && <SupportHandoffPartView read={read} />}
+          {support && live && read?.part === "messages" && beforePosition && beforeBlockId && (
+            <button type="button" data-paper-action="" disabled={busy} className={PAPER_SECONDARY_ACTION}
+              onClick={() => void act(async () => {
+                const result = await readSupportHandoffPart(token!, card.spaceId, card.grantId, "messages",
+                  { beforePosition, beforeBlockId });
+                setRead({ part: "messages", result });
+              }, "Couldn't read this support handoff")}>
+              Read earlier blocks
+            </button>
+          )}
           {support && live && (
             <form className="space-y-2" onSubmit={(event) => {
               event.preventDefault();
@@ -129,7 +140,7 @@ export function SupportHandoffCard({ card, body, token, userId, onHandleInSidePa
                 onChange={(event) => { setReply(event.target.value); setReplied(false); }} />
               <button type="submit" data-paper-action="" disabled={busy || !reply.trim()} className={PAPER_PRIMARY_ACTION}>
                 <Send className="size-3.5" />
-                {replied ? "Sent to their conversation" : "Send to their conversation"}
+                {replied ? "Added to their document" : "Add to their document"}
               </button>
             </form>
           )}
@@ -162,15 +173,16 @@ function SupportHandoffPartView({ read }: { read: { part: SupportHandoffPart; re
       </ul>
     );
   }
-  const messages = [...(result.history?.messages ?? [])].sort((a, b) => (a.sequence ?? 0) - (b.sequence ?? 0));
+  const doc = result.document;
+  if (!doc) return <p role="alert">Document unavailable.</p>;
   return (
-    <ol className="max-h-80 space-y-2 overflow-auto rounded bg-muted/40 p-2 text-xs">
-      {messages.length === 0 && <li>No messages.</li>}
-      {messages.map((message, index) => (
-        <li key={message.messageId ?? index}>
-          <span className="font-semibold">{message.senderSnapshot?.name ?? "Someone"}</span>
-          {message.sentAt && <span className="text-muted-foreground"> · {new Date(message.sentAt).toLocaleString()}</span>}
-          <p className="whitespace-pre-wrap break-words">{message.body}</p>
+    <ol key={doc.beforeBlockId ?? "start"} className="max-h-80 space-y-2 overflow-auto rounded bg-muted/40 p-2 text-xs">
+      {doc.blocks.length === 0 && <li>No visible blocks in this section.</li>}
+      {doc.blocks.map((block) => (
+        <li key={block.blockId}>
+          <span className="font-semibold">{block.author}</span>
+          {block.sentAt && <span className="text-muted-foreground"> · {new Date(block.sentAt).toLocaleString()}</span>}
+          <p className="whitespace-pre-wrap break-words">{block.body}</p>
         </li>
       ))}
     </ol>

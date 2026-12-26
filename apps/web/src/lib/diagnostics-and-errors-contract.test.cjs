@@ -72,6 +72,7 @@ const {
   emptySupportHandoffDraft,
   isSupportableFailureNotice,
   readCountLabel,
+  readSupportHandoffPart,
   refreshSupportHandoffReads,
   supportAccessNoteOf,
   supportHandoffCardOf,
@@ -701,4 +702,34 @@ test("startup-timing drops reports when the page starts hidden, backgrounds mid-
     action: markAndReport,
   });
   assert.equal(visibleForeground.length, 1);
+});
+
+test("support reads document order and can page past a window of hidden blocks", async () => {
+  const before = { beforePosition: "a+/=&", beforeBlockId: "app:github:pr:owner/repo#45" };
+  const blocks = [
+    { blockId: "moved", author: "Cam", body: "Intro", sequence: 9 },
+    { blockId: "older", author: "Sam", body: "Detail", sequence: 2 },
+  ];
+  const urls = [];
+  const restore = patchGlobals({
+    fetch: async (url) => {
+      urls.push(new URL(url, "https://example.org"));
+      return Response.json({ document: urls.length === 1 ? { blocks: [], ...before } : { blocks } });
+    },
+  });
+  try {
+    const read = (part, cursor) => readSupportHandoffPart("token", "space", "grant", part, cursor);
+    const tail = await read("messages");
+    assert.deepEqual(tail.document, { blocks: [], ...before });
+    const earlier = await read("messages", tail.document);
+    assert.deepEqual(earlier.document.blocks, blocks);
+    await read("diagnostics");
+    await read("logs");
+    assert.match(urls[0].pathname, /support-handoffs\/grant\/messages$/);
+    assert.equal(urls[0].search, "?view=document");
+    assert.deepEqual(Object.fromEntries(urls[1].searchParams), { view: "document", ...before });
+    assert.deepEqual(urls.slice(2).map(url => url.search), ["", ""]);
+  } finally {
+    restore();
+  }
 });

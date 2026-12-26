@@ -125,15 +125,28 @@ export function readSupportHandoff(token: string, spaceId: string, grantId: stri
 
 export interface SupportHandoffPartRead {
   handoff: SupportHandoff;
-  history?: { messages?: Array<{ messageId?: string; sequence?: number; body?: string; sentAt?: string;
-    senderSnapshot?: { name?: string } }> };
+  document?: {
+    blocks: Array<{ blockId: string; body: string; author: string; sentAt?: string }>;
+    beforePosition?: string;
+    beforeBlockId?: string;
+  };
   diagnostics?: SupportDiagnosticEvent[];
   logExcerpt?: string;
 }
 
-export function readSupportHandoffPart(token: string, spaceId: string, grantId: string, part: SupportHandoffPart) {
+export function readSupportHandoffPart(
+  token: string, spaceId: string, grantId: string, part: SupportHandoffPart,
+  before?: { beforePosition: string; beforeBlockId: string },
+) {
+  const route = WEB_PROXY_ROUTES.support_handoff_part(spaceId, grantId, part);
+  // Keep the grant and access log scoped to the existing part, including on every page.
+  const query = new URLSearchParams({ view: "document" });
+  if (before) {
+    query.set("beforePosition", before.beforePosition);
+    query.set("beforeBlockId", before.beforeBlockId);
+  }
   return xmatrixApiRequest<SupportHandoffPartRead>({
-    url: WEB_PROXY_ROUTES.support_handoff_part(spaceId, grantId, part), token });
+    url: part === "messages" ? `${route}?${query}` : route, token });
 }
 
 export function revokeSupportHandoff(token: string, spaceId: string, grantId: string) {
