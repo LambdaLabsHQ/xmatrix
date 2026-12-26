@@ -14,7 +14,9 @@ import {
   parseHarnessActionRequest, parseHarnessActionResult, parseRoutingQuotaProbeRequest,
   parseRoutingQuotaProbeResponse, QuotaProbeValidationError, MACHINE_WORKTREE_ACTION_CAPABILITY,
   parseWorktreeActionRequest, parseWorktreeActionResult, WORKTREE_ACTION_CLAIM_TTL_MS,
-  MACHINE_TEXT_TASK_CAPABILITY, parseTextTaskRequest, parseTextTaskResult, TEXT_TASK_CLAIM_TTL_MS, textTaskRequiredCapability,
+  MACHINE_TEXT_TASK_CAPABILITY, MACHINE_TEXT_TASK_EXTENDED_HARNESSES_CAPABILITY, MACHINE_TEXT_TASK_UNIVERSAL_CAPABILITY,
+  parseTextTaskRequest, parseTextTaskResult, TEXT_TASK_CLAIM_TTL_MS,
+  TEXT_TASK_V1_HARNESSES, TEXT_TASK_EXTENDED_V1_HARNESSES, textTaskRequiredCapability,
   MACHINE_SLEEP_CAPABILITY, MACHINE_LOG_EXCERPT_CAPABILITY, parseLogExcerptRequest, parseLogExcerptResult,
   LOG_EXCERPT_CLAIM_TTL_MS, MACHINE_CODEX_VOICE_CAPABILITY, parseCodexVoiceRequest, parseCodexVoiceResult,
   CODEX_VOICE_CLAIM_TTL_MS, machineNotAnsweringDetail, parseMachineCliUpdateStatus, stableMachineDaemonId,
@@ -1034,8 +1036,9 @@ export class PostgresMachineControlRepository {
     }
     const parsedCommand = ISSUED_PARSED_COMMANDS[commandType];
     if (parsedCommand) {
+      let parsed: { requestId: string };
       try {
-        const parsed = parsedCommand.parse(payload);
+        parsed = parsedCommand.parse(payload);
         if (payload.type !== parsedCommand.envelopeType || parsed.requestId !== controlId ||
             Object.keys(payload).some((key) => !parsedCommand.allowedKeys.includes(key))) {
           throw new Error("Invalid command envelope");
@@ -1246,7 +1249,7 @@ export class PostgresMachineControlRepository {
     const unansweredRunChannelIds = await this.failUnansweredCommands(tx, current, connectionEpoch);
     const caps = Array.isArray(current.capabilities_json) ? current.capabilities_json : [];
     const hasCap = (cap: string) => caps.includes(cap);
-    const rows = await queryRows(tx, "machine_control_claim_candidates_v16", `SELECT
+    const rows = await queryRows(tx, "machine_control_claim_candidates_v17", `SELECT
       command.command_id,command.command_type,
       CASE WHEN command.command_type='spawn' AND launch.launch_id IS NOT NULL
         THEN command.payload_json || jsonb_build_object(
@@ -1277,7 +1280,10 @@ export class PostgresMachineControlRepository {
           (command.payload_json->>'action'<>'logout' OR $19::boolean) AND
           (command.payload_json->>'action'<>'quota_reset' OR $20::boolean)))
         AND (command.command_type<>'worktree_action' OR $11::boolean)
-        AND (command.command_type<>'text_task' OR $12::boolean)
+        AND (command.command_type<>'text_task' OR ($12::boolean AND (
+          command.payload_json->>'presetId'=ANY($22::text[]) OR
+          ($23::boolean AND command.payload_json->>'presetId'=ANY($24::text[])) OR
+          $25::boolean)))
         AND (command.command_type<>'sleep' OR $13::boolean)
         AND (command.command_type<>'log_excerpt' OR $17::boolean)
         AND (command.command_type<>'codex_voice' OR $18::boolean)
@@ -1291,7 +1297,9 @@ export class PostgresMachineControlRepository {
         hasCap(MACHINE_HARNESS_CHECK_CAPABILITY), hasCap(MACHINE_HARNESS_QUOTA_ACCESS_CAPABILITY),
         hasCap(MACHINE_LOG_EXCERPT_CAPABILITY), hasCap(MACHINE_CODEX_VOICE_CAPABILITY),
         hasCap(MACHINE_HARNESS_LOGOUT_CAPABILITY), hasCap(MACHINE_HARNESS_QUOTA_RESET_CAPABILITY),
-        hasCap(MACHINE_HARNESS_LOGIN_ACCOUNT_CAPABILITY),
+        hasCap(MACHINE_HARNESS_LOGIN_ACCOUNT_CAPABILITY), [...TEXT_TASK_V1_HARNESSES],
+        hasCap(MACHINE_TEXT_TASK_EXTENDED_HARNESSES_CAPABILITY), [...TEXT_TASK_EXTENDED_V1_HARNESSES],
+        hasCap(MACHINE_TEXT_TASK_UNIVERSAL_CAPABILITY),
       ], 5);
     const commands = [];
     for (const row of rows) {

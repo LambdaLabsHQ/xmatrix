@@ -16,7 +16,7 @@ import {
   hostObservedRequirements, machineResourceObservation, machineMentionValue, machineTagSelects,
   harnessParameterObservation, launchHarnessParameters, launchReusePolicy, daemonOfflineRefusal,
   launchRefusal, validateHarnessParameterValues, currentRoutingQuotaWindows, RUN_PHASES_BEFORE_READY,
-  MACHINE_TEXT_TASK_CAPABILITY, textTaskRequiredCapability,
+  MACHINE_TEXT_TASK_CAPABILITY, textTaskRequiredCapability, textTaskSupportsPreset,
   type AgentQuotaRetryAdmission, type QuotaRetryRegistration, type SpaceAgentRegistrationKey,
   type RegistrationResourceLimits, type AgentRoutingRequirements, type RegistrationLaunchBinding,
   type MachineResourceObservation, type RoutingModelOption, type RoutingQuotaWindow,
@@ -1046,8 +1046,9 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
     return { ...launch, hostId: String(row?.hostname ?? "") };
   }
 
-  async textTaskCandidates(harnesses: readonly string[]): Promise<RegistrationLaunchCandidate[]> {
-    return harnesses.length ? (await this.candidatesFor({ harnesses, managedWorkspace: true, textTask: true })).offered : [];
+  async textTaskCandidates(harnesses?: readonly string[]): Promise<RegistrationLaunchCandidate[]> {
+    if (harnesses && harnesses.length === 0) return [];
+    return (await this.candidatesFor({ ...(harnesses ? { harnesses } : {}), managedWorkspace: true, textTask: true })).offered;
   }
 
   async standbyCandidates(): Promise<RegistrationLaunchCandidate[]> {
@@ -1234,8 +1235,11 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
       const catalogModels = !environment.models.length && candidate.models.length ? candidate.models : undefined;
       const models = candidate.models.filter((m) => environment.models.includes(m));
       if (!target.textTask && candidate.models.length && !models.length && !catalogModels) { drop(); continue; }
+      if (target.textTask && !textTaskSupportsPreset(candidate.key.harness)) { drop(); continue; }
       const route = target.textTask
-        ? (online.length === 1 && daemonCapable(online[0]!, MACHINE_TEXT_TASK_CAPABILITY) && daemonCapable(online[0]!, textTaskRequiredCapability(candidate.key.harness)) ? { daemon: online[0]!, workspaceReferences: [] as string[] } : undefined)
+        ? (online.length === 1 && daemonCapable(online[0]!, MACHINE_TEXT_TASK_CAPABILITY) &&
+            daemonCapable(online[0]!, textTaskRequiredCapability(candidate.key.harness))
+          ? { daemon: online[0]!, workspaceReferences: [] as string[] } : undefined)
         : routableRegistrationLaunch((online.length ? online : reconnecting).filter((r) => daemonCapable(r, "registration_launch_v3")),
           { runtimeDefaultOnly: !models.length, workspaceReferences: candidate.workspaceReferences, managedWorkspace: target.managedWorkspace === true, registeredWorkspaceIds: new Set(workspaces.map((r) => String(r.workspace_id))) });
       if (!route) { routeDropped = true; drop(); continue; }
