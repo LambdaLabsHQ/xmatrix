@@ -10,19 +10,35 @@
 import { pageSectionEditGate } from "@xmatrix/core-mbt";
 import {
   DOC_AI_TOOL_NAMES,
+  MAX_SETTINGS_PER_CARD,
   pageOutline,
   pageSection,
+  parseHarnessInventory,
   replacePageSection,
+  type AgentRegistrationSummary,
   type DocAiPageEditReceipt,
+  type SettingsCardEntry,
 } from "@xmatrix/protocol";
-import { listAppConnections } from "./apps";
+import { listAgentRegistrations } from "./agent-registrations";
+import { readGitHubFile, readGitHubRepositoryForImport } from "./app-connectors";
+import { findAppConnection, listAppConnections } from "./apps";
 import type { AuthUser } from "./auth";
 import { recordedRead } from "./index-routes-connector-call";
 import { createProductPage } from "./index-routes-pages";
+import { listOwnerMachineDaemons, machineRepository } from "./machines";
 import { pageRepository, sessionCall, sessionPrincipal } from "./page-session-client";
 import { readDocumentExcerpt } from "./channel-document-window";
 import { dispatchProductMessageAppend } from "./product-message-append";
 import { runPrincipalOf } from "./run-principal";
+import { requestCardAppend } from "./secret-request-card";
+import {
+  appendHubCard,
+  SETTINGS_REQUEST_MESSAGE_KIND,
+  settingsCardBody,
+  settingsCardMetadata,
+} from "./settings-card";
+import { SETTING_DOMAIN_RESOLVERS } from "./settings-domains";
+import { describeSettings, parseSettingAddresses } from "./settings-registry";
 import { channelSpaceId } from "./space-reads";
 import type { Env } from "./types";
 
@@ -35,6 +51,7 @@ export interface DocAiToolContext {
   readonly spaceId: string;
   readonly authUser: AuthUser;
   readonly activeChannelId?: string;
+  readonly allowedToolNames?: ReadonlySet<string>;
 }
 
 export interface DocAiToolExecutionResult {
@@ -110,9 +127,10 @@ export function documentToolResult(channelId: string, excerpt: Awaited<ReturnTyp
 
 export function createHubDocAiToolExecutor(ctx: DocAiToolContext): DocAiToolExecutor {
   const principal = runPrincipalOf(ctx.authUser);
+  const allowedTools = ctx.allowedToolNames ?? DOC_AI_TOOL_NAMES;
 
   return async (name: string, args: Record<string, unknown>): Promise<DocAiToolExecutionResult> => {
-    if (!DOC_AI_TOOL_NAMES.has(name)) {
+    if (!DOC_AI_TOOL_NAMES.has(name) || !allowedTools.has(name)) {
       return toolFailure(`Tool \`${name}\` is not allowed`, "tool_not_allowed");
     }
 
@@ -377,6 +395,144 @@ export function createHubDocAiToolExecutor(ctx: DocAiToolContext): DocAiToolExec
               ok: true,
               summary: clipText(result.summary ?? "", 8_000),
               ...(result.url ? { url: result.url } : {}),
+            }),
+          };
+        }
+
+        case "space_inspect_status": {
+          const [daemons, regPage, connections, pageTree] = await Promise.all([
+            listOwnerMachineDaemons(machineRepository(ctx.env), ctx.authUser.id).catch(() => []),
+            listAgentRegistrations(ctx.env, { actorUserId: ctx.authUser.id, spaceId: ctx.spaceId, limit: 100 })
+              .catch(() => ({ registrations: [] as AgentRegistrationSummary[] })),
+            listAppConnections(ctx.env, { spaceId: ctx.spaceId, actorUserId: ctx.authUser.id }).catch(() => []),
+            pageRepository(ctx.env).tree({
+              requestId: crypto.randomUUID(),
+              spaceId: ctx.spaceId,
+              principal,
+            }).catch(() => ({ pages: [] })),
+          ]);
+          const machines = daemons.map((daemon) => {
+            const metadata = daemon.metadata as Record<string, unknown> | undefined;
+            const harnesses = (parseHarnessInventory(metadata?.harnesses)?.items ?? []).map((item) => ({
+              id: item.id,
+              login: item.login,
+            }));
+            return {
+              machineId: daemon.machineId,
+              name: daemon.name ?? daemon.machineId,
+              online: daemon.status === "online",
+              harnesses,
+            };
+          });
+          const agents = (regPage.registrations as AgentRegistrationSummary[]).map((reg) => ({
+            displayName: reg.displayName,
+            harness: reg.key.harness,
+            machineId: reg.key.machineId,
+            state: reg.state,
+          }));
+          const connectors = connections.map((item) => ({
+            providerId: String(item.providerId ?? ""),
+            status: String(item.status ?? "unknown"),
+          }));
+          return {
+            ok: true,
+            summary: `Inspected Space (${machines.length} machine(s), ${agents.length} agent(s), ${connectors.length} connector(s))`,
+            content: serializeResult({
+              ok: true,
+              spaceId: ctx.spaceId,
+              machines,
+              agents,
+              connectors,
+              pageCount: pageTree.pages.length,
+            }),
+          };
+        }
+
+        case "settings_request_card": {
+          const channelId = ctx.activeChannelId;
+          if (!channelId || !(await assertChannelInSpace(ctx.env, ctx.spaceId, channelId))) {
+            return toolFailure("An active Channel in this Space is required to insert a settings card", "channel_required");
+          }
+          if (!Array.isArray(args.settings) || args.settings.length === 0 || args.settings.length > MAX_SETTINGS_PER_CARD) {
+            return toolFailure(`Name 1 to ${MAX_SETTINGS_PER_CARD} settings`, "invalid_args");
+          }
+          const parsed = parseSettingAddresses(args.settings);
+          if (typeof parsed === "string") return toolFailure(parsed, "invalid_args");
+          const reason = optString(args, "reason", 500);
+          const askedAt = new Date().toISOString();
+          const asker = { userId: ctx.authUser.id, channelId, agentName: "xMatrix AI" };
+          const descriptors = await describeSettings(
+            { env: ctx.env, spaceId: ctx.spaceId, userId: ctx.authUser.id, since: askedAt, channelId, asker },
+            parsed,
+            SETTING_DOMAIN_RESOLVERS,
+          );
+          if (typeof descriptors === "string") return toolFailure(descriptors, "invalid_args");
+          const entries: SettingsCardEntry[] = descriptors.map((descriptor) => ({ address: descriptor.address }));
+          const append = await requestCardAppend({
+            prefix: "settings-request",
+            channelId,
+            body: settingsCardBody("xMatrix AI", descriptors, reason),
+            messageKind: SETTINGS_REQUEST_MESSAGE_KIND,
+            label: "xMatrix settings request",
+            owner: { id: ctx.authUser.id, email: ctx.authUser.email },
+            appMetadata: settingsCardMetadata(asker, entries, { ...(reason ? { reason } : {}) }),
+          });
+          const sequence = await appendHubCard(ctx.env, channelId, append);
+          return {
+            ok: true,
+            summary: `Inserted settings card for ${entries.map((entry) => entry.address).join(", ")}`,
+            content: serializeResult({
+              ok: true,
+              channelId,
+              messageId: append.messageId,
+              ...(sequence !== undefined ? { sequence } : {}),
+              settings: entries.map((entry) => entry.address),
+            }),
+          };
+        }
+
+        case "github_repo_read": {
+          const owner = reqString(args, "owner", 100);
+          const repo = reqString(args, "repo", 120);
+          if (!owner || !repo) return toolFailure("owner and repo are required", "invalid_args");
+          const path = optString(args, "path", 400);
+          const ref = optString(args, "ref", 120);
+          const connection = await findAppConnection(ctx.env, {
+            spaceId: ctx.spaceId,
+            providerId: "github",
+            actorUserId: ctx.authUser.id,
+          });
+          if (!connection || connection.status !== "configured") {
+            return toolFailure("GitHub is not connected in this Space", "github_not_connected");
+          }
+          if (path) {
+            const file = await readGitHubFile(ctx.env, connection, { owner, repo, path, ref: ref ?? null });
+            return {
+              ok: true,
+              summary: `Read ${owner}/${repo}:${path}`,
+              content: serializeResult({
+                ok: true,
+                owner,
+                repo,
+                path,
+                ...(ref ? { ref } : {}),
+                sha: file.sha,
+                size: file.size,
+                content: clipText(file.text ?? "", 24_000),
+              }),
+            };
+          }
+          const overview = await readGitHubRepositoryForImport(ctx.env, connection, { owner, repo });
+          return {
+            ok: true,
+            summary: `Read overview of ${overview.repository}`,
+            content: serializeResult({
+              ok: true,
+              repository: overview.repository,
+              description: overview.description,
+              readme: clipText(overview.readme, 12_000),
+              documentPaths: overview.documents.map((doc) => doc.path),
+              openIssues: overview.openIssues.slice(0, 20),
             }),
           };
         }

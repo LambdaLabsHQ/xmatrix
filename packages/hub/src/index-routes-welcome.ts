@@ -18,6 +18,7 @@ import { hubRouter, PRIVATE_NO_STORE as NO_STORE, readJsonObjectOrNull } from ".
 import { channelSpaceId, createChannel, getSpace, personalSpaceId } from "./spaces";
 import type { Env } from "./types";
 import { readLocalePreference } from "./user-preference-postgres-authority";
+import { runXMatrixAiInFlow } from "./xmatrix-ai-flow";
 import { XMATRIX_SYSTEM_AVATAR_URL, XMATRIX_SYSTEM_LABEL } from "./xmatrix-system-identity";
 
 const WELCOME: Record<OnboardingLocale, {
@@ -86,6 +87,15 @@ export async function guideAgentlessMessage(env: Env, input: {
 }): Promise<boolean> {
   const spaceId = await channelSpaceId(env, input.channelId);
   if ((await enabledAgentHandles(env, input.actorUserId, spaceId)).length > 0) return false;
+  const aiResult = await runXMatrixAiInFlow({
+    env,
+    channelId: input.channelId,
+    messageId: input.messageId,
+    body: input.body,
+    actorUserId: input.actorUserId,
+    mode: "setup_guide",
+  }).catch(() => ({ handled: false as const }));
+  if (aiResult.handled) return true;
   const saved = await readLocalePreference(env, { spaceId, userId: input.actorUserId })
     .then((preference) => preference.displayLocale, () => null);
   const words = WELCOME[saved ? onboardingLocale(saved) : /\p{Script=Han}/u.test(input.body) ? "zh" : "en"];
