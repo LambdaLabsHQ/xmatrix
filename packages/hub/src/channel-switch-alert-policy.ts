@@ -196,6 +196,18 @@ function buildTransition(
   };
 }
 
+// The checkpoint and completion can reach the monitor in either order.
+// Without a visit ID we can only reject impossible pairs. In particular a
+// later, faster switch must never erase an abandoned wait from this user.
+function matchesCheckpoint(wait: StoredSwitchSample, visible: StoredSwitchSample): boolean {
+  return wait.waiting && !visible.waiting && !visible.hadWaiting
+    && wait.userHash !== "unknown" && wait.userHash !== "hash_key_missing" && wait.userHash !== "anonymous"
+    && wait.userHash === visible.userHash && wait.appVersion === visible.appVersion
+    && visible.elapsedMs >= CHANNEL_SWITCH_SLOW_MS && wait.elapsedMs <= visible.elapsedMs
+    && visible.atMs - wait.atMs <= WAITING_VISIBLE_COALESCE_WINDOW_MS
+    && wait.atMs - visible.atMs <= OUT_OF_ORDER_WAITING_COALESCE_WINDOW_MS;
+}
+
 export function recordChannelSwitchAlertSample(
   state: ChannelSwitchAlertState,
   sample: ChannelSwitchAlertSample,
@@ -213,62 +225,26 @@ export function recordChannelSwitchAlertSample(
     userHash: sample.userHash.trim() || "unknown",
   };
   const filtered = state.samples.filter((s) => s.atMs >= cutoffMs);
-  // `waiting` uses `keepalive: true` while `visible` uses a normal stream, and
-  // each request stamps `nowMs` on its stateless edge Worker before the DO RPC.
-  // Thus `visible` can reach the DO before `waiting` with either `waiting.nowMs < visible.atMs`
-  // (up to WAITING_VISIBLE_COALESCE_WINDOW_MS earlier) or `waiting.nowMs > visible.atMs`
-  // (up to OUT_OF_ORDER_WAITING_COALESCE_WINDOW_MS later). Absorb the late `waiting`
-  // into the matching unpaired slow `visible` instead of double-counting one switch.
-  if (entry.waiting && entry.userHash !== "unknown") {
-    for (let i = filtered.length - 1; i >= 0; i -= 1) {
-      const prev = filtered[i]!;
-      if (
-        !prev.waiting
-        && !prev.hadWaiting
-        && prev.userHash === entry.userHash
-        && prev.elapsedMs >= CHANNEL_SWITCH_SLOW_MS
-        && entry.elapsedMs <= prev.elapsedMs
-        && prev.atMs - nowMs <= WAITING_VISIBLE_COALESCE_WINDOW_MS
-        && nowMs - prev.atMs <= OUT_OF_ORDER_WAITING_COALESCE_WINDOW_MS
-      ) {
-        const paired: StoredSwitchSample = { ...prev, hadWaiting: true };
-        const updated = [...filtered.slice(0, i), paired, ...filtered.slice(i + 1)].slice(-MAX_RETAINED_SAMPLES);
-        return {
-          state: { ...state, samples: updated },
-          nextAlarmAtMs: state.incident ? state.incident.lastSlowAtMs + CHANNEL_SWITCH_RECOVERY_QUIET_MS : null,
-        };
-      }
-    }
+  const pairedIndex = filtered.findLastIndex((prev) =>
+    entry.waiting ? matchesCheckpoint(entry, prev) : matchesCheckpoint(prev, entry));
+  if (entry.waiting && pairedIndex >= 0) {
+    // A late keepalive only marks the existing completion as paired.
+    const updated = filtered.map((prev, i) => i === pairedIndex ? { ...prev, hadWaiting: true } : prev);
+    return {
+      state: { ...state, samples: updated },
+      nextAlarmAtMs: state.incident ? state.incident.lastSlowAtMs + CHANNEL_SWITCH_RECOVERY_QUIET_MS : null,
+    };
   }
-  // A single stalled channel switch emits a `waiting` checkpoint followed by a
-  // final `visible` report when it completes. Replace the matching recent
-  // waiting checkpoint for the same user (allowing cross-isolate Worker clock skew)
-  // instead of double-counting one switch.
-  let coalescedWaitingIdx = -1;
-  if (!entry.waiting && entry.userHash !== "unknown") {
-    for (let i = filtered.length - 1; i >= 0; i -= 1) {
-      const prev = filtered[i]!;
-      if (
-        prev.waiting
-        && prev.userHash === entry.userHash
-        && prev.atMs - nowMs <= OUT_OF_ORDER_WAITING_COALESCE_WINDOW_MS
-        && nowMs - prev.atMs <= WAITING_VISIBLE_COALESCE_WINDOW_MS
-      ) {
-        coalescedWaitingIdx = i;
-        break;
-      }
-    }
-  }
-  const merged = coalescedWaitingIdx >= 0
+  const merged = pairedIndex >= 0
     ? [
-        ...filtered.slice(0, coalescedWaitingIdx),
-        { ...entry, atMs: Math.max(nowMs, filtered[coalescedWaitingIdx]!.atMs), hadWaiting: true },
-        ...filtered.slice(coalescedWaitingIdx + 1),
+        ...filtered.slice(0, pairedIndex),
+        { ...entry, atMs: Math.max(nowMs, filtered[pairedIndex]!.atMs), hadWaiting: true },
+        ...filtered.slice(pairedIndex + 1),
       ]
     : [...filtered, entry];
   const recent = merged.slice(-MAX_RETAINED_SAMPLES);
   const isSlow = elapsedMs >= CHANNEL_SWITCH_SLOW_MS;
-  const coalescedPriorSlow = coalescedWaitingIdx >= 0 && filtered[coalescedWaitingIdx]!.elapsedMs >= CHANNEL_SWITCH_SLOW_MS;
+  const coalescedPriorSlow = pairedIndex >= 0 && filtered[pairedIndex]!.elapsedMs >= CHANNEL_SWITCH_SLOW_MS;
 
   if (state.incident) {
     const inc = state.incident;

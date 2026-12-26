@@ -249,5 +249,5 @@ export async function openWithPendingMemory(page: Page, shape?: SwitchShape, col
   } else {
     await expect.poll(async () => (await fixtureRequestBodies(page, "open-bundle-b")).map(body => body.channelId)).toEqual([id]);
   }
-  return { id, text };
+  return { id, text, history };
 }

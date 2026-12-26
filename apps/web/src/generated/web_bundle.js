@@ -41793,7 +41793,7 @@ function _M0FP37xmatrix8web__mbt22editor__bridge__models23view__plan__click__lin
   if (button !== 0 || !selection_collapsed) {
     return _M0FP37xmatrix8web__mbt22editor__bridge__models23view__plan__click__linkN6recordS19410;
   }
-  if (protocol === "http:" || (protocol === "https:" || (protocol === "mailto:" || protocol === "tel:"))) {
+  if (protocol === "http:" || (protocol === "https:" || (protocol === "mailto:" || (protocol === "tel:" || (protocol === "channel:" || (protocol === "page:" || protocol === "xmatrix:")))))) {
     return _M0FP37xmatrix8web__mbt22editor__bridge__models23view__plan__click__linkN6recordS19411;
   }
   return _M0FP37xmatrix8web__mbt22editor__bridge__models23view__plan__click__linkN6recordS19412;

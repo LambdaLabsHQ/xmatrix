@@ -129,7 +129,12 @@ favor the first catalog page, route resolution and foreground history over
 counts and background reads.
 
 The two sidebar workers expose their in-flight initial bundle reads to the
-same user, session and Channel. A hover or selection can join a matching read up to 2.5 seconds old.
+same user, session and Channel. A hover or selection can join a matching
+read up to 2.5 seconds old. A hover inherits the sidebar request's deadline.
+If that request is still pending past the deadline when the reader selects
+the Channel, issue a foreground open. Already claimed reads and completed
+preloads retain their normal lifetime. With current messages, missing Memory
+and no other usable preload, report a miss with zero message wait.
 Leaving a hover cancels only its wait. The normal catalog and revision checks
 still apply. This is the browser-side obligation behind the cost model's
 `preservesCompleteBranch` assumption. The local cache race only applies when
@@ -325,7 +330,10 @@ must paint within 250 ms, with the linked section and edit card present
 and no replacement open or standalone layout reads. A sequence check
 can still run. Hold the bundle in a second case until independent readers
 start, then verify the original can still finish the frame. The synthetic
-limit does not bound the remaining network wait in production.
+limit does not bound the remaining network wait in production. Also let
+a hover join the pending sidebar read, hold it beyond the adoption deadline,
+and verify that a single foreground open paints the message and edit card
+while the original read and all independent layout requests remain blocked.
 
 The spec also holds the entire first catalog page across a reload
 and checks that a cached row opens only once the Hub resolves the Channel.
@@ -355,6 +363,14 @@ single checkpoint. Release comparisons show checkpoints alongside completions.
 A visit can produce both, so never sum them or use waits to qualify a percentile.
 Short abandoned visits, disabled diagnostics, and lost reports remain invisible.
 The daily alert and release check do not provide real-time paging.
+
+The real-time monitor merges a checkpoint and a completion in either
+delivery order only within the same device and cache bucket, with a usable
+matching account hash and client version. Completion must take at least
+one second and at least as long as the checkpoint. The checkpoint timestamp
+can precede completion by up to 60 seconds or follow it by up to 15 seconds.
+Without a visit identifier this match is approximate. A burst can include
+outstanding waits, so compare it separately with completed switches.
 
 The startup missing-visible rate uses only starts that recorded messages
 as its denominator. A dash means that no such starts were observed. A

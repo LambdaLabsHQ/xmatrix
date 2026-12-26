@@ -355,3 +355,23 @@ test("coalesces out-of-order waiting stamped earlier than visible across Workers
   assert.equal(thirdSlow.alert?.reason, "stall_burst");
   assert.equal(thirdSlow.alert?.slowCount, 3);
 });
+
+test("an unrelated completion cannot erase a stalled switch in either delivery order", () => {
+  const waiting = baseSample({ nowMs: 10_000, elapsedMs: 1_311, waiting: true });
+  const unrelated = [
+    baseSample({ nowMs: 10_500, elapsedMs: 440 }),
+    baseSample({ nowMs: 10_500, elapsedMs: 1_022 }),
+    baseSample({ nowMs: 10_500, elapsedMs: 2_094, appVersion: "5.1.42" }),
+  ];
+  for (const other of unrelated) {
+    for (const pair of [[waiting, other], [other, waiting]]) {
+      let state = createChannelSwitchAlertState("desktop_app", "preload");
+      for (const sample of pair) state = recordChannelSwitchAlertSample(state, sample).state;
+      assert.equal(state.samples.length, 2);
+      // A compatible completion can still finish the original checkpoint.
+      const completed = recordChannelSwitchAlertSample(state, baseSample({ nowMs: 11_000, elapsedMs: 2_619 }));
+      assert.deepEqual(completed.state.samples.map(s => s.elapsedMs).sort((a, b) => a - b), [other.elapsedMs, 2_619]);
+      assert.equal(completed.alert, undefined);
+    }
+  }
+});

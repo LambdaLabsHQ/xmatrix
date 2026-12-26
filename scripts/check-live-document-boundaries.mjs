@@ -272,6 +272,10 @@ export function scanLiveDocumentBoundaries(repoRoot) {
       label: "chat-room `Message recalled` placeholder in Web",
     },
     {
+      re: /This message was recalled/u,
+      label: "chat-room `This message was recalled` tombstone in Web",
+    },
+    {
       re: /["'`]Confirm recall["'`]/u,
       label: "chat-room `Confirm recall` menu copy in Web (use live-document delete semantics)",
     },

@@ -3185,9 +3185,7 @@ function FullMessageRow({
             />
           )
         )}
-        {recalled ? (
-          !message.localSave && <p className="py-1 text-sm italic text-muted-foreground">This message was recalled.</p>
-        ) : editing && message.messageId ? (
+        {recalled ? null : editing && message.messageId ? (
           <div
             className="relative"
             data-coeditable-block={canCoEditBlock ? "true" : undefined}

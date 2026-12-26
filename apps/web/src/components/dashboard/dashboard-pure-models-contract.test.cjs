@@ -454,6 +454,15 @@ test("page-shell-actions parses internal links and coordinates navigation and co
     hash: "#sec-1",
   });
   assert.equal(parseInternalPageLink("/app/%E0%A4%A/pages?page=p-2", base)?.spaceKey, "%E0%A4%A");
+  assert.deepEqual(parseInternalPageLink("page:b44314ae-d6ad-4874-98dd-a86efada743a", base), {
+    spaceKey: null,
+    pageId: "b44314ae-d6ad-4874-98dd-a86efada743a",
+  });
+  assert.deepEqual(parseInternalPageLink("page:b44314ae-d6ad-4874-98dd-a86efada743a#status", base), {
+    spaceKey: null,
+    pageId: "b44314ae-d6ad-4874-98dd-a86efada743a",
+    hash: "#status",
+  });
   const shortUrl = "https://app.xmatrix.dev/p/AbCdEf123456#blk";
   assert.deepEqual(parseInternalPageLink(shortUrl, base, ["https://app.xmatrix.dev"]), {
     spaceKey: null,
