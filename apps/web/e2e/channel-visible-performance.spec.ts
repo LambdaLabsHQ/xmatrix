@@ -798,11 +798,17 @@ test("normal Flow skips full-page reads for read-only links while preserving man
   expect(await fixtureRequests(page, "readonly-page-docs")).toHaveLength(0);
 });
 
-async function stubEmptyBaseOpen(page: Page, id: string, base: ReturnType<typeof buildChannelRow>) {
+async function stubChannelOpen(page: Page, ruleId: string, channelId: string, json: Record<string, unknown>) {
   await fixtureRule(page, {
-    id,
+    id: ruleId,
     pattern: "**/api/xmatrix/channels/open",
-    responder: { kind: "static", forChannelId: base.id, json: { history: { messages: [], hasMore: false, historyHeadSequence: 0, contentAuthority: base.contentAuthority } } },
+    responder: { kind: "static", forChannelId: channelId, json },
+  });
+}
+
+async function stubEmptyBaseOpen(page: Page, id: string, base: ReturnType<typeof buildChannelRow>) {
+  await stubChannelOpen(page, id, base.id, {
+    history: { messages: [], hasMore: false, historyHeadSequence: 0, contentAuthority: base.contentAuthority },
   });
 }
 
@@ -910,10 +916,7 @@ test("pressing a sidebar row action button does not preload /open or arm switch 
   await recordSwitchTiming(page);
   await fixtureRule(page, { id: "row-action-tails", pattern: "**/api/xmatrix/channels/tails", responder: { kind: "static", json: { tails: [] } } });
   await stubEmptyBaseOpen(page, "row-action-base-open", base);
-  await fixtureRule(page, {
-    id: "row-action-target-open", pattern: "**/api/xmatrix/channels/open",
-    responder: { kind: "static", forChannelId: id, json: { history: tail({ id }) } },
-  });
+  await stubChannelOpen(page, "row-action-target-open", id, { history: tail({ id }) });
 
   await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
   await expect(page.getByText("No content yet.", { exact: true })).toBeVisible();
@@ -963,11 +966,7 @@ test("clicking a channel whose bundled edits were invalidated by a live agent pu
   await recordSwitchTiming(page);
   await fixtureJson(page, "ws-inv-tails", "**/api/xmatrix/channels/tails", { tails: [rev5History] });
   await stubEmptyBaseOpen(page, "ws-inv-base-open", base);
-  await fixtureRule(page, {
-    id: "ws-inv-open-rev5",
-    pattern: "**/api/xmatrix/channels/open",
-    responder: { kind: "static", forChannelId: id, json: { history: rev5History, openBundle: bundle } },
-  });
+  await stubChannelOpen(page, "ws-inv-open-rev5", id, { history: rev5History, openBundle: bundle });
 
   await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
   await expect(page.getByText("No content yet.", { exact: true })).toBeVisible();
@@ -977,11 +976,7 @@ test("clicking a channel whose bundled edits were invalidated by a live agent pu
   // Push a live agent edit over WS: messages stay up-to-date (messagesMs = 0) and
   // linkedPages/trail remain cached (hasOpeningMemory = true), while bundledPageEdits
   // are invalidated (hasVerifiedEdits = false).
-  await fixtureRule(page, {
-    id: "ws-inv-open-rev6",
-    pattern: "**/api/xmatrix/channels/open",
-    responder: { kind: "static", forChannelId: id, json: { history: rev6History, openBundle: bundle } },
-  });
+  await stubChannelOpen(page, "ws-inv-open-rev6", id, { history: rev6History, openBundle: bundle });
   expect(pushLiveUpdate).toBeDefined();
   pushLiveUpdate?.();
   await page.waitForTimeout(150);
