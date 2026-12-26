@@ -25,7 +25,7 @@ Credential header labels are removed with their values, so later reporting
 passes cannot mistake independently appended evidence for another header value.
 An error's HTTP evidence describes that error, not another nearby log request.
 
-Notices remain authenticated Agent-attributed `system_fact` messages, not new
+Notices remain authenticated Agent-attributed `system_fact` blocks, not new
 work. Reconnection repeats the original failure reference and cannot create a
 second notice for the same failure. Background-task interruption and signed-out
 cards retain their existing distinct semantics. Successful turns clear the
@@ -49,7 +49,7 @@ If no original detail is available, the card falls back to the evidence-based
 heading and explicitly describes missing detail. Evidence never creates a
 specific diagnosis that the program did not supply.
 
-Once that same Agent posts a later message of its own, the card settles: its
+Once that same Agent writes a later block of its own, the card settles: its
 rail goes quiet, it says the Agent continued, and it no longer asks for a reply.
 The notice stays in the Channel. A human reply, another failure, or a system
 notice leaves it asking.
@@ -73,7 +73,7 @@ when the notice states that evidence is missing; do not substitute another API's
 status or assume that restarting or logging out will fix it.
 
 Hub-authored turn-failure and background-interruption notices use the existing
-`xmatrix.system.runtime-failure` message kind. They retain their Agent attribution,
+`xmatrix.system.runtime-failure` record kind. They retain their Agent attribution,
 exact Run authorization and stable replay identity, but consume neither a Free
 Space write nor a paid Agent credit. A spent allowance must not hide the failure
 notice or prevent the subsequent quota handoff.

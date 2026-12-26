@@ -116,7 +116,7 @@ the Hub answers released clients' schedule lists empty and their changes as
 retired. See [live documents](../design/pages-live-document.md#61-scheduled-work-is-a-program).
 
 Runtime WebSocket upgrade failures retain bounded fetch duration, owner versus
-unassigned routing, remote flag and a fixed platform message category, readable
+unassigned routing, remote flag and a fixed platform event category, readable
 through Sentry without identities or request data. Overload is not replayed by
 the router. See [Runtime delivery errors](../operations/runtime-delivery-errors.md).
 Daily harness release notices without a version registry are admitted when an
@@ -132,10 +132,10 @@ Instance waiting for a person or CI remains available. See
 [handoff](../same-machine-instance-handoff.md#22-moving-to-another-machine) and
 [syntax](../guide/syntax.md#managing-collaborators).
 
-While a Channel's launch choice is still starting, follow-up messages cannot
+While a Channel's launch choice is still starting, follow-up requests cannot
 offer or claim a second Agent choice. Their append evidence stays available
 for explicit recovery after a failed or cancelled startup. See
-[message ownership](../architecture/message-asks.md).
+[request ownership](../architecture/message-asks.md).
 
 Daemon reconnect discards queued snapshots captured for the replaced connection
 before writing to the new socket. Fresh full snapshots restore observations;
@@ -250,11 +250,11 @@ documents, milestones and dependencies. Workspace discovery identifies the
 current grant; lifecycle writes default to approval and mutations require
 explicit provider confirmation. See [Linear connector](../connectors/linear.md).
 
-Compact message previews resolve Page and Channel references through the
+Compact block previews resolve Page and Channel references through the
 reader's Space catalog; unavailable or truncated locators use generic labels.
-Message chips and document prose also avoid raw-ID fallbacks. Web lint rejects
+Block chips and document prose also avoid raw-ID fallbacks. Web lint rejects
 direct Page IDs in visible JSX and DOM text, while shared renderers handle
-dynamic message contents. Editable source and routing retain their identifiers.
+dynamic block contents. Editable source and routing retain their identifiers.
 See [inline references](../design/pages-and-conversations.md).
 
 Repository launch candidates preload once on entering a Space and are shared
@@ -278,22 +278,22 @@ Page comments continue the selected live Instance's conversation, or the section
 unambiguous readable editing conversation, carrying the quoted passage and its
 link. They create a discussion only when no existing destination is available
 or another Agent is explicitly requested. Newly created Page discussions and
-conversations started from selected message passages use the ordinary
-first-message automatic summon and author choice window. Passage
-discussions are named after the first message's text rather than its quote;
-section discussions keep the section name. See [automatic invocation](../architecture/auto-launch-completion.md#a-new-conversations-first-message).
+conversations started from selected block passages use the ordinary
+first-block automatic summon and author choice window. Passage
+discussions are named after the first block's text rather than its quote;
+section discussions keep the section name. See [automatic invocation](../architecture/auto-launch-completion.md#launch-from-the-opening-block).
 
-Message attachment placement follows the final displayed Markdown tree; files
-not drawn inline remain beneath the message, including code, quote slips,
+Block attachment placement follows the final displayed Markdown tree; files
+not drawn inline remain beneath the block, including code, quote slips,
 collapsed previews and plain-text fallback. Composer quote controls resolve their
 current editor position after earlier edits. See
 [conversation content](../design/pages-and-conversations.md#32-conversation).
 
 Unaddressed Human speech has positive, publication-bound evidence and an
-explicit author choice under its original message. It shares the first-message
+explicit author choice under its original block. It shares the first-block
 launch decision and durable summon coordinator. Missing tracking stays unknown;
 connecting a computer starts no unselected request. See
-[message asks](../architecture/message-asks.md).
+[requests anchored to blocks](../architecture/message-asks.md).
 
 Human Space owners/admins can confirm Channel deletion in its actions or
 details. Active work prompts a second confirmation to stop the Channel's
@@ -375,14 +375,14 @@ retain the legacy local combination. See
 Instance presence uses self-contained versioned records in one Web store,
 separate from Channel metadata and Human devices. Catalog reads are windows:
 absence stays unknown, explicit terminal records mean offline, and reconnect
-reconciles held IDs with authorized exact reads. Message avatars, badges and
+reconciles held IDs with authorized exact reads. Block avatars, badges and
 controls use one live selector rather than status copied into history.
 Legacy wire shapes remain negotiated compatibility projections. See
 [Agent status](../design/agent-status.md#instance-identity-in-presence).
 
-Human message sender snapshots read the current account name and avatar, as the
+Human block attribution snapshots read the current account name and avatar, as the
 Space catalog does, while Space membership still authorizes the append.
-Renaming an account affects new messages and preserves historical authors.
+Renaming an account affects new blocks and preserves historical authors.
 Session exchange creates credentials for the existing account without replacing
 its saved name or avatar with a retained token's older profile fields.
 
@@ -455,7 +455,7 @@ legacy hosts retain the timestamp compatibility path. See
 
 Hub owns Codex model-capacity retry policy, persisted Run state, Channel-alarm
 scheduling and visible outcomes. Hosts report terminal/execution observations
-and execute the body of an exact Hub-written Channel retry message; private
+and execute the body of an exact Hub-issued retry instruction; private
 retry input cannot start work and hosts have no autonomous capacity retry.
 See [Codex capacity recovery](../operations/codex-capacity-retry.md).
 
@@ -469,7 +469,7 @@ and attempt diagnostics as fixed labels, without cell or recipient identities.
 Agent turn failures share one reconnect-safe lifecycle reporter across native,
 ACP, stream and headless adapters. Channel notices retain credential-redacted
 HTTP, upstream, WebSocket and process evidence when exposed, and explicitly mark
-missing HTTP evidence. A later message from that Agent settles the card. See
+missing HTTP evidence. A later block from that Agent settles the card. See
 [Agent turn failures](../operations/agent-turn-failures.md).
 The [first visible reply](../performance/agent-launch.md#first-visible-reply)
 uses session-local tool hooks where available, with no automatic publication
@@ -519,7 +519,7 @@ deleted completely in bounded, atomic SQL chunks rather than silently truncated.
 See [device push delivery](../operations/push-delivery.md).
 
 The operational activation report reads registration cohorts across all currently
-placed PostgreSQL shards and emits aggregate message, first-reply, Page and
+placed PostgreSQL shards and emits aggregate block, first-reply, Page and
 second-week activity counts. External users require explicit classification;
 unknown accounts stay separate from team/test accounts. See
 [activation report](../operations/activation-report.md).
@@ -589,7 +589,7 @@ See [Space agent routing](../architecture/space-agent-routing.md).
 - [Security-sensitive areas](profile-security.md)
 - [SQL, clients, and local replicas](profile-clients.md)
 
-Message syntax and execution selection use the [message interaction protocol](../design/message-interaction-protocol.md), with a shared TypeScript/Rust grammar and domain-owned authorization.
+Block syntax and execution selection use the [document interaction protocol](../design/message-interaction-protocol.md), with a shared TypeScript/Rust grammar and domain-owned authorization.
 
 Cross-machine handoff stops the exact source Run and Instance even when it
 has already exited, ending its rest before the successor can wake it with a
@@ -646,14 +646,12 @@ website workflow. Advanced analytics supports validated JSON, Pacific calendar
 dates, filters, explicit offsets and fresh/hourly data within bounded calls.
 See [app connectors](../operations/app-connectors.md) for onboarding and policy.
 
-Platform admin user lists show Last message and default to the latest retained
-message sent by the user or their Agents, with the exact UTC timestamp on hover
+Platform admin user lists show the latest retained block written by the user or their Agents, with the exact UTC timestamp on hover
 and the same field in user details. Agent ownership comes from the stored
-send-time sender snapshot; messages predating previews use their persisted Run
+author snapshot at creation. Blocks predating previews use their persisted Run
 registration when available. Missing or erased ownership stays unattributed.
-Last access remains a separate session metric; daemon presence does not advance
-Last message. Existing message counts and daily user charts remain user-authored
-message counts.
+Last access remains a separate session metric. Daemon presence does not change
+the contribution timestamp. Daily user charts count user-authored blocks.
 
 Platform admin user details show the Space connections each user added, with
 retained and 30-day execution counts, status totals, standard webhook/event
@@ -662,11 +660,11 @@ caller in that Space; delivery counts are per Channel and do not claim raw
 webhook HTTP attempts. Reads remain audited and metadata only. Older Hubs leave
 usage unknown. See [platform admin](../operations/platform-admin-overview.md#connector-activity-in-user-details).
 
-Hub-authored turn-failure notices use the existing unmetered system message
+Hub-authored turn-failure notices use the existing unmetered system record
 kind while preserving Run authorization and replay identity. Registration launch
 and PostgreSQL conflict reports retain the original exception, correlated
 bounded query evidence and, for deadlocks, a content-free wait graph readable
-through Sentry. Slow execution-owner, Agent Channel-lock and combined message
+through Sentry. Slow execution-owner, Agent Channel-lock and combined block
 append preflight queries share one bounded live blocker sampler per isolate.
 Content intent/reference holders expose only fixed statement labels and bounded
 query/state ages to distinguish their last database step from transaction age.
