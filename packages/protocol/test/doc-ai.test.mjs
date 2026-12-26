@@ -7,6 +7,7 @@ import {
   DOC_AI_TOOL_DEFINITIONS,
   HUB_ROUTES,
   WEB_PROXY_ROUTES,
+  buildWorkerDispatchSpec,
   classifyXMatrixAiFlowMode,
   docAiGatewaySigningPayload,
   hasXMatrixAiMention,
@@ -134,8 +135,32 @@ test("docAiGatewaySigningPayload formats canonical Ed25519 and HMAC strings", ()
   assert.equal(docAiGatewaySigningPayload({ ...base, scheme: "hmac" }), "1735000000\nPOST\n/v1/doc-ai/stream\nabcd");
   assert.ok(DOC_AI_TOOL_DEFINITIONS.some((t) => t.name === "page_patch_section"));
   assert.ok(DOC_AI_TOOL_DEFINITIONS.some((t) => t.name === "github_repo_read"));
+  assert.ok(DOC_AI_TOOL_DEFINITIONS.some((t) => t.name === "dispatch_worker"));
+  assert.equal(DOC_AI_SETUP_TOOL_NAMES.has("dispatch_worker"), false);
   assert.deepEqual([...DOC_AI_SETUP_TOOL_NAMES].sort(), ["settings_request_card", "space_inspect_status"]);
   assert.deepEqual(DOC_AI_SETUP_TOOL_DEFINITIONS.map((t) => t.name).sort(), ["settings_request_card", "space_inspect_status"]);
+  const validSpec = buildWorkerDispatchSpec({
+    harness: "Codex",
+    machine: "workstation-1",
+    repo: "LambdaLabsHQ/xmatrix",
+    prompt: "Fix failing test in hub",
+  });
+  assert.equal(typeof validSpec, "object");
+  assert.equal(validSpec.declarationLine, "@codex machine:workstation-1 repo:LambdaLabsHQ/xmatrix");
+  assert.equal(validSpec.body, "@codex machine:workstation-1 repo:LambdaLabsHQ/xmatrix\nFix failing test in hub");
+  const neutralized = buildWorkerDispatchSpec({
+    harness: "codex",
+    prompt: "Check why @claude and @xmatrix failed (email foo@bar.com, code `@grok`)",
+  });
+  assert.equal(typeof neutralized, "object");
+  assert.equal(
+    neutralized.body,
+    "@codex\nCheck why `@claude` and `@xmatrix` failed (email foo@bar.com, code `@grok`)",
+  );
+  assert.equal(typeof buildWorkerDispatchSpec({ harness: "xmatrix", prompt: "loop" }), "string");
+  assert.equal(typeof buildWorkerDispatchSpec({ harness: "xmatrix-ai", prompt: "loop" }), "string");
+  assert.equal(typeof buildWorkerDispatchSpec({ harness: "codex @claude", prompt: "inject" }), "string");
+  assert.equal(typeof buildWorkerDispatchSpec({ harness: "codex", repo: "bad repo", prompt: "x" }), "string");
   assert.equal(parseDocAiTurnRequest({ prompt: "setup github", taskKind: "setup_guide" })?.taskKind, "setup_guide");
   assert.equal(hasXMatrixAiMention("@xmatrix help"), true);
   assert.equal(hasXMatrixAiMention("`@xmatrix`"), false);

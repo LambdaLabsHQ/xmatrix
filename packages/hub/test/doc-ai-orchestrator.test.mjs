@@ -1245,3 +1245,150 @@ test("zero-Worker ordinary Flow past sequence 5 still routes to front-desk guida
   });
   assert.equal(askInserts, 0);
 });
+
+test("dispatch_worker enforces setup_guide isolation, checks online workers, neutralizes prompt mentions, and deduplicates retries", async () => {
+  const appended = [];
+  const launches = [];
+  const baseCtx = {
+    env: {},
+    spaceId: "sp-1",
+    authUser: { id: "u-1", email: "u@example.com", name: "Daniel" },
+    activeChannelId: "ch-1",
+    sourceMessageId: "m-req-1",
+  };
+
+  // 1. Hard-rejected in setup_guide tool allowlist (0 appends, 0 launches).
+  const setupExec = createHubDocAiToolExecutor({
+    ...baseCtx,
+    allowedToolNames: DOC_AI_SETUP_TOOL_NAMES,
+    workerDispatchPort: {
+      channelInSpace: async () => true,
+      listWorkers: async () => [{ displayName: "codex", harness: "codex", machineId: "m1", machineName: "srv1", state: "enabled", online: true, signedOut: false, routingReady: true }],
+      appendMessage: async () => { appended.push("setup"); return new Response("{}", { status: 200 }); },
+      launchMessage: async () => { launches.push("setup"); return { selectionCount: 1 }; },
+    },
+  });
+  const blocked = await setupExec("dispatch_worker", { prompt: "Refactor auth" });
+  assert.equal(blocked.ok, false);
+  assert.match(blocked.content, /tool_not_allowed/u);
+  assert.equal(appended.length, 0);
+  assert.equal(launches.length, 0);
+
+  // 2. Zero enabled workers or offline-only workers return structured non-dispatch without posting dead summons.
+  for (const [workers, expectedCode] of [
+    [[], "no_workers_available"],
+    [[{ displayName: "codex", harness: "codex", machineId: "m1", machineName: "srv1", state: "enabled", online: false, signedOut: false, routingReady: false }], "workers_offline"],
+  ]) {
+    const exec = createHubDocAiToolExecutor({
+      ...baseCtx,
+      workerDispatchPort: {
+        channelInSpace: async () => true,
+        listWorkers: async () => workers,
+        appendMessage: async () => { appended.push("unexpected"); return new Response("{}", { status: 200 }); },
+        launchMessage: async () => { launches.push("unexpected"); return { selectionCount: 1 }; },
+      },
+    });
+    const res = await exec("dispatch_worker", { prompt: "Fix CI" });
+    assert.equal(res.ok, true);
+    const parsed = JSON.parse(res.content);
+    assert.equal(parsed.dispatched, false);
+    assert.equal(parsed.code, expectedCode);
+  }
+  assert.equal(appended.length, 0);
+
+  // 3. Rejects self-recursion (@xmatrix) and out-of-Space channels.
+  const onlineWorkers = [
+    { displayName: "codex", harness: "codex", machineId: "m1", machineName: "srv1", state: "enabled", online: true, signedOut: false, routingReady: true },
+    { displayName: "claude", harness: "claude", machineId: "m2", machineName: "srv2", state: "enabled", online: true, signedOut: false, routingReady: true },
+  ];
+  const seenMessages = new Map();
+  const settledOutcomes = new Map();
+  let actualRunsStarted = 0;
+  const liveExec = createHubDocAiToolExecutor({
+    ...baseCtx,
+    workerDispatchPort: {
+      channelInSpace: async () => true,
+      listWorkers: async () => onlineWorkers,
+      appendMessage: async (_env, _ch, cmd) => {
+        if (seenMessages.has(cmd.messageId)) {
+          return Response.json({ messageId: cmd.messageId, sequence: seenMessages.get(cmd.messageId), reused: true });
+        }
+        const seq = seenMessages.size + 1;
+        seenMessages.set(cmd.messageId, seq);
+        appended.push(cmd);
+        return Response.json({ messageId: cmd.messageId, sequence: seq, reused: false });
+      },
+      launchMessage: async (inp) => {
+        launches.push(inp);
+        const existing = settledOutcomes.get(inp.messageId);
+        if (existing) return existing;
+        const rejectRun = inp.body.includes("trigger-reject");
+        const outcome = rejectRun
+          ? { launchedCount: 0, rejected: [{ code: "registration_daemon_offline", sourceMention: inp.declarationLine }] }
+          : { launchedCount: 1 };
+        if (!rejectRun) actualRunsStarted += 1;
+        settledOutcomes.set(inp.messageId, outcome);
+        return outcome;
+      },
+    },
+  });
+  const selfLoop = await liveExec("dispatch_worker", { harness: "xmatrix", prompt: "loop" });
+  assert.equal(selfLoop.ok, false);
+  assert.match(selfLoop.content, /invalid_args/u);
+
+  // 4. Online dispatch passes top-level launch:true, neutralizes prompt mentions, and deduplicates HTTP 200 reused retries.
+  const first = await liveExec("dispatch_worker", {
+    harness: "codex",
+    repo: "LambdaLabsHQ/xmatrix",
+    prompt: "Investigate why @claude and @xmatrix failed on PR #42",
+  });
+  assert.equal(first.ok, true);
+  const firstData = JSON.parse(first.content);
+  assert.equal(firstData.dispatched, true);
+  assert.equal(firstData.launchedCount, 1);
+  assert.equal(firstData.harness, "codex");
+  assert.equal(firstData.declarationLine, "@codex repo:LambdaLabsHQ/xmatrix");
+  assert.equal(appended.length, 1);
+  assert.equal(appended[0].launch, true);
+  assert.equal(appended[0].residual?.launch, undefined);
+  assert.equal(appended[0].body, "@codex repo:LambdaLabsHQ/xmatrix\nInvestigate why `@claude` and `@xmatrix` failed on PR #42");
+  assert.equal(actualRunsStarted, 1);
+
+  // 4b. Retry after successful launch returns HTTP 200 { reused: true } -> deduplicated:true, dispatched:true, 0 duplicate Runs.
+  const retrySuccess = await liveExec("dispatch_worker", {
+    harness: "codex",
+    repo: "LambdaLabsHQ/xmatrix",
+    prompt: "Investigate why @claude and @xmatrix failed on PR #42",
+  });
+  assert.equal(retrySuccess.ok, true);
+  const retrySuccessData = JSON.parse(retrySuccess.content);
+  assert.equal(retrySuccessData.deduplicated, true);
+  assert.equal(retrySuccessData.dispatched, true);
+  assert.equal(retrySuccessData.launchedCount, 1);
+  assert.equal(appended.length, 1);
+  assert.equal(actualRunsStarted, 1);
+
+  // 5. Rejected launch (0 actual Runs) reports dispatched:false + rejection reason, AND retry after rejection stays dispatched:false.
+  const rejectedFirst = await liveExec("dispatch_worker", {
+    harness: "codex",
+    prompt: "trigger-reject on offline daemon",
+  });
+  assert.equal(rejectedFirst.ok, true);
+  const rejectedFirstData = JSON.parse(rejectedFirst.content);
+  assert.equal(rejectedFirstData.dispatched, false);
+  assert.equal(rejectedFirstData.launchedCount, 0);
+  assert.equal(rejectedFirstData.rejected[0].code, "registration_daemon_offline");
+  assert.equal(actualRunsStarted, 1);
+
+  const rejectedRetry = await liveExec("dispatch_worker", {
+    harness: "codex",
+    prompt: "trigger-reject on offline daemon",
+  });
+  assert.equal(rejectedRetry.ok, true);
+  const rejectedRetryData = JSON.parse(rejectedRetry.content);
+  assert.equal(rejectedRetryData.deduplicated, true);
+  assert.equal(rejectedRetryData.dispatched, false);
+  assert.equal(rejectedRetryData.launchedCount, 0);
+  assert.equal(rejectedRetryData.rejected[0].code, "registration_daemon_offline");
+  assert.equal(actualRunsStarted, 1);
+});

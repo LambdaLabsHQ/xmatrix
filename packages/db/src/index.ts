@@ -418,6 +418,8 @@ export {
   alignMessageSummonDispatches,
   claimDueMessageSummonDispatches,
   countMessageSummonDispatches,
+  summarizeMessageSummonDispatches,
+  type MessageSummonDispatchSummary,
   extractOrderedSummonSpans,
   insertMessageSummonDispatchesInTx,
   normalizeSummonKey,
