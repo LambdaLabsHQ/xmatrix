@@ -938,7 +938,10 @@ cases plus a complete hit, pending bundle and cold open for each shape.
 For hits, check the first active frame even if it contains no rows. Check
 the reported path, first painted body, Memory and edit visibility, movement
 above one pixel, disappearing rows, overlap and duplicate initial reads.
-Separate older-page and cursor reads. Each completed visit requires one
+Separate older-page and cursor reads. The empty older page returns only
+Channel and Space identity in its bundle. Even if a reference build reads
+it before the first paint, only the initial response can supply the tail's
+Memory and edit card. Each completed visit requires one
 `visibleMs` report and permits at most one `waitingMs` checkpoint in either
 order. The probe logs both alongside message readiness and the measured
 first paint. Only the measured paint determines the elapsed-time check.
