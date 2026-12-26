@@ -1,4 +1,4 @@
-import type { QueryFunctionContext } from "@tanstack/react-query";
+import { isCancelledError, QueryObserver, type QueryClient, type QueryFunctionContext } from "@tanstack/react-query";
 import { untilCallerAborts } from "@/lib/query/caller-abort";
 import { flowLayoutRetention } from "@/lib/query/flow-layout-retention";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
@@ -24,6 +24,27 @@ export function pageRevisionQuery(
   };
 }
 
+/** A nested fetchQuery alone does not count as a reader when the last
+ * mounted card unmounts. Subscribe for the body read without starting a
+ * second fetch or changing how the shared document handles cancellation. */
+export async function readPageRevisionBody(
+  client: QueryClient, snapshot: ReturnType<typeof pageRevisionQuery>, signal: AbortSignal,
+): Promise<string> {
+  signal.throwIfAborted();
+  const release = new QueryObserver(client, { ...snapshot, enabled: false }).subscribe(() => {});
+  // Other prefetch callers can still be waiting after this reader leaves.
+  const shared = client.fetchQuery(snapshot).finally(release);
+  try {
+    const page = await untilCallerAborts(shared, signal);
+    return page.body;
+  } catch (error) {
+    // A cancellation belongs to the document. Forwarding Query's internal
+    // revert to the independent body query leaves it fetching indefinitely.
+    if (isCancelledError(error)) throw new DOMException("Revision read cancelled", "AbortError");
+    throw error;
+  }
+}
+
 export function pageRecentDiffBaselinePrefetchOptions(
   userId: string | null, spaceId: string, pageId: string, token: string, revision: number,
 ) {
@@ -41,10 +62,10 @@ export function pageRecentDiffBaselinePrefetchOptions(
       if (cached !== null) return cached;
       // A card may have started its read during the IndexedDB lookup, or it
       // may mount while this read is pending. QueryClient owns both orders.
-      const page = await untilCallerAborts(client.fetchQuery(snapshot), signal);
+      const body = await readPageRevisionBody(client, snapshot, signal);
       signal.throwIfAborted();
-      void writeCachedPageRevisionBody(userId, spaceId, pageId, revision, page.body);
-      return page.body;
+      void writeCachedPageRevisionBody(userId, spaceId, pageId, revision, body);
+      return body;
     },
   };
 }
