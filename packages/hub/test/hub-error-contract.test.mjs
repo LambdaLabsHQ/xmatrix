@@ -338,6 +338,46 @@ test("Hub test pool, resource planner, and Linux host slot locks honor concurren
   cpuPressure = 4;
   assert.equal((await pendingCpu).length, 2);
 
+  // Readiness gating (`isTaskReady`, `effectiveFloor`, `readySignals`): non-ready
+  // Workerd tasks wait while ready tasks start immediately under the reduced floor,
+  // then wake as soon as the signal resolves; a signal rejection fails fast.
+  const pGated = makePool({ taskMs: 25 });
+  let workerdReady = false;
+  let resolveSignal;
+  const readySignal = new Promise((resolve) => { resolveSignal = resolve; });
+  const gatedTasks = [
+    { id: "workerd-1", requiresWorkerd: true },
+    { id: "pure-1", requiresWorkerd: false },
+    { id: "pure-2", requiresWorkerd: false },
+    { id: "workerd-2", requiresWorkerd: true },
+  ];
+  const gatedRun = runAdaptivePool(gatedTasks, {
+    ...pGated.options,
+    floor: 3,
+    max: 3,
+    isTaskReady: (task) => !task.requiresWorkerd || workerdReady,
+    effectiveFloor: () => (workerdReady ? 3 : 2),
+    readySignals: [readySignal],
+  });
+  await delay(10);
+  assert.deepEqual(pGated.state.started.map((task) => task.id), ["pure-1", "pure-2"]);
+  workerdReady = true;
+  resolveSignal();
+  assert.equal((await gatedRun).length, 4);
+  assert.equal(pGated.state.peak, 3);
+
+  const pSignalFail = makePool();
+  await assert.rejects(
+    runAdaptivePool([{ id: "blocked", requiresWorkerd: true }], {
+      ...pSignalFail.options,
+      floor: 2,
+      max: 2,
+      isTaskReady: () => false,
+      readySignals: [Promise.reject(new Error("workerd prebundle failed"))],
+    }),
+    /workerd prebundle failed/u,
+  );
+
   // Host slots (Linux flock + /proc)
   const tempDir = () => mkdtempSync(path.join(os.tmpdir(), "xmatrix-hub-slots-"));
   assert.throws(() => tryAcquireHubSlot({ batchId: "../escape", count: 1, directory: tempDir() }), /Invalid Hub task batch id/u);
