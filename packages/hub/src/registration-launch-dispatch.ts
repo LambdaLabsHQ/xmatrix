@@ -1,4 +1,4 @@
-import { listPendingAgentInboxWakes } from "./agent-inbox";
+import { inboxWakePrompt, listPendingAgentInboxWakes } from "./agent-inbox";
 import { updateAgentProblem } from "./agent-problem-notice";
 import { recordCommandResult } from "./command-result";
 import { deliverTargetedAgentWorkMessage } from "./channel-messages";
@@ -9,7 +9,7 @@ import { registrationRepositoryCatalog } from "./registration-repository-catalog
 import { registrationLaunchContextReader, registrationLaunchPreviewContextReader } from "./registration-launch-context";
 import { START_INTENT_DECLINED, registrationLaunchChooser } from "./registration-launch-choice";
 import {
-  AGENT_INBOX_INSTRUCTIONS, asOpaqueErrorCode, REGISTRATION_PREPARATION_REJECTION_CODES, addressesInstance,
+  AGENT_INBOX_INSTRUCTIONS, QUESTIONNAIRE_ANSWER_WAKE_KIND, asOpaqueErrorCode, REGISTRATION_PREPARATION_REJECTION_CODES, addressesInstance,
   digestCanonicalCloneCborV1, existingInstanceMentionScanner, filterOperationalMentions, formatAutoLaunchMention, isAutoSummonCandidateBody,
   type AutoLaunchTags, type ChannelStandbyCollaboratorHint, type HarnessTooOld, type LaunchReusePolicy, type MachineAgents,
   type OfflineMachine, type QuotaExhausted, type QuotaRetryRegistration, type SpaceAgentRegistrationKey,
@@ -374,9 +374,10 @@ async function newestMessageFor(env: Env, input: { channelId: string; instanceId
   const { placement } = await channelLaunchRepository({ database, directory, commandId, channelId: input.channelId });
   const repository = new PostgresMessageRepository(database);
   const scope = { requestId: commandId, spaceId: placement.spaceId, principal: { kind: "user" as const, id: input.ownerUserId }, channelId: input.channelId };
-  if (input.awaitingMessageId?.startsWith(AGENT_INBOX_INSTRUCTIONS.idPrefix)) {
+  if (input.awaitingMessageId?.startsWith(AGENT_INBOX_INSTRUCTIONS.idPrefix) ||
+      input.awaitingMessageId?.startsWith(`${QUESTIONNAIRE_ANSWER_WAKE_KIND}:`)) {
     const entry = (await listPendingAgentInboxWakes(env, { ...scope, placement, instanceId: input.instanceId, inboxId: input.awaitingMessageId }, { database }))[0];
-    return entry ? { messageId: entry.inboxId, body: entry.body, entityVersion: 1 } : undefined;
+    return entry ? { messageId: entry.inboxId, body: inboxWakePrompt(entry), entityVersion: 1 } : undefined;
   }
   if (input.awaitingMessageId) {
     const prompt = machineWakePrompt((await repository.history({ ...scope, messageId: input.awaitingMessageId, limit: 1 })).messages, input);

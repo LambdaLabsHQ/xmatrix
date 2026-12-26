@@ -11,6 +11,7 @@ import {
   AGENT_INBOX_FRAME_CAPABILITY,
   type AgentInstanceServerMessage,
 } from "@xmatrix/protocol/connections/agent-instance";
+import { questionnaireResumePrompt } from "../questionnaire-answer";
 import { omitUndefined } from "./relay-socket-port-shared";
 
 type InboxFrame = Extract<AgentInstanceServerMessage, { type: "agent_inbox_wake" }>;
@@ -36,6 +37,13 @@ export function inboxDelivery(
 ): AgentInstanceServerMessage | undefined {
   const { channelId, inboxId: messageId, payload, wakeKind } = wake;
   if (wakeKind === QUESTIONNAIRE_ANSWER_WAKE_KIND && isQuestionnaireAnswerMetadata(payload)) {
+    // Reuse the inbox id for the initial prompt and replay. CLI echo
+    // suppression acknowledges it once, without answering another RPC.
+    if (payload.parkedRunId !== undefined && payload.parkedRunId !== recipient?.run.runId) {
+      const body = questionnaireResumePrompt(payload);
+      return { type: "channel_message_received", ackRequired: true, prompt: body,
+        message: { channelId, messageId, from: system, body, sentAt: new Date().toISOString() } };
+    }
     if (capabilities?.includes(AGENT_INBOX_FRAME_CAPABILITY)) return wake;
     return {
       type: "channel_message_received",

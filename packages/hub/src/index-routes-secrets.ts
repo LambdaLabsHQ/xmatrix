@@ -6,7 +6,8 @@ import type { AgentRunPrincipal, AuthUser } from "./auth";
 import { markCardAnswered } from "./channel-messages";
 import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
 import { hubRouter, PRIVATE_NO_STORE, readBoundedJsonObject, waitUntilOrAwait, type HubContext } from "./route-helpers";
-import { secretAccessRequestAppend, secretRequestAppend } from "./secret-request-card";
+import { deliverAgentInboxWakeOrResume } from "./agent-inbox";
+import { secretAccessRequestAppend, secretCardProof, secretRequestAppend } from "./secret-request-card";
 import { appendHubCard } from "./settings-card";
 import { admissionSettingsDomain } from "./settings-domain-admission";
 import { SettingWriteRefused } from "./settings-registry";
@@ -201,7 +202,9 @@ export function registerSecretRoutes(app: Hono<{ Bindings: Env }>): void {
     const input = await body(c);
     const access = parseSecretAccessRequestCard(input);
     if (access) {
-      const changed = await repo(c).makeAutomatic({ userId: user.id, ...access });
+      const { wake, ...changed } = await repo(c).makeAutomatic({ userId: user.id, ...access,
+        card: secretCardProof(input.messageId, access) });
+      if (wake) await waitUntilOrAwait(c, deliverAgentInboxWakeOrResume(c.env, wake));
       if (typeof input.messageId === "string" && input.messageId.startsWith("secret-access-request:")) {
         await finishSecretCard(c, access.channelId, input.messageId, user.id);
       }
@@ -209,10 +212,12 @@ export function registerSecretRoutes(app: Hono<{ Bindings: Env }>): void {
     }
     const card = parseSecretRequestCard(input);
     if (!card) throw new SpaceSecretError("invalid_request", 400, "Invalid secret request");
-    const approved = await repo(c).approve({
+    const { wake, ...approved } = await repo(c).approve({
+      card: secretCardProof(input.messageId, card),
       userId: user.id, runId: card.runId, channelId: card.channelId, secretRef: card.secretRef,
       ...change({ ...input, envName: input.envName ?? card.envName }),
     });
+    if (wake) await waitUntilOrAwait(c, deliverAgentInboxWakeOrResume(c.env, wake));
     if (typeof input.messageId === "string" && input.messageId.startsWith("secret-request:")) {
       await finishSecretCard(c, card.channelId, input.messageId, user.id);
     }
