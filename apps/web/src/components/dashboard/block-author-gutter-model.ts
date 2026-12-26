@@ -1,4 +1,4 @@
-import { faceOfSender, type FaceOf, type MessageSender } from "@xmatrix/protocol";
+import { faceOfSender, type ChannelMessage, type FaceOf, type MessageSender } from "@xmatrix/protocol";
 import { formatInstant, formatLocalClock } from "./time-display";
 
 const MAX_GUTTER_AVATARS = 3;
@@ -19,14 +19,15 @@ interface GutterTimelineLike {
   readonly sentAt: string;
   readonly editedAt?: string;
   readonly editedBy?: MessageSender;
+  readonly paragraphCoauthors?: ChannelMessage["paragraphCoauthors"];
 }
 
-function editorAuthorEntry(editedBy: MessageSender, editedAt?: string): BlockAuthorEntry | null {
+function editorAuthorEntry(editedBy: Pick<MessageSender, "kind" | "label" | "userId" | "instanceId" | "identityId" | "registration" | "avatarUrl">, editedAt?: string): BlockAuthorEntry | null {
   const name = editedBy.label?.trim();
   if (!name) return null;
   const key = editedBy.kind === "agent"
     ? `agent:${editedBy.instanceId ?? editedBy.identityId ?? name}`
-    : `${editedBy.kind}:${editedBy.userId ?? editedBy.identityId ?? name}`;
+    : `${editedBy.kind}:${editedBy.userId || editedBy.identityId?.replace(/^user:/u, "") || name}`;
   return {
     key,
     name,
@@ -43,7 +44,7 @@ function timelineItemAuthorKey(item: Pick<GutterTimelineLike, "author" | "sender
   if (item.senderKind === "app") {
     return `app:${item.senderId ?? item.author}`;
   }
-  return `${item.senderKind ?? "user"}:${item.senderId ?? item.author}`;
+  return `${item.senderKind ?? "user"}:${item.senderId?.replace(/^user:/u, "") || item.author}`;
 }
 
 /** Deduplicates authors while keeping their first-appearance order. */
@@ -80,10 +81,14 @@ export function blockAuthorsOfItems(items: readonly GutterTimelineLike[]): Block
         key: timelineItemAuthorKey(item),
         name: item.author,
         face: item.face,
-        timestamp: item.editedAt ?? item.sentAt,
+        timestamp: item.sentAt,
       });
     }
-    if (item.editedBy) {
+    for (const author of item.paragraphCoauthors ?? []) {
+      const entry = editorAuthorEntry(author.kind === "agent" ? { ...author, userId: "" } : author);
+      if (entry) entries.push(entry);
+    }
+    if (!item.paragraphCoauthors && item.editedBy) {
       const editor = editorAuthorEntry(item.editedBy, item.editedAt);
       if (editor) entries.push(editor);
     }

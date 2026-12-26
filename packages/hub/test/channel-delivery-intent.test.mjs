@@ -132,7 +132,9 @@ test("single ChannelMessage shape contract, live delivery parser bounds, and pre
   assert.match(human, /type: "channel_message_received";\s*\n\s*message: ChannelMessage;/u);
   for (const f of declaredFields(agent, "interface AgentChannelDelivery {")) if (f !== "message") assert.equal(MESSAGE_FIELDS.has(f), false, f);
 
+  const paragraphCoauthors = [{ kind: "user", userId: "editor-2", label: "Second writer" }];
   const fullRecalled = channelMessage({
+    paragraphCoauthors,
     ...BASE, messageId: "m-1", channelId: "ch-1", position: "00000000000000000011", parentMessageId: "mp", afterMessageId: "m0", entityVersion: 2, bodyHash: "a".repeat(64),
     replyToMessageId: "m0", replyTo: { messageId: "m0", author: "L", body: "q" }, attachments: [{ id: "a1", name: "s.png" }], appMentions: [{ token: "@a", appId: "a", appName: "A", status: "available" }],
     metadata: { xmatrixSystemNotice: true }, mentionReadStatuses: [{ targetId: "u:1", targetKind: "user", label: "Y", status: "unread" }],
@@ -142,13 +144,14 @@ test("single ChannelMessage shape contract, live delivery parser bounds, and pre
   });
   assert.deepEqual([fullRecalled.bodyHash, fullRecalled.editStart, fullRecalled.previousBody], [undefined, undefined, undefined]);
   const published = channelMessage({
-    ...fullRecalled, recalledAt: undefined, recalledBy: undefined, editStart: 0, previousBody: "old", entityVersion: 2, bodyHash: "a".repeat(64),
+    ...fullRecalled, paragraphCoauthors, recalledAt: undefined, recalledBy: undefined, editStart: 0, previousBody: "old", entityVersion: 2, bodyHash: "a".repeat(64),
     annotations: [
       { namespace: "xmatrix.questionnaire", authorUserId: "system:xmatrix", payload: { state: "answered", answers: { b: ["main"] } } },
       { id: "xmatrix.command-result:m-1:c", namespace: "xmatrix.command-result", authorUserId: "system:xmatrix", payload: { controls: [{ kind: "effort", target: "c:1", status: "switched", selected: "max" }] } },
     ],
   });
-  const deleted = channelMessage({ ...fullRecalled, body: "", recalledAt: undefined, recalledBy: undefined, deletedAt: BASE.sentAt, entityVersion: 3, bodyHash: "a".repeat(64) });
+  const deleted = channelMessage({ ...fullRecalled, paragraphCoauthors, body: "", recalledAt: undefined, recalledBy: undefined, deletedAt: BASE.sentAt, entityVersion: 3, bodyHash: "a".repeat(64) });
+  assert.deepEqual([published.paragraphCoauthors, fullRecalled.paragraphCoauthors, deleted.paragraphCoauthors], [paragraphCoauthors, undefined, undefined]);
   assert.deepEqual([...new Set([...Object.keys(fullRecalled), ...Object.keys(published), ...Object.keys(deleted)])].sort(), [...MESSAGE_FIELDS].sort());
   const hFrame = humanChannelDeliveryFrame({ ...BASE, recipientUserIds: ["u1"], clientMessageId: "c1" });
   assert.deepEqual(Object.keys(hFrame).sort(), ["clientMessageId", "message", "type"]);

@@ -101,7 +101,13 @@ pub fn project_product_message_json(input_json : String) -> String {
     match payload {
       Some(p) =>
         match obj_get_obj(p, "residual") {
-          Some(res) =>
+          Some(res) => {
+            if !is_deleted {
+              match obj_get_arr(res, "paragraphCoauthors") {
+                Some(authors) => out.set("paragraphCoauthors", json_arr(authors))
+                None => ()
+              }
+            }
             match obj_get_num(res, "editStart") {
               Some(es) =>
                 if is_nonneg_safe_int(es) &&
@@ -110,6 +116,7 @@ pub fn project_product_message_json(input_json : String) -> String {
                 }
               None => ()
             }
+          }
           None => ()
         }
       None => ()
@@ -138,6 +145,11 @@ pub fn project_product_message_json(input_json : String) -> String {
       }
       if obj_has_key(p, "residual") {
         match p.get("residual") {
+          Some(Object(res)) if (is_recalled || is_deleted) && res.contains("paragraphCoauthors") => {
+            let visible = copy_obj_map(res)
+            visible.remove("paragraphCoauthors")
+            out.set("messageResidual", json_obj(visible))
+          }
           Some(v) => out.set("messageResidual", v)
           None => ()
         }
