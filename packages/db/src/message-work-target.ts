@@ -3,6 +3,7 @@ import {
   TERMINAL_RUN_STATUS_SQL,
   canonicalMentionToken,
   filterOperationalMentions,
+  hasXMatrixAiMention,
   isMentionAddressStart,
   mentionAddressTokens,
   scanMentionAddresses,
@@ -176,6 +177,9 @@ export async function resolveMessageWorkTarget(
   const bareMention = await classifyBareMentions(transaction, input);
   if (bareMention === "agent") return { mode: "bypass" };
   if (bareMention === "human") return { mode: "none", targetInstanceId: null };
+  if (input.senderKind === "user" && hasXMatrixAiMention(input.body)) {
+    return { mode: "none", targetInstanceId: null };
+  }
 
   const peers = await transaction.query<QueryResultRow>({
     name: "message_work_target_peer_v1",
