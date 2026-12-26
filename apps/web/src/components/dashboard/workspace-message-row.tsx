@@ -715,8 +715,9 @@ function canRenderFastRestingProseRow(
 ): boolean {
   const m = props.message;
   const displayBody = normalizeMessageBodyForDisplay(m.body, m.senderKind);
+  const { hasPageEdits: _ignoredPageEdits, ...proseSharedFlags } = sharedFastRowFlags(props, blockStreamEntry, cursorAssignment);
   return wvm.wvmCanRenderFastRestingProseRow({
-    ...sharedFastRowFlags(props, blockStreamEntry, cursorAssignment),
+    ...proseSharedFlags,
     isJoined: Boolean(props.isJoined),
     liveEditActive: Boolean(props.liveEditActive),
     liveEditFocused: Boolean(props.liveEditFocused),
@@ -1142,6 +1143,9 @@ function FastRestingProseMessageRow({
                 </div>
             </div>
           </div>
+          {props.pageEdits?.length && props.channel ? (
+            <PageEditCards edits={props.pageEdits} channelId={props.channel.id} messageId={messageId} />
+          ) : null}
           {message.ownedConnectorGroups?.length && props.renderConnectorGroup ? (
             <FlowUnplacedEmbeddedCards
               connectorGroups={message.ownedConnectorGroups}

@@ -451,21 +451,25 @@ export const PageReferenceChip = memo(function PageReferenceChip({
   const title = sanitizePageChipTitle(currentPage?.title ?? summary?.title);
   const section = useMemo(() => {
     if (!span.blockId) return null;
+    const summaryTitle = summary?.sections?.[span.blockId];
+    if (!previewRequested && summaryTitle) {
+      return { title: summaryTitle, body: "" };
+    }
     if (currentPage) {
       const block = pageBlocks(currentPage.body).find((candidate) => candidate.id === span.blockId);
       return {
-        title: block?.title.trim() || summary?.sections?.[span.blockId] || "Section",
-        body: block
+        title: block?.title.trim() || summaryTitle || "Section",
+        body: previewRequested && block
           ? currentPage.body.slice(block.start, block.end).split("\n").slice(1).join(" ").replace(/\s+/gu, " ").trim()
           : "",
       };
     }
     return {
-      title: summary?.sections?.[span.blockId] || "Section",
+      title: summaryTitle || "Section",
       body: "",
     };
-  }, [currentPage, span.blockId, summary?.sections]);
-  const preview = section ? section.body : currentPage ? pageStatusLine(currentPage, "") : "";
+  }, [currentPage, previewRequested, span.blockId, summary?.sections]);
+  const preview = !previewRequested ? "" : section ? section.body : currentPage ? pageStatusLine(currentPage, "") : "";
   const revisionLabel = span.revision != null
     ? `r${span.revision}`
     : currentPage

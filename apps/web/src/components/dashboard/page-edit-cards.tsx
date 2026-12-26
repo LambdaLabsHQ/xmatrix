@@ -5,7 +5,7 @@ import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { readBundledPageEditsEntry } from "./channel-open-bundle-cache";
 import { ArrowUpRight, ChevronDown } from "lucide-react";
 import { memoryTransclusionRenderMode, type ChannelFrameDependency } from "@xmatrix/core-mbt";
-import { pageEditRuns, pageRichDiffBlocks, type PageMessageEdit, type PageRichDiffEntry } from "@xmatrix/protocol";
+import { pageEditRuns, type PageMessageEdit, type PageRichDiffEntry } from "@xmatrix/protocol";
 import { flowLayoutRetention } from "@/lib/query/flow-layout-retention";
 import { useAuth } from "@/lib/auth-context";
 import { useScopedEffect } from "@/lib/lifecycle/use-scope";
@@ -21,7 +21,8 @@ import {
   MemoryRichDiffBlock,
   MemoryRichDiffPreviewLine,
 } from "./memory-diff-lines";
-import { extractEditedMemorySlices, MAX_VISIBLE_EDIT_SLICES } from "./memory-slice-model";
+import { MAX_VISIBLE_EDIT_SLICES } from "./memory-slice-model";
+import { cachedEditedMemorySlices, cachedPageRichDiffBlocks } from "./page-diff-cache";
 import { sanitizePageChipTitle, usePageReferenceScope } from "./page-reference-chip";
 import {
   fetchVersionedMessagePageEdits, heldPageMessageEdits, initialPageEditsFromWiderScope,
@@ -235,23 +236,27 @@ function PageEditCard({ edit, channelId, spaceId, token, onOpen }: {
     }
     onOpen(blockId, focusTexts);
   }, [documentSessionPool, edit.pageId, latestPage, latestRevision, onOpen, pageDocumentKey, queryClient]);
-  const entries = useMemo<PageRichDiffEntry[] | null>(() => {
+  const entries = useMemo<readonly PageRichDiffEntry[] | null>(() => {
     // Before the first revision a page was empty.
     const page = (revision: number) => revision > 0 ? read.pages[revisions.indexOf(revision)] : EMPTY_REVISION;
+    if (runs.length === 1) {
+      const before = page(runs[0]!.from);
+      const after = page(runs[0]!.to);
+      if (before?.body === undefined || after?.body === undefined) return null;
+      return cachedPageRichDiffBlocks(queryClient, before.body, after.body);
+    }
     const changes: PageRichDiffEntry[] = [];
     for (const { from, to } of runs) {
       const before = page(from);
       const after = page(to);
       if (before?.body === undefined || after?.body === undefined) return null;
-      const diff = documentSessionPool
-        ? documentSessionPool.pool.getRevisionDiff(before, after, pageRichDiffBlocks)
-        : pageRichDiffBlocks(before.body, after.body);
+      const diff = cachedPageRichDiffBlocks(queryClient, before.body, after.body);
       for (const entry of diff) changes.push(entry);
     }
     return changes;
-  }, [documentSessionPool, read.pages, revisions, runs]);
+  }, [queryClient, read.pages, revisions, runs]);
   const cardKey = `${edit.messageId}:${edit.pageId}`;
-  const lastEntriesRef = useRef<{ readonly key: string; readonly entries: PageRichDiffEntry[] } | null>(null);
+  const lastEntriesRef = useRef<{ readonly key: string; readonly entries: readonly PageRichDiffEntry[] } | null>(null);
   if (entries?.length) {
     lastEntriesRef.current = { key: cardKey, entries };
   }
@@ -261,7 +266,7 @@ function PageEditCard({ edit, channelId, spaceId, token, onOpen }: {
       : null
   );
   const editedSlices = useMemo(
-    () => (displayEntries?.length ? extractEditedMemorySlices(displayEntries) : []),
+    () => (displayEntries?.length ? cachedEditedMemorySlices(displayEntries) : []),
     [displayEntries],
   );
   // Restoring a cached card can warm code and parsed text locally. Opening a

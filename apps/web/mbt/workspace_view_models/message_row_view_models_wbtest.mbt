@@ -357,7 +357,6 @@ fn base_fast_prose_input() -> WvmFastRestingProseInput {
     isJumpHighlighted: false,
     hasOpenReductionAnchors: false,
     hasReadingFocus: false,
-    hasPageEdits: false,
     hasMemoryEmbeds: false,
     hasLinkedMemory: false,
     hasInvocationActivity: false,
@@ -401,7 +400,7 @@ test "fast resting prose and github slip predicates" {
   assert_eq(wvm_can_render_fast_resting_prose_row({ ..b, isJoined: false }), false)
   assert_eq(wvm_can_render_fast_resting_prose_row({ ..b, liveEditActive: true }), false)
   assert_eq(wvm_can_render_fast_resting_prose_row({ ..b, waitsOnReader: true }), false)
-  assert_eq(wvm_can_render_fast_resting_prose_row({ ..b, hasPageEdits: true }), false)
+  assert_eq(wvm_can_render_fast_resting_prose_row({ ..b, hasMemoryEmbeds: true }), false)
   assert_eq(wvm_can_render_fast_resting_prose_row({ ..b, senderKind: "system" }), false)
   assert_eq(wvm_can_render_fast_resting_prose_row({ ..b, hasBlockingMessageFlags: true }), false)
 
