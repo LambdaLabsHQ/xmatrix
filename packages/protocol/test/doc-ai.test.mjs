@@ -101,6 +101,12 @@ test("parseDocAiGatewayEvent accepts whitelisted v2 SSE events and strips opaque
     arguments: { pageId: "p-1" },
   });
 
+  const signed = { ...toolCall, continuation: "eG1hdHJpeA==" };
+  assert.deepEqual(parseDocAiGatewayEvent("tool_call", { ...signed, rawTokens: 99 }), signed);
+  for (const continuation of [null, 12, "", "not base64", "a".repeat(32769)]) {
+    assert.equal(parseDocAiGatewayEvent("tool_call", { ...signed, continuation }), null);
+  }
+
   const donePayload = {
     requestId: "req-1",
     stopReason: "end_turn",

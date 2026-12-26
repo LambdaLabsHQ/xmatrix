@@ -187,12 +187,13 @@ test("prepareDocAiTurn executes multi-step tool loop, clamps credits, and finali
         assert.deepEqual(req.messages.map((msg) => msg.role), ["user"]);
         assert.match(req.messages[0].content, /"pageId":"p-1"/u);
         assert.ok(req.messages[0].content.endsWith("Update Intro"));
-        yield { type: "tool_call", id: "tc-1", name: "page_patch_section", arguments: { pageId: "p-1", sectionId: "intro", baseRevision: 3, body: "## Intro\nUpdated" } };
+        yield { type: "tool_call", id: "tc-1", name: "page_patch_section", continuation: "eG1hdHJpeA==", arguments: { pageId: "p-1", sectionId: "intro", baseRevision: 3, body: "## Intro\nUpdated" } };
         yield { type: "done", requestId: req.requestId, stopReason: "tool_use", finishReason: "tool_use", creditsCharged: 6, outcomeHint: "completed" };
         return;
       }
       assert.equal(req.maxCreditsBudget, 34);
       assert.deepEqual(req.messages.map((msg) => msg.role), ["user", "assistant", "tool"]);
+      assert.equal(req.messages[1].toolCalls[0].continuation, "eG1hdHJpeA==");
       assert.equal(req.messages[2].toolName, "page_patch_section");
       assert.equal(req.messages[2].toolCallId, req.messages[1].toolCalls[0].id);
       yield { type: "delta", text: "Updated the Intro section." };
@@ -219,6 +220,7 @@ test("prepareDocAiTurn executes multi-step tool loop, clamps credits, and finali
     ledger,
     executeTool: async (name, args) => {
       assert.equal(name, "page_patch_section");
+      assert.ok(!JSON.stringify(args).includes("eG1hdHJpeA=="));
       return {
         ok: true,
         summary: "Updated section `intro` (r4)",
@@ -231,6 +233,7 @@ test("prepareDocAiTurn executes multi-step tool loop, clamps credits, and finali
   const events = [];
   for await (const evt of prepared.stream()) events.push(evt);
 
+  assert.ok(!JSON.stringify(events).includes("eG1hdHJpeA=="));
   assert.deepEqual(events.map((e) => e.type), ["start", "tool_start", "tool_result", "delta", "done"]);
   const done = events.at(-1);
   assert.equal(done.settledCredits, 11);
