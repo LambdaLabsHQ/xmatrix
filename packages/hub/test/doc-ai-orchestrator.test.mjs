@@ -1442,3 +1442,87 @@ test("dispatch_worker enforces setup_guide isolation, checks online workers, neu
   assert.equal(dupData.dispatched, true);
   assert.equal(dupData.declarationLine, `@codex machine:${machineBId}`);
 });
+
+test("prepareDocAiTurn selectionEdit bills normally, omits workspace tools, and ignores unexpected tool calls", async () => {
+  const gatewayRequests = [];
+  let toolExecutions = 0;
+  let reservedCalls = 0;
+  let finalizedCalls = 0;
+  const prepared = await prepareDocAiTurn({
+    requestId: "req-sel-1",
+    commandId: "cmd-sel-1",
+    spaceId: "sp-1",
+    ownerUserId: "u-owner",
+    actorUserId: "u-1",
+    request: {
+      prompt: "rewrite",
+      tier: "auto",
+      taskKind: "doc_edit",
+      containerKind: "page",
+      pageId: "page-1",
+      locale: "en",
+      history: [],
+      selectionEdit: {
+        action: "rewrite",
+        selectedText: "This draft has too many redundant words.",
+      },
+    },
+    gateway: {
+      enabled: true,
+      async capabilities() { return { tiers: ["auto"], selectModels: [], draining: false }; },
+      async *streamTurn(req) {
+        gatewayRequests.push(req);
+        yield { type: "start", requestId: req.requestId, tier: "auto", catalogModelId: "auto", priceVersion: "v1" };
+        yield { type: "delta", text: "This draft is concise." };
+        // Even if an upstream model hallucinates a tool_call, selectionEdit must never invoke tools.
+        yield { type: "tool_call", id: "tc-bad", name: "page_patch_section", arguments: { pageId: "page-1" } };
+        yield { type: "done", requestId: req.requestId, stopReason: "end_turn", finishReason: "stop", creditsCharged: 2, outcomeHint: "completed" };
+      },
+    },
+    ledger: {
+      async reserve(inp) {
+        reservedCalls += 1;
+        return {
+          reservationId: "res-sel-1",
+          plan: "business",
+          tier: inp.tier,
+          pool: "standard",
+          reservedCredits: inp.reserveCredits,
+          remainingCredits: 100,
+        };
+      },
+      async finalize(inp) {
+        finalizedCalls += 1;
+        return {
+          settledCredits: inp.actualCreditsCharged,
+          refundedCredits: 48,
+          remainingCredits: 98,
+          replayed: false,
+        };
+      },
+    },
+    executeTool: async () => {
+      toolExecutions += 1;
+      return { ok: true, summary: "must not run", content: "{}" };
+    },
+  });
+
+  const events = [];
+  for await (const ev of prepared.stream()) events.push(ev);
+
+  assert.equal(reservedCalls, 1);
+  assert.equal(finalizedCalls, 1);
+  assert.equal(toolExecutions, 0);
+  assert.equal(gatewayRequests.length, 1);
+  assert.equal(gatewayRequests[0].taskKind, "doc_edit");
+  assert.equal(gatewayRequests[0].tools, undefined);
+  assert.equal(gatewayRequests[0].messages[0].role, "system");
+  assert.match(gatewayRequests[0].messages[0].content, /Inline Page selection transform \(rewrite\)/u);
+  assert.equal(gatewayRequests[0].messages[1].role, "user");
+  assert.match(gatewayRequests[0].messages[1].content, /<selected_excerpt>\nThis draft has too many redundant words\.\n<\/selected_excerpt>/u);
+  const doneEvent = events.find((e) => e.type === "done");
+  assert.ok(doneEvent);
+  assert.equal(doneEvent.toolCallsCount, 0);
+  assert.equal(doneEvent.settledCredits, 2);
+  assert.deepEqual(doneEvent.pageEdits, []);
+});

@@ -38,6 +38,17 @@ export const DOC_AI_TASK_KINDS = [
 ] as const;
 export type DocAiTaskKind = (typeof DOC_AI_TASK_KINDS)[number];
 
+export const DOC_AI_SELECTION_ACTIONS = [
+  "rewrite",
+  "expand",
+  "summarize",
+  "translate",
+  "custom",
+] as const;
+export type DocAiSelectionAction = (typeof DOC_AI_SELECTION_ACTIONS)[number];
+
+export const DOC_AI_MAX_SELECTION_CHARS = 12_000;
+export const DOC_AI_MAX_CUSTOM_SELECTION_PROMPT_CHARS = 2_000;
 export const DOC_AI_RESERVATION_OUTCOMES = [
   "completed",
   "failed_refundable",
@@ -95,7 +106,7 @@ export interface DocAiGatewayToolCall {
 }
 
 export type DocAiGatewayMessage =
-  | { readonly role: "user" | "assistant"; readonly content: string }
+  | { readonly role: "system" | "user" | "assistant"; readonly content: string }
   | {
     readonly role: "assistant";
     readonly content: string;
@@ -237,6 +248,12 @@ export interface DocAiTurnHistoryMessage {
   readonly content: string;
 }
 
+export interface DocAiSelectionEditRequest {
+  readonly action: DocAiSelectionAction;
+  readonly selectedText: string;
+  readonly targetLocale?: string;
+}
+
 export interface DocAiTurnRequest {
   readonly prompt: string;
   readonly tier: DocAiCreditTier;
@@ -248,6 +265,7 @@ export interface DocAiTurnRequest {
   readonly maxCredits?: number;
   readonly locale?: string;
   readonly history: readonly DocAiTurnHistoryMessage[];
+  readonly selectionEdit?: DocAiSelectionEditRequest;
 }
 
 export interface DocAiPageEditReceipt {
@@ -585,6 +603,10 @@ export function isDocAiTaskKind(value: unknown): value is DocAiTaskKind {
   return typeof value === "string" && (DOC_AI_TASK_KINDS as readonly string[]).includes(value);
 }
 
+export function isDocAiSelectionAction(value: unknown): value is DocAiSelectionAction {
+  return typeof value === "string" && (DOC_AI_SELECTION_ACTIONS as readonly string[]).includes(value);
+}
+
 export function isDocAiCreditPool(value: unknown): value is DocAiCreditPool {
   return typeof value === "string" && (DOC_AI_POOLS as readonly string[]).includes(value);
 }
@@ -595,7 +617,28 @@ export function isDocAiStopReason(value: unknown): value is DocAiStopReason {
 
 export function parseDocAiTurnRequest(raw: unknown): DocAiTurnRequest | null {
   if (!isRecord(raw)) return null;
-  const prompt = boundedString(raw.prompt, DOC_AI_MAX_PROMPT_CHARS);
+  let selectionEdit: DocAiSelectionEditRequest | undefined;
+  if (raw.selectionEdit !== undefined) {
+    if (!isRecord(raw.selectionEdit)) return null;
+    if (!isDocAiSelectionAction(raw.selectionEdit.action)) return null;
+    const selectedText = boundedString(raw.selectionEdit.selectedText, DOC_AI_MAX_SELECTION_CHARS);
+    if (!selectedText) return null;
+    const targetLocale = raw.selectionEdit.targetLocale === undefined
+      ? undefined
+      : boundedString(raw.selectionEdit.targetLocale, 32);
+    if (raw.selectionEdit.targetLocale !== undefined && !targetLocale) return null;
+    selectionEdit = {
+      action: raw.selectionEdit.action,
+      selectedText,
+      ...(targetLocale ? { targetLocale } : {}),
+    };
+  }
+  const rawPrompt = boundedString(
+    raw.prompt,
+    selectionEdit ? DOC_AI_MAX_CUSTOM_SELECTION_PROMPT_CHARS : DOC_AI_MAX_PROMPT_CHARS,
+  );
+  if (selectionEdit?.action === "custom" && !rawPrompt) return null;
+  const prompt = rawPrompt ?? (selectionEdit && selectionEdit.action !== "custom" ? selectionEdit.action : null);
   if (!prompt) return null;
   const tier: DocAiCreditTier = raw.tier === undefined ? "auto" : isDocAiCreditTier(raw.tier) ? raw.tier : (null as never);
   if (!tier) return null;
@@ -611,13 +654,19 @@ export function parseDocAiTurnRequest(raw: unknown): DocAiTurnRequest | null {
   if (raw.pageId !== undefined && !pageId) return null;
   const channelId = raw.channelId === undefined ? undefined : boundedString(raw.channelId, 120);
   if (raw.channelId !== undefined && !channelId) return null;
-  const defaultTaskKind: DocAiTaskKind = containerKind === "channel" ? "channel_summary" : "doc_chat";
+  const defaultTaskKind: DocAiTaskKind = selectionEdit
+    ? "doc_edit"
+    : containerKind === "channel"
+      ? "channel_summary"
+      : "doc_chat";
   const taskKind = raw.taskKind === undefined
     ? defaultTaskKind
     : isDocAiTaskKind(raw.taskKind)
       ? raw.taskKind
       : null;
   if (!taskKind) return null;
+  // Selection edits are always billed `doc_edit` turns (never zero-credit `setup_guide`).
+  if (selectionEdit && taskKind !== "doc_edit") return null;
   let maxCredits: number | undefined;
   if (raw.maxCredits !== undefined) {
     if (
@@ -654,6 +703,7 @@ export function parseDocAiTurnRequest(raw: unknown): DocAiTurnRequest | null {
     ...(maxCredits !== undefined ? { maxCredits } : {}),
     ...(locale ? { locale } : {}),
     history,
+    ...(selectionEdit ? { selectionEdit } : {}),
   };
 }
 

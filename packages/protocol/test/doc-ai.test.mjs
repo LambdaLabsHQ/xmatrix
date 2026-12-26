@@ -177,6 +177,34 @@ test("docAiGatewaySigningPayload formats canonical Ed25519 and HMAC strings", ()
   assert.equal(typeof buildWorkerDispatchSpec({ harness: "codex @claude", prompt: "inject" }), "string");
   assert.equal(typeof buildWorkerDispatchSpec({ harness: "codex", repo: "bad repo", prompt: "x" }), "string");
   assert.equal(parseDocAiTurnRequest({ prompt: "setup github", taskKind: "setup_guide" })?.taskKind, "setup_guide");
+  const selRewrite = parseDocAiTurnRequest({
+    containerKind: "page",
+    pageId: "page-1",
+    selectionEdit: { action: "rewrite", selectedText: "Rough draft sentence." },
+  });
+  assert.equal(selRewrite?.taskKind, "doc_edit");
+  assert.equal(selRewrite?.prompt, "rewrite");
+  assert.equal(selRewrite?.selectionEdit?.action, "rewrite");
+  assert.equal(
+    parseDocAiTurnRequest({
+      taskKind: "setup_guide",
+      selectionEdit: { action: "rewrite", selectedText: "Attempt free bypass" },
+    }),
+    null,
+  );
+  assert.equal(
+    parseDocAiTurnRequest({
+      selectionEdit: { action: "custom", selectedText: "Need custom instruction" },
+    }),
+    null,
+  );
+  assert.equal(
+    parseDocAiTurnRequest({
+      prompt: "Make this more formal",
+      selectionEdit: { action: "custom", selectedText: "hey team lets ship" },
+    })?.selectionEdit?.action,
+    "custom",
+  );
   assert.equal(hasXMatrixAiMention("@xmatrix help"), true);
   assert.equal(hasXMatrixAiMention("`@xmatrix`"), false);
   assert.equal(classifyXMatrixAiFlowMode("@xmatrix 帮我连接 GitHub"), "setup_guide");
