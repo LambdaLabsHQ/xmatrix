@@ -49,7 +49,7 @@ export interface ChannelBlockSessionPrincipal {
 export interface ChannelBlockSessionClient { readonly id: string; readonly principal: ChannelBlockSessionPrincipal; readonly canEdit: boolean; }
 export interface ChannelBlockLoadedHead { readonly crdtState?: Uint8Array; readonly body: string; readonly entityVersion: number; readonly hasAttachments?: boolean; }
 export interface ChannelBlockCommitResult {
-  readonly entityVersion: number; readonly editedAt: string; readonly body?: string; readonly editedBy?: Record<string, unknown>;
+  readonly entityVersion: number; readonly editedAt: string; readonly body?: string; readonly editedBy?: Record<string, unknown>; readonly paragraphCoauthors?: readonly Record<string, unknown>[];
   readonly wokenInstanceIds?: readonly string[]; readonly settledRecoveryOpIds?: readonly string[];
 }
 interface ChannelBlockFlushOptions {
@@ -81,7 +81,9 @@ export interface ChannelBlockPersistedRevokedAnchorCandidate extends ChannelBloc
   readonly idKey: string; readonly client: number; readonly clock: number; readonly directOpId: string | null;
 }
 export interface ChannelBlockPersistedOutOfOrderUpdate { readonly update: readonly number[]; readonly clientId: string; }
+type ParagraphWriter = { readonly kind: "user"; readonly userId: string; readonly label: string };
 export interface ChannelBlockPersistedState {
+  readonly pendingAuthors?: readonly ParagraphWriter[];
   readonly update: Uint8Array; readonly committedBody: string; readonly lastNotifiedBody?: string;
   readonly entityVersion: number; readonly dirty: boolean; readonly unnotifiedCommit?: boolean;
   readonly hasAttachments?: boolean; readonly crdtEpoch?: string; readonly lastEditor?: ChannelBlockSessionPrincipal;
@@ -136,7 +138,7 @@ export interface ChannelBlockSessionPorts {
   readonly channelId: string; readonly blockId: string;
   loadBlock(principal: ChannelBlockSessionPrincipal): Promise<ChannelBlockLoadedHead>;
   commitBlock(input: {
-    liveEdits?: LiveDocumentEdits; principal: ChannelBlockSessionPrincipal; body: string; baseBody?: string;
+    liveAuthors?: readonly ParagraphWriter[]; liveEdits?: LiveDocumentEdits; principal: ChannelBlockSessionPrincipal; body: string; baseBody?: string;
     diffPreviousBody?: string; reason?: ChannelBlockYjsFlushReason; invocationSelections?: unknown; recoveryOpIds?: readonly string[];
   }): Promise<ChannelBlockCommitResult>;
   tombstoneBlock?(input: { principal: ChannelBlockSessionPrincipal; reason: "recalled" | "deleted"; commandId?: string; expectedEntityVersion?: number }): Promise<void>;
@@ -716,6 +718,8 @@ export class ChannelBlockSession {
   private unnotifiedCommit = false;
   private lastFlushOutcomeState: ChannelBlockFlushOutcome = "none";
   private editEpoch = 0;
+  // A single save can contain several authenticated peers' edits.
+  private readonly pendingAuthors = new Map<string, ParagraphWriter>();
   private lastEditor: ChannelBlockSessionPrincipal | undefined;
   private lastEditorConnectionId: string | undefined;
   private pendingFlushRecoveryOps: ChannelBlockPendingFlushRecoveryOps | null = null;
@@ -822,6 +826,7 @@ export class ChannelBlockSession {
           this.dirty = persisted.dirty;
           this.unnotifiedCommit = persisted.unnotifiedCommit === true || this.lastNotifiedBody !== this.committedBody;
           this.lastEditor = persisted.lastEditor;
+          if (persisted.dirty) for (const author of persisted.pendingAuthors ?? []) this.pendingAuthors.set(author.userId, author);
           const hydrated = callBlockCore<{
             pendingFlushRecoveryOps: ChannelBlockPendingFlushRecoveryOps | null; revokedRecoveryOpIds: string[];
             pendingRevokedAnchorCandidates: ChannelBlockPersistedRevokedAnchorCandidate[]; pendingOutOfOrderUpdates: ChannelBlockPersistedOutOfOrderUpdate[];
@@ -858,6 +863,7 @@ export class ChannelBlockSession {
   private resetTransientState(options: { readonly unpersisted: boolean; readonly crdtEpoch: string }): void {
     this.crdtEpoch = options.crdtEpoch; this.committedBody = ""; this.committedCanonicalSource = null; this.committedCanonicalCache = "";
     this.lastNotifiedBody = ""; this.entityVersion = 0; this.liveRev = 0; this.unpersisted = options.unpersisted;
+    this.pendingAuthors.clear();
     this.dirty = false; this.unnotifiedCommit = false; this.lastEditor = undefined;
     this.revokedYjsRecoveryOpIds.clear(); this.pendingRevokedAnchorCandidates.clear();
     this.pendingOutOfOrderUpdates.length = 0; this.pendingOutOfOrderResyncClients.clear();
@@ -1423,6 +1429,11 @@ export class ChannelBlockSession {
         oooChanged: this.pendingOutOfOrderUpdates.length !== pendingOutOfOrderSizeBefore,
       });
       if (action === "mark_dirty" || action === "clear_dirty_and_persist") {
+        if (!this.dirty || action === "clear_dirty_and_persist") this.pendingAuthors.clear();
+        if (action === "mark_dirty" && client.principal.kind !== "agent") {
+          const { id, label } = client.principal;
+          this.pendingAuthors.set(id, { kind: "user", userId: id, label });
+        }
         this.dirty = action === "mark_dirty"; this.editEpoch += 1; this.lastEditor = client.principal; this.lastEditorConnectionId = client.id;
         return this.persistSnapshot();
       }
@@ -1522,13 +1533,20 @@ export class ChannelBlockSession {
       const diffPreviousBody = this.unnotifiedCommit && this.lastNotifiedBody !== body ? this.lastNotifiedBody : undefined;
       const identity = liveIdentity(this.fragment!);
       const changes = new LiveDocumentEdits(this.committedIdentity, identity);
+      const liveAuthors = this.dirty ? Array.from(this.pendingAuthors.values()) : [];
       const committed = await this.ports.commitBlock({
+        ...(liveAuthors.length ? { liveAuthors } : {}),
         ...(body === live && changes.edits.length ? { liveEdits: changes } : {}),
         principal: editor, body, baseBody: this.committedBody, reason: policy.commitReason,
         ...(diffPreviousBody !== undefined ? { diffPreviousBody } : {}),
         ...(options.invocationSelections !== undefined ? { invocationSelections: options.invocationSelections } : {}),
         ...(effectiveRecoveryOpIds.length > 0 ? { recoveryOpIds: effectiveRecoveryOpIds } : {}),
       });
+      // Keep edits received while the write was in flight, including another
+      // contribution by the same person. Failed writes never reach this point.
+      for (const writer of liveAuthors) {
+        if (this.pendingAuthors.get(writer.userId) === writer) this.pendingAuthors.delete(writer.userId);
+      }
       if (effectiveRecoveryOpIds.length > 0) this.clearSettledRecoveryOpIds(committed.settledRecoveryOpIds ?? effectiveRecoveryOpIds);
       if (!this.doc || !this.fragment) return committed;
       const persistedBody = typeof committed.body === "string" ? normalizeBlockBody(committed.body) : body;
@@ -1551,6 +1569,7 @@ export class ChannelBlockSession {
       this.advanceEntityVersion(committed.entityVersion); this.unnotifiedCommit = false;
       this.ports.broadcast(encodeCoreBlockNotice({
         type: "committed", blockId: this.ports.blockId, entityVersion: committed.entityVersion, body: persistedBody, editedAt: committed.editedAt,
+        ...(committed.paragraphCoauthors ? { paragraphCoauthors: committed.paragraphCoauthors } : {}),
         ...(committed.editedBy ? { editedBy: committed.editedBy } : {}),
         ...(committed.wokenInstanceIds?.length ? { wokenInstanceIds: committed.wokenInstanceIds } : {}),
         ...(committed.settledRecoveryOpIds?.length ? { settledRecoveryOpIds: committed.settledRecoveryOpIds } : {}),
@@ -1717,6 +1736,7 @@ export class ChannelBlockSession {
             update: Y.encodeStateAsUpdate(this.doc), committedBody: this.committedBody, lastNotifiedBody: this.lastNotifiedBody,
             entityVersion: this.entityVersion, dirty: this.dirty, unnotifiedCommit: this.unnotifiedCommit,
             ...(this.hasAttachments ? { hasAttachments: true } : {}), crdtEpoch: this.crdtEpoch,
+            ...(this.dirty && this.pendingAuthors.size ? { pendingAuthors: [...this.pendingAuthors.values()] } : {}),
             ...(this.lastEditor ? { lastEditor: this.lastEditor } : {}),
             ...(this.pendingFlushRecoveryOps ? { pendingFlushRecoveryOps: { body: this.pendingFlushRecoveryOps.body, opIds: [...this.pendingFlushRecoveryOps.opIds] } } : {}),
             ...(this.revokedYjsRecoveryOpIds.size > 0 ? { revokedRecoveryOpIds: [...this.revokedYjsRecoveryOpIds] } : {}),

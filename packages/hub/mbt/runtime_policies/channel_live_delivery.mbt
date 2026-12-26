@@ -103,6 +103,10 @@ fn parse_live_delivery_core_map(
     Some(Object(mm)) => out["metadata"] = Json::object(mm)
     _ => ()
   }
+  match input.get("paragraphCoauthors") {
+    Some(Array(authors)) => out["paragraphCoauthors"] = Json::array(authors)
+    _ => ()
+  }
   match input.get("editedBy") {
     Some(Object(em)) => out["editedBy"] = Json::object(em)
     _ => ()

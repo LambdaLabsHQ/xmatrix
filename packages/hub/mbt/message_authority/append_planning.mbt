@@ -358,6 +358,8 @@ pub fn plan_append_commit_json(input_json : String) -> MbtAuthorityDecision {
       Some(rr) => copy_obj_map(rr)
       None => Map([])
     }
+    // Only the edit authority can add contributors.
+    base.remove("paragraphCoauthors")
     match persisted_after_id {
       Some(aid) =>
         match obj_get_trimmed_str(base, "afterMessageId") {

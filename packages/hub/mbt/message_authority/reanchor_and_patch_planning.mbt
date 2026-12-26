@@ -238,6 +238,10 @@ pub fn build_edit_mutation_envelope_json(
   if obj_is_truthy(edited, "editedBy") {
     match edited.get("editedBy") { Some(eb) => out.set("editedBy", eb); None => () }
   }
+  match obj_get_arr(edited, "paragraphCoauthors") {
+    Some(authors) => out.set("paragraphCoauthors", json_arr(authors))
+    None => ()
+  }
   match obj_get_arr(edited, "attachments") {
     Some(atts) => out.set("attachments", json_arr(atts))
     None => ()

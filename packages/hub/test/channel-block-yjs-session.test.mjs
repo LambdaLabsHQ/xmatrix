@@ -90,6 +90,10 @@ test("two humans concurrently edit the same block via Yjs CRDT with zero charact
   await h.session.receive(bob.id, encodeFlushFrame({ reason: "pause" }));
   assert.equal(h.commits.length, 1);
   assert.equal(h.commits[0].body, expected);
+  assert.deepEqual(h.commits[0].liveAuthors, [
+    { kind: "user", userId: "u-alice", label: "Alice" },
+    { kind: "user", userId: "u-bob", label: "Bob" },
+  ]);
   assert.equal(h.commits[0].reason, "pause");
   assert.equal(h.session.hasPendingEdits, false);
   assert.equal(h.session.currentEntityVersion, 3);

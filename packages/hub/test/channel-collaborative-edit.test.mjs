@@ -55,6 +55,28 @@ test("Human and Agent collaborative edit/delete/recall/attachment mutations pres
   });
   assert.deepEqual([selfRes.editedBy, selfRes.editRouting.hasExact], [undefined, false]);
 
+  const firstAuthors = [{ kind: "user", userId: DANIEL.userId, label: DANIEL.label }];
+  assert.deepEqual(projected.paragraphCoauthors, firstAuthors);
+  assert.deepEqual(channelMessage(res.editedMessage)?.paragraphCoauthors, firstAuthors);
+  assert.deepEqual(selfRes.paragraphCoauthors, firstAuthors);
+  const bob = { kind: "user", userId: "user-bob", label: "Bob" };
+  const next = await mutate(db, "edit-message", {
+    commandId: "cmd-3", messageId: row.message_id, expectedEntityVersion: 3,
+    body: "Bob extended it", principal: { kind: "user", id: bob.userId }, actorSnapshot: bob,
+  });
+  assert.deepEqual(next.paragraphCoauthors, [...firstAuthors, bob]);
+  assert.deepEqual(next.editedBy, bob);
+
+  const ada = { kind: "user", userId: "u-ada", label: "Ada" };
+  const lei = { kind: "user", userId: "u-lei", label: "Lei" };
+  const concurrent = await mutate(db, "edit-message", {
+    commandId: "cmd-4", messageId: row.message_id, expectedEntityVersion: 4,
+    body: "Ada and Lei in one save", principal: { kind: "user", id: lei.userId }, actorSnapshot: lei,
+    skipYjsSync: true, liveAuthors: [ada, lei],
+  });
+  assert.deepEqual(concurrent.paragraphCoauthors, [...firstAuthors, bob, ada, lei]);
+  assert.deepEqual(concurrent.editedBy, lei);
+
   // 2) Agent co-edits Human block, deletes peer Agent block, recalls Human block; Human attaches to Agent block.
   const agentSnap = { identityId: "agent:owner-1:antigravity", kind: "agent", label: "antigravity", agentName: "antigravity", userId: "user-daniel", instanceId: "ch-1:6" };
   const humanRow = await makeStoredBlock({ messageId: "m-h1", authorKind: "user", authorId: "user-daniel", body: "Draft", senderSnapshot: { kind: "user", userId: "user-daniel", label: "Daniel" } });
