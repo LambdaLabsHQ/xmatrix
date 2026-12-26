@@ -67,7 +67,7 @@ export interface RangeComment {
   readonly range: DirectedDocumentRange;
   readonly sources?: DocumentSelection;
   readonly x: number;
-  readonly y: number;
+  readonly toolbarTop: number;
   readonly clear: () => void;
 }
 
@@ -197,7 +197,7 @@ function paintCrossHighlight(
   end: CrossBlockEndpoint,
   highlightedFlowMedia: Set<HTMLElement>,
   singleRowAttachmentGrid = false,
-): void {
+): readonly Range[] {
   clearFlowMediaHighlights(highlightedFlowMedia);
   const doc = container.ownerDocument;
   const ranges: Range[] = [];
@@ -260,10 +260,11 @@ function paintCrossHighlight(
       }
     }
   }
-  if (typeof CSS === "undefined" || !("highlights" in CSS) || typeof Highlight === "undefined") return;
+  if (typeof CSS === "undefined" || !("highlights" in CSS) || typeof Highlight === "undefined") return ranges;
   const registry = (CSS as unknown as { highlights: Map<string, unknown> }).highlights;
   if (ranges.length > 0) registry.set(CROSS_SELECT_HIGHLIGHT_NAME, new Highlight(...ranges));
   else registry.delete(CROSS_SELECT_HIGHLIGHT_NAME);
+  return ranges;
 }
 
 export function useFlowSelectionDelete({
@@ -323,7 +324,13 @@ export function useFlowSelectionDelete({
       return out;
     };
 
-    const clearCrossSelection = () => { dragAnchor = null; activeCross = null; receiver.dispose(); onSelection(null); clearCrossHighlight(highlightedFlowMedia); };
+    let painted: readonly Range[] = [];
+    const clearPaint = () => {
+      painted = [];
+      activeCross = null;
+      clearCrossHighlight(highlightedFlowMedia);
+    };
+    const clearCrossSelection = () => { dragAnchor = null; clearPaint(); receiver.dispose(); onSelection(null); };
     dismiss.current = clearCrossSelection;
 
     const orderedEndpointsOf = (sel: CrossBlockSelectionState) =>
@@ -333,7 +340,7 @@ export function useFlowSelectionDelete({
 
     const paintSelection = (sel: CrossBlockSelectionState) => {
       const { start, end } = orderedEndpointsOf(sel);
-      paintCrossHighlight(container, readMountedRows(), start, end, highlightedFlowMedia, Boolean(sel.singleRowAttachmentGrid));
+      painted = paintCrossHighlight(container, readMountedRows(), start, end, highlightedFlowMedia, Boolean(sel.singleRowAttachmentGrid));
     };
     repaintSelection.current = () => { if (activeCross) paintSelection(activeCross); };
     repaintSelection.current();
@@ -518,7 +525,7 @@ export function useFlowSelectionDelete({
         const anchorHit = moved ? ownerDoc.elementFromPoint(startX, startY) : null;
         if (moved && liveView && !liveView.isDestroyed && (!anchorHit || !liveView.dom.contains(anchorHit)) && selectInlineMediaByDragSweep(liveView, { startX, startY, endX: event.clientX, endY: event.clientY })) {
           event.preventDefault(); suppressFlowMediaClickAfterDrag();
-          if (activeCross) { activeCross = null; clearCrossHighlight(highlightedFlowMedia); }
+          if (activeCross) clearPaint();
           return;
         }
         const sweepsGrid = Boolean(moved && Array.from(hitRow?.querySelectorAll<HTMLElement>("[data-attachment-grid='true'] .message-image-attachment, [data-attachment-grid='true'] .message-video-attachment") ?? [])
@@ -531,7 +538,7 @@ export function useFlowSelectionDelete({
           paintSelection(activeCross);
           return;
         }
-        if (activeCross) { activeCross = null; clearCrossHighlight(highlightedFlowMedia); }
+        if (activeCross) clearPaint();
         return;
       }
       event.preventDefault(); suppressFlowMediaClickAfterDrag();
@@ -541,14 +548,32 @@ export function useFlowSelectionDelete({
       paintSelection(activeCross);
     };
 
-    const offerComment = (sel: CrossBlockSelectionState, point?: { clientX?: number; clientY?: number }) => {
+    const offerComment = (sel: CrossBlockSelectionState) => {
       const selected = buildPlanFromCrossState(sel, "");
       if (selected?.kind !== "range") return false;
       const range = commentAnchor(selected.document);
       if (!range?.quote?.trim()) return false;
+      // Measure only the two ends when opening the toolbar, never during a drag.
+      const selection = activeCross ? null : ownerDoc.getSelection();
+      const native = selection?.rangeCount ? selection.getRangeAt(0).getBoundingClientRect() : undefined;
+      const first = native ?? painted[0]?.getBoundingClientRect();
+      const last = native ?? painted.at(-1)?.getBoundingClientRect();
+      const { start, end } = orderedEndpointsOf(sel);
+      const gap = 8;
+      const toolbarHeight = 36;
+      const above = (first?.top ?? start.clientY ?? 0) - gap - toolbarHeight;
+      const below = (last?.bottom ?? end.clientY ?? 0) + gap;
+      const viewportHeight = ownerDoc.defaultView?.innerHeight ?? 0;
+      const fitsBelow = below + toolbarHeight + gap <= viewportHeight;
+      const fitsAbove = above >= gap;
+      const useBelow = fitsBelow && (end === sel.focus || !fitsAbove);
+      // Dock at the viewport edge when the selection fills the screen.
+      const dock = !fitsAbove && !fitsBelow;
       onSelection({
         ...(selected.document.fragments.some((p) => p.kind === "page") ? { sources: selected.document } : {}),
-        range, x: point?.clientX ?? 0, y: point?.clientY ?? 0,
+        range,
+        x: dock ? (ownerDoc.defaultView?.innerWidth ?? 0) : sel.focus.clientX ?? native?.right ?? 0,
+        toolbarTop: useBelow ? below : Math.max(gap, above),
         clear: () => { dismiss.current?.(); clearSelectionWithin(container); },
       });
       return true;
@@ -557,11 +582,11 @@ export function useFlowSelectionDelete({
     const handleNativeSelection = () => {
       if (activeCross || dragAnchor) return;
       const selected = nativeRange();
-      if (!selected || !offerComment(selected, selectionPoint(ownerDoc))) onSelection(null);
+      if (!selected || !offerComment(selected)) onSelection(null);
     };
 
     const handlePointerUp = () => {
-      if (activeCross) { suppressFlowMediaClickAfterDrag(); receiver.focus(activeCross.focus); offerComment(activeCross, activeCross.focus); }
+      if (activeCross) { suppressFlowMediaClickAfterDrag(); receiver.focus(activeCross.focus); offerComment(activeCross); }
       dragAnchor = null;
     };
 
@@ -631,7 +656,7 @@ export function useFlowSelectionDelete({
       const extended = { anchor, focus: next };
       if (!buildPlanFromCrossState(extended, "")) return false;
       activeCross = extended; clearSelectionWithin(container); paintSelection(extended); receiver.focus(next);
-      if (!offerComment(extended, next)) onSelection(null);
+      if (!offerComment(extended)) onSelection(null);
       if (boundary) target.el.scrollIntoView({ block: "nearest" });
       return true;
     };
@@ -696,8 +721,7 @@ export function useFlowSelectionDelete({
     ownerDoc.addEventListener("cut", handleClipboard, true);
     return () => {
       if (dragAnchor || activeCross) gesture.current = { rows, dragAnchor, activeCross };
-      dismiss.current = null; repaintSelection.current = null; receiver.dispose(); activeCross = null;
-      clearCrossHighlight(highlightedFlowMedia);
+      dismiss.current = null; repaintSelection.current = null; receiver.dispose(); clearPaint();
       ownerDoc.removeEventListener("selectionchange", handleNativeSelection);
       ownerDoc.removeEventListener("paste", handlePaste, true);
       ownerDoc.removeEventListener("pointerdown", handlePointerDown, true);
