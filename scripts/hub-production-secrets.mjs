@@ -55,6 +55,17 @@ export function buildProductionHubSecrets(env = process.env, root = env.GITHUB_W
       throw new Error("Invalid live production billing configuration");
     }
   }
+  const businessPrices = ["STRIPE_BUSINESS_MONTHLY_PRICE_ID", "STRIPE_BUSINESS_ANNUAL_PRICE_ID"];
+  if (businessPrices.some((key) => env[key])) {
+    if (!payload.STRIPE_SECRET_KEY) throw new Error("Missing production billing secret STRIPE_SECRET_KEY");
+    for (const key of businessPrices) {
+      if (!env[key]?.trim()) throw new Error(`Missing production billing secret ${key}`);
+      if (env[key] !== env[key].trim() || !/^price_[A-Za-z0-9]+$/u.test(env[key])) {
+        throw new Error(`Invalid production billing secret ${key}`);
+      }
+      payload[key] = env[key];
+    }
+  }
   // Better Auth sign-in has its own OAuth project, separate from Picker and connectors.
   if (env.GOOGLE_CLIENT_ID || env.GOOGLE_CLIENT_SECRET) {
     if (!/^\d+-[a-zA-Z0-9_-]+\.apps\.googleusercontent\.com$/u.test(env.GOOGLE_CLIENT_ID ?? "") ||
