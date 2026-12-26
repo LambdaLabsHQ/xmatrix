@@ -565,7 +565,7 @@ function WaitRow({ channel, at, open, older = false, onOpen, onDone, onReply }: 
 }) {
   const [writing, setWriting] = useState(false);
   const reply = useMutation({ mutationFn: (text: string) => onReply(text) });
-  const error = reply.error ? userErrorMessage(reply.error, "Couldn't send the message") : null;
+  const error = reply.error ? userErrorMessage(reply.error, "Couldn't save the new block") : null;
   const waiting = channel.attention?.lastMessage;
   return (
     <div
@@ -625,7 +625,7 @@ function ProblemRow({ result, onOpen, onReply, onGotIt }: {
   const [replying, setReplying] = useState(false);
   const agent = resultAgent(result);
   const action = useMutation({ mutationFn: (work: Promise<void>) => work });
-  const error = action.error ? userErrorMessage(action.error, "Couldn't send the message") : null;
+  const error = action.error ? userErrorMessage(action.error, "Couldn't save the new block") : null;
   return (
     <div className={cn(rowClass, "grid-cols-[1.5rem_minmax(0,1fr)_auto]")} data-testid="overview-problem">
       <ResultIcon kind="problem" className="size-[17px]" />

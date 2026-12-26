@@ -398,7 +398,7 @@ test("PostgreSQL Message failures are fail-closed", async () => {
   const response = postgresMessageErrorResponse(new Error("postgres unavailable"));
   assert.equal(response.status, 500);
   assert.deepEqual(await response.json(), {
-    error: "PostgreSQL message request failed",
+    error: "PostgreSQL block request failed",
     code: "postgres_message_authority_internal_error",
     retryable: false,
   });

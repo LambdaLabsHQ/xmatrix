@@ -285,7 +285,7 @@ pub fn agent_history_validate_page_json(
     match item {
       Json::Object(m) => {
         if json_str_opt(m, "channelId").unwrap_or("") != channel_id {
-          return "Channel history message is outside the channel"
+          return "Document block is outside the channel"
         }
         let (is_n, seq) = match json_num_opt(m, "sequence") {
           Some(n) => (true, n)
@@ -297,16 +297,16 @@ pub fn agent_history_validate_page_json(
         }
         if order != "position" {
           if seq <= prior {
-            return "Channel history message ordering is invalid"
+            return "Document block ordering is invalid"
           }
           prior = seq
         }
       }
-      _ => return "Channel history message is outside the channel"
+      _ => return "Document block is outside the channel"
     }
   }
   if order == "position" && !position_order_valid {
-    return "Channel history message ordering is invalid"
+    return "Document block ordering is invalid"
   }
   if byte_length > ACH_MAX_HISTORY_WINDOW_BYTES {
     return "Channel history window exceeds its byte bound"

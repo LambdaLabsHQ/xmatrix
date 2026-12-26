@@ -137,7 +137,7 @@ pub fn check_sequence_reservation(
     gate_err(
       "message_sequence_reservation_invalid",
       409,
-      "Message sequence reservation is unavailable",
+      "Block sequence reservation is unavailable",
     )
   } else {
     gate_ok()
@@ -264,7 +264,7 @@ pub fn project_sender_identity_row_json(
     return jgate_err(
       "message_sender_unavailable",
       409,
-      "Message sender is unavailable",
+      "Block author is unavailable",
     )
   }
   let row = match parse_json_obj(row_json) {
@@ -273,7 +273,7 @@ pub fn project_sender_identity_row_json(
       return jgate_err(
         "message_sender_unavailable",
         409,
-        "Message sender is unavailable",
+        "Block author is unavailable",
       )
   }
   let out : Map[String, Json] = Map([])
@@ -311,7 +311,7 @@ pub fn project_thread_root_row_json(
     jgate_err(
       "thread_root_unavailable",
       409,
-      "Thread root is no longer a live supported message in the parent Channel",
+      "Thread root is no longer a live supported block in the parent Channel",
     )
   }
   if !has_row {
@@ -390,7 +390,7 @@ pub fn validate_http_append_receipt_json(
       return jgate_err(
         "receipt_unavailable",
         503,
-        "Message receipt could not be read",
+        "Block receipt could not be read",
         retryable=true,
       )
   }
@@ -450,7 +450,7 @@ pub fn validate_http_append_receipt_json(
         return jgate_err(
           "idempotency_conflict",
           409,
-          "This message id was committed with different content",
+          "This block ID was committed with different content",
         )
       }
     None => ()

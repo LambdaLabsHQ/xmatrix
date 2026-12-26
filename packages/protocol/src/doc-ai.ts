@@ -358,8 +358,8 @@ export const DOC_AI_TOOL_DEFINITIONS: readonly DocAiGatewayToolDefinition[] = [
     },
   },
   {
-    name: "channel_read_recent",
-    description: "Read recent messages from a Channel in the current Space.",
+    name: "channel_read_document",
+    description: "Read visible blocks at the end of a Channel document in document order.",
     inputSchema: {
       type: "object",
       properties: {
@@ -371,14 +371,14 @@ export const DOC_AI_TOOL_DEFINITIONS: readonly DocAiGatewayToolDefinition[] = [
     },
   },
   {
-    name: "channel_post_message",
-    description: "Post a markdown message to a Channel in the current Space.",
+    name: "channel_append_block",
+    description: "Append Markdown to a Channel document, optionally under a specific block.",
     inputSchema: {
       type: "object",
       properties: {
         channelId: { type: "string", minLength: 1, maxLength: 120 },
         body: { type: "string", minLength: 1, maxLength: 24000 },
-        underMessageId: { type: "string", maxLength: 120 },
+        underBlockId: { type: "string", maxLength: 120 },
       },
       required: ["channelId", "body"],
       additionalProperties: false,

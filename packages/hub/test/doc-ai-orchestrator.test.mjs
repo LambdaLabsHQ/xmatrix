@@ -357,3 +357,20 @@ test("registerDocAiRoutes surfaces structured 402 before opening SSE and 503 whe
     (err) => err instanceof DocAiLedgerError && err.status === 503 && err.code === "ai_ledger_not_configured",
   );
 });
+
+test("Document AI keeps visible blocks in document order and bounds whole JSON results", async () => {
+  const { visibleDocumentExcerpt } = await import("../src/channel-document-window");
+  const { documentToolResult } = await import("../src/doc-ai-tools");
+  const read = messages => documentToolResult("flow", visibleDocumentExcerpt({ messages })).content;
+  const text = read([
+    { messageId: "a", sequence: 3, body: "Moved" },
+    { messageId: "removed", sequence: 2, recalledAt: "2026-11-01", body: "old" },
+    { messageId: "deleted", sequence: 4, deletedAt: "2026-11-01", body: "old" },
+    { messageId: "b", sequence: 1, body: "Original" },
+  ]);
+  assert.deepEqual(JSON.parse(text).blocks.map(b => b.blockId), ["a", "b"]);
+  const large = read(Array.from({ length: 40 }, (_, i) => ({ messageId: String(i), body: '"'.repeat(1600) })));
+  assert.ok(large.length <= 32_000);
+  assert.equal(JSON.parse(large).hasEarlier, true);
+  assert.equal(JSON.parse(large).blocks.at(-1).blockId, "39");
+});

@@ -137,7 +137,7 @@ export async function summonFirstMessageHarness(
   const messageId = firstMessageSummonId(input.messageId), sDecl = shieldText(input.declaration ?? "");
   const built = unshieldValue(JSON.parse(mbt.postCommitBuildFirstSummonCmdJson(input.channelId, input.messageId, messageId, input.actorUserId, input.harness, sDecl.text)) as { body: string; command: Record<string, unknown> }, sDecl.shielded);
   const response = input.scheduleBackground ? await dependencies.append(input.env, input.channelId, built.command, { scheduleBackground: input.scheduleBackground }) : await dependencies.append(input.env, input.channelId, built.command);
-  if (!response.ok) throw new Error(`First message summon append failed (${response.status})`);
+  if (!response.ok) throw new Error(`Opening block summon append failed (${response.status})`);
   await dependencies.postCommit({ env: input.env, channelId: input.channelId, messageId, body: built.body, actorUserId: input.actorUserId, senderKind: "user", senderId: input.actorUserId, committedAt: new Date().toISOString(), ...(input.scheduleBackground ? { scheduleBackground: input.scheduleBackground } : {}) });
   await dependencies.summoned(input.env, { channelId: input.channelId, messageId: input.messageId });
 }

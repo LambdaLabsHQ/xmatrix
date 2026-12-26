@@ -1174,7 +1174,7 @@ pub(crate) async fn claude_stream_watchdog(
         // message respawns it (killing this one) and resumes the session.
         let channel_id = cli_turn_channel.lock_unpoisoned().take();
         if let Some(channel_id) = channel_id {
-            let error = "Claude stopped responding while working on its own (after a background task finished). The session resumes on the next message.";
+            let error = "Claude stopped responding while working on its own (after a background task finished). The session resumes on the next update.";
             send_llm_trace_with_source(
                 &relay,
                 &channel_id,
@@ -1343,7 +1343,7 @@ pub(crate) fn claude_result_answer(value: &Value, visible_assistant_text: &str) 
         let mut answer = format!(
             "Claude ended the turn with terminal_reason={CLAUDE_TERMINAL_REASON_PROMPT_TOO_LONG}: \
              the session's context window is full and compaction could not recover it. \
-             The next message starts a fresh Claude session."
+             The next update starts a fresh Claude session."
         );
         if let Some(result) = result {
             answer.push_str(&format!(" ({result})"));

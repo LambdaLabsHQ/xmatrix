@@ -107,7 +107,7 @@ different grantee, the support Space instead of one Run
 
 1. The person writes one line about what went wrong and ticks what to include.
    Nothing is ticked by default:
-   - `messages`: this conversation's messages;
+   - `document` (grant key `messages`) shares the visible Flow document in position order.
    - `diagnostics`: execution states and failure codes of the conversation's
      Agent starts and Runs, as events that pass the diagnostics allowlist
      (`SUPPORT_LAUNCH_DIAGNOSTIC_EVENT`, `SUPPORT_RUN_DIAGNOSTIC_EVENT` in
@@ -149,8 +149,10 @@ different grantee, the support Space instead of one Run
    `GET /api/spaces/<space-id>/support-handoffs/<grant-id>/messages|diagnostics|logs`.
    Readers are the support Space's owners, admins and members (never its
    viewers) and the live Runs working in that support conversation, which can
-   use `xmatrix support read <space-id>/<grant-id> <part>` or
-   `xmatrix channel history <channel>`. Every read is made as the
+   use `xmatrix support read <space-id>/<grant-id> document` for Flow text.
+   The CLI requests the document view on the existing grant route. Pass the
+   returned `--cursor` to read earlier blocks, including when a window contains
+   only removed content. Every read is made as the
    person who handed it over, so it never reaches what they cannot read, and is
    counted on the grant.
 4. Every read is shown in the person's conversation, one note an hour so it is
@@ -161,8 +163,8 @@ different grantee, the support Space instead of one Run
    (`access_noted_at`) and its count (`access_note_reads`, migration `0276`).
    The handoff card's read count reads the grant again whenever a note
    arrives or changes, so it moves with the note.
-   When a Run reads with `xmatrix channel history`, the Channel's name and
-   threads printed above the messages are covered by the same handoff and are
+   When an older client reads history, the Channel's name and
+   threads printed above the text are covered by the same handoff and are
    not counted as a second read; a withdrawn or expired handoff refuses both.
    That Run's refusal is 403 `support_handoff_ended`, saying when the customer
    withdrew the handoff or when it expired and that only the customer can hand

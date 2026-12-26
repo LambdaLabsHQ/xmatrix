@@ -61,9 +61,8 @@ token or consenting to an unrelated scope.
 
 ## Actions
 
-Commands use `@googleads:<action>:<target> <text>`, posted as visible Channel
-messages with `xmatrix send`. The result replies to the command; `xmatrix
-connector list` lists the available actions. There is no connector MCP.
+Write `@googleads:<action>:<target> <text>` in a Channel document block.
+The receipt appears beside the command. Run `xmatrix connector list` for available actions. There is no connector MCP.
 
 | Action | Target and text | Effect |
 | --- | --- | --- |

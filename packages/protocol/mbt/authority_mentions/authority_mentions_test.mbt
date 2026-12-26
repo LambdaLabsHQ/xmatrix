@@ -253,8 +253,8 @@ test "client_defect_actions validation and stack parsing" {
     Some("That didn't work"),
   )
   assert_eq(
-    @authority_mentions.client_defect_action("Couldn't send the message"),
-    Some("Couldn't send the message"),
+    @authority_mentions.client_defect_action("Couldn't save the new block"),
+    Some("Couldn't save the new block"),
   )
   assert_eq(@authority_mentions.client_defect_action("Custom user text"), None)
   // Valid reports with and without code, multi-frame stacks, special locations
@@ -571,7 +571,7 @@ test "agent_auto_mention formatting, quoting, validation, and condition helpers"
   )
   assert_eq(
     @authority_mentions.check_trailing_condition_error("\toneshot:on"),
-    Some("This lifecycle option was removed. A launched Agent stays available for follow-up messages."),
+    Some("This lifecycle option was removed. A launched Agent stays available for follow-up requests."),
   )
   assert_eq(@authority_mentions.check_trailing_condition_error(" prose: text"), None)
   assert_eq(@authority_mentions.check_trailing_condition_error("nospace"), None)

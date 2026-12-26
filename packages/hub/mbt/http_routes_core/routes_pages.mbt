@@ -859,7 +859,7 @@ pub fn validate_page_edits_query(body_json : String) -> RoutePlan {
           _ =>
             return plan_err(
               400,
-              "messageIds must list message ids",
+              "messageIds must list block IDs",
               code="invalid_request",
             )
         }
@@ -869,7 +869,7 @@ pub fn validate_page_edits_query(body_json : String) -> RoutePlan {
     None =>
       return plan_err(
         400,
-        "messageIds must list message ids",
+        "messageIds must list block IDs",
         code="invalid_request",
       )
   }
