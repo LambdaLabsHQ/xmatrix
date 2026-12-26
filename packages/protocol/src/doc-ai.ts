@@ -85,16 +85,20 @@ export interface DocAiGatewayToolDefinition {
   readonly inputSchema: Record<string, unknown>;
 }
 
+export interface DocAiGatewayToolCall {
+  readonly id: string;
+  readonly name: string;
+  readonly arguments: Record<string, unknown>;
+  /** Opaque gateway state for this turn only. Never expose it to tools or the client. */
+  readonly continuation?: string;
+}
+
 export type DocAiGatewayMessage =
   | { readonly role: "user" | "assistant"; readonly content: string }
   | {
     readonly role: "assistant";
     readonly content: string;
-    readonly toolCalls: readonly {
-      readonly id: string;
-      readonly name: string;
-      readonly arguments: Record<string, unknown>;
-    }[];
+    readonly toolCalls: readonly DocAiGatewayToolCall[];
   }
   | {
     readonly role: "tool";
@@ -146,12 +150,7 @@ export type DocAiGatewayEvent =
     readonly type: "delta";
     readonly text: string;
   }
-  | {
-    readonly type: "tool_call";
-    readonly id: string;
-    readonly name: string;
-    readonly arguments: Record<string, unknown>;
-  }
+  | ({ readonly type: "tool_call" } & DocAiGatewayToolCall)
   | {
     readonly type: "done";
     readonly requestId: string;
@@ -550,7 +549,10 @@ export function parseDocAiGatewayEvent(eventName: string, raw: unknown): DocAiGa
     const name = boundedString(raw.name, 80);
     if (!id || !name) return null;
     const args = isRecord(raw.arguments) ? raw.arguments : {};
-    return { type: "tool_call", id, name, arguments: args };
+    const continuation = raw.continuation;
+    if (continuation !== undefined && (typeof continuation !== "string" || continuation.length > 32_768
+      || !/^[A-Za-z0-9+/_-]+={0,2}$/u.test(continuation))) return null;
+    return { type: "tool_call", id, name, arguments: args, ...(continuation ? { continuation } : {}) };
   }
   if (kind === "done") {
     const requestId = boundedString(raw.requestId, 160) ?? "";
