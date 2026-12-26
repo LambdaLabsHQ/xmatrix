@@ -6,6 +6,7 @@
 import {
   DOC_AI_DEFAULT_MAX_TASK_CREDITS,
   DOC_AI_MAX_TOOL_STEPS,
+  DOC_AI_SETUP_TOOL_NAMES,
   parseDocAiTurnRequest,
   type DocAiLedger,
   type DocAiStatusResponse,
@@ -126,6 +127,12 @@ export function registerDocAiRoutes(
       if (!turnRequest) {
         return c.json({ error: "Invalid Document AI turn request", code: "invalid_doc_ai_request" }, 400, PRIVATE_NO_STORE);
       }
+      if (
+        turnRequest.taskKind === "setup_guide"
+        && !(await admitRequest(c.env, "doc_ai_setup", authUser.id, { spaceId }))
+      ) {
+        return rateLimitedResponse();
+      }
 
       const gateway = gatewayFactory(c.env);
       const ledger = ledgerFactory(c.env);
@@ -148,6 +155,7 @@ export function registerDocAiRoutes(
           spaceId,
           authUser,
           ...(turnRequest.channelId ? { activeChannelId: turnRequest.channelId } : {}),
+          ...(turnRequest.taskKind === "setup_guide" ? { allowedToolNames: DOC_AI_SETUP_TOOL_NAMES } : {}),
         }),
         signal,
         onTelemetry: (point) => {
