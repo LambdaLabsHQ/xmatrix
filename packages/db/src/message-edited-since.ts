@@ -341,7 +341,7 @@ export async function readChannelEditedMessagesSince(
 
   requireAuthorizedChannel(
     rows[0]?.history_authorized,
-    () => new MessageAuthorityError("forbidden", 403, "Channel message read is not authorized"),
+    () => new MessageAuthorityError("forbidden", 403, "Document read is not authorized"),
   );
   const allMatched = rows.filter((row): row is EditedSinceRow & MessageRow => typeof row.message_id === "string");
   const hasMore = allMatched.length > limit;

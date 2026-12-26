@@ -250,7 +250,7 @@ export async function reconcileNornPrograms(env: Env, channelId: string, postCom
       continue;
     }
     if (instanceHolder(delivery.holder) && !delivery.addressed) {
-      await syncStepBranches(env, programs.spaceId, delivery, await programs.advance(scope, nornStep({ requestId: delivery.requestId, epoch: delivery.epoch, reply: { tag: "Broke", reason: `${delivery.holder} no longer takes messages in this conversation` } })));
+      await syncStepBranches(env, programs.spaceId, delivery, await programs.advance(scope, nornStep({ requestId: delivery.requestId, epoch: delivery.epoch, reply: { tag: "Broke", reason: `${delivery.holder} no longer accepts requests in this conversation` } })));
       undeliverable = true;
       continue;
     }

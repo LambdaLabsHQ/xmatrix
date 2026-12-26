@@ -147,7 +147,7 @@ export function createXMediaCapability(input: {
   };
   async function sourceRead(reference: XMediaSourceReference, allow: XMediaAllow): Promise<{ response: Response; source: Source }> {
     if (!REF.test(reference.messageId) || !REF.test(reference.attachmentId)) {
-      throw new ProviderRequestError(400, "Name one message ID and attachment ID in this Channel");
+      throw new ProviderRequestError(400, "Name one block ID and attachment ID in this Channel");
     }
     const response = await handleRelayV2MessageAttachmentProductMedia({
       request: new Request("https://hub.internal/api/relay-v2/message-attachments/product-media", {

@@ -51,7 +51,7 @@ pub fn post_commit_unconfirmed_launch_notice(
         tried + ". No Agent was started. Send the summon again. Diagnostic reference: " + diagnostic_id
     }
     return "Agent launch could not finish: the xMatrix database did not respond in time (database_unavailable); " +
-      tried + ". Check which summons in this message started before sending it again. Diagnostic reference: " + diagnostic_id
+      tried + ". Check which summons started for this block before retrying. Diagnostic reference: " + diagnostic_id
   }
   let code = post_commit_public_error_code(error_code)
   if has_refusal && code.length() > 0 && refusal_msg.length() > 0 {
@@ -59,7 +59,7 @@ pub fn post_commit_unconfirmed_launch_notice(
   }
   "The launch request could not be confirmed" +
   (if code.length() > 0 { " (" + code + ")" } else { "" }) +
-  ". An Agent may already have been allocated. Check this message's launch status before submitting the message again. Diagnostic reference: " +
+  ". An Agent may already have been allocated. Check the launch status on this block before retrying. Diagnostic reference: " +
   diagnostic_id
 }
 

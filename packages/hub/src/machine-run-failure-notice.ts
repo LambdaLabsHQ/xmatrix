@@ -99,7 +99,7 @@ export async function signedOutStartNoticeCommand(input: Omit<MachineRunFailureN
     commandId: `machine-run-signed-out-notice:${digest}`.slice(0, 200),
     messageId: `system:machine-run-signed-out:${digest}`.slice(0, 200), channelId: input.channelId,
     body: `Couldn't start @${input.agentName}${onMachine(input)}. ${harnessSignedOutSentence(input.signedOut)} ` +
-      `Sign it in from here${summon ? ", then the message goes to it" : ""}.`,
+      `Sign it in from here${summon ? ", then it can take this request" : ""}.`,
     messageKind: "xmatrix.system.runtime-failure", ...systemNoticeAuthor(input),
     residual: { appMetadata: { xmatrixProvenance: "system_fact", xmatrixSystemNotice: true, runId: input.runId,
       kind: HARNESS_SIGNED_OUT_NOTICE_KIND, signedOut: input.signedOut, ...summon } },
@@ -139,7 +139,7 @@ export async function startupFallbackNoticeCommand(input: {
   return {
     commandId: `startup-fallback-notice:${digest}`.slice(0, 200),
     messageId: `system:startup-fallback:${digest}`.slice(0, 200), channelId: input.channelId,
-    body: `@${input.agentName} is taking this message instead.`,
+    body: `@${input.agentName} is taking this request instead.`,
     messageKind: "xmatrix.system.runtime-failure", ...systemNoticeAuthor(input),
     residual: { appMetadata: { xmatrixProvenance: "system_fact", xmatrixSystemNotice: true,
       source: "startup_fallback", runId: input.runId } },

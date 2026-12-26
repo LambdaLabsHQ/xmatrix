@@ -149,7 +149,7 @@ export function registerAgentLaunchRoutes(app: Hono<{ Bindings: Env }>): void {
     if (harness) {
       // The pick is summoned like any other: an `@<harness>` reply to the message.
       const summon = summonFirstMessageHarness({ env: c.env, channelId, messageId, actorUserId: actor, harness })
-        .catch(error => console.error("First message summon failed", { channelId, messageId,
+        .catch(error => console.error("Opening block summon failed", { channelId, messageId,
           error: error instanceof Error ? error.message : String(error) }));
       try { c.executionCtx.waitUntil(summon); } catch { await summon; }
     }

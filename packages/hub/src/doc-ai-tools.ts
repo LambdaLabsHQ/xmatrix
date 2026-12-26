@@ -4,7 +4,7 @@
  * Every read and write executes strictly under the authenticated Human caller's
  * Space principal through the Hub's single owning authorities:
  *   - Pages: `pageRepository` + `sessionCall(/internal/edit)` + `pageSectionEditGate`
- *   - Channels: `channelSpaceId` containment + `postgresMessageHistory` + `dispatchProductMessageAppend`
+ *   - Channels: `channelSpaceId` containment + `readDocumentExcerpt` + `dispatchProductMessageAppend`
  *   - Connectors: `listAppConnections` (redacted) + `recordedRead` (read-only)
  */
 import { pageSectionEditGate } from "@xmatrix/core-mbt";
@@ -20,7 +20,7 @@ import type { AuthUser } from "./auth";
 import { recordedRead } from "./index-routes-connector-call";
 import { createProductPage } from "./index-routes-pages";
 import { pageRepository, sessionCall, sessionPrincipal } from "./page-session-client";
-import { postgresMessageHistory } from "./postgres-message-authority";
+import { readDocumentExcerpt } from "./channel-document-window";
 import { dispatchProductMessageAppend } from "./product-message-append";
 import { runPrincipalOf } from "./run-principal";
 import { channelSpaceId } from "./space-reads";
@@ -87,6 +87,25 @@ async function assertChannelInSpace(env: Env, spaceId: string, channelId: string
   } catch {
     return false;
   }
+}
+
+// Bound the serialized JSON, including escaping. Keep the document tail
+// intact instead of cutting a JSON object or an identifier in half.
+export function documentToolResult(channelId: string, excerpt: Awaited<ReturnType<typeof readDocumentExcerpt>>): DocAiToolExecutionResult {
+  const blocks: typeof excerpt.blocks = [];
+  let remaining = MAX_CHANNEL_READ_CHARS - JSON.stringify({ ok: true, channelId, hasEarlier: false, blocks: [] }).length;
+  for (const block of excerpt.blocks.toReversed()) {
+    const entry = { ...block, body: clipText(block.body, 1_600) };
+    const size = JSON.stringify(entry).length;
+    if (size > remaining) break;
+    remaining -= size + 1;
+    blocks.unshift(entry);
+  }
+  const hasEarlier = Boolean(excerpt.beforeBlockId) || blocks.length < excerpt.blocks.length;
+  return {
+    ok: true, summary: `Read ${blocks.length} document blocks`,
+    content: serializeResult({ ok: true, channelId, hasEarlier, blocks }),
+  };
 }
 
 export function createHubDocAiToolExecutor(ctx: DocAiToolContext): DocAiToolExecutor {
@@ -270,7 +289,7 @@ export function createHubDocAiToolExecutor(ctx: DocAiToolContext): DocAiToolExec
           };
         }
 
-        case "channel_read_recent": {
+        case "channel_read_document": {
           const channelId = reqString(args, "channelId", 120);
           if (!channelId) return toolFailure("channelId is required", "invalid_args");
           if (!(await assertChannelInSpace(ctx.env, ctx.spaceId, channelId))) {
@@ -278,37 +297,17 @@ export function createHubDocAiToolExecutor(ctx: DocAiToolContext): DocAiToolExec
           }
           const rawLimit = typeof args.limit === "number" && Number.isSafeInteger(args.limit) ? args.limit : 20;
           const limit = Math.max(1, Math.min(40, rawLimit));
-          const history = await postgresMessageHistory(ctx.env, {
-            channelId,
-            principal: { kind: "user", id: ctx.authUser.id },
-            limit,
-            order: "position",
+          const excerpt = await readDocumentExcerpt(ctx.env, {
+            channelId, principal: { kind: "user", id: ctx.authUser.id }, limit,
           });
-          const rawMessages = Array.isArray(history.messages) ? history.messages : [];
-          const messages = rawMessages
-            .map((entry) => {
-              const row = entry as Record<string, unknown>;
-              const from = row.from as Record<string, unknown> | undefined;
-              return {
-                messageId: String(row.messageId ?? ""),
-                sequence: Number(row.sequence ?? 0),
-                author: String(from?.name ?? from?.id ?? "unknown"),
-                authorKind: String(from?.kind ?? "user"),
-                body: clipText(String(row.body ?? ""), 1_600),
-              };
-            })
-            .filter((row) => row.body.length > 0);
-          return {
-            ok: true,
-            summary: `Read ${messages.length} message(s) from Channel`,
-            content: clipText(JSON.stringify({ ok: true, channelId, messages }), MAX_CHANNEL_READ_CHARS),
-          };
+          return documentToolResult(channelId, excerpt);
         }
 
-        case "channel_post_message": {
+        case "channel_append_block": {
           const channelId = reqString(args, "channelId", 120);
           const body = reqString(args, "body", 24_000);
-          const underMessageId = optString(args, "underMessageId", 120);
+          const underMessageId = reqString(args, "underBlockId", 120);
+          if (args.underBlockId !== undefined && !underMessageId) return toolFailure("Invalid parent block", "invalid_args");
           if (!channelId || !body) return toolFailure("channelId and body are required", "invalid_args");
           if (!(await assertChannelInSpace(ctx.env, ctx.spaceId, channelId))) {
             return toolFailure("Channel is not in the current Space", "channel_out_of_scope");
@@ -324,12 +323,12 @@ export function createHubDocAiToolExecutor(ctx: DocAiToolContext): DocAiToolExec
             residual: { appMetadata: { xmatrixDocAi: true } },
           });
           if (!appended.ok) {
-            return toolFailure(`Message post refused (${appended.status})`, "channel_post_refused");
+            return toolFailure(`Block insertion refused (${appended.status})`, "channel_post_refused");
           }
           return {
             ok: true,
-            summary: "Posted update to Channel",
-            content: serializeResult({ ok: true, channelId, messageId }),
+            summary: "Added a block to the Channel document",
+            content: serializeResult({ ok: true, channelId, blockId: messageId }),
           };
         }
 

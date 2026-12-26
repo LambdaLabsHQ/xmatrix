@@ -250,7 +250,7 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
         }))[0];
         requireAuthorizedChannel(row?.channel_authorized, messageCapabilityError);
         if (!row.sender_identity) throw msgErr(
-          "message_sender_unavailable", 409, "Message sender is unavailable",
+          "message_sender_unavailable", 409, "Block author is unavailable",
         );
         const workTarget = input.workTarget
           ? await resolveMessageWorkTarget(transaction, {
@@ -323,7 +323,7 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
         if (existing.channel_id !== channelId) throw msgErr("idempotency_conflict", 409, "Command id was reused");
         const existingSequence = Number(existing.sequence);
         if (!Number.isSafeInteger(existingSequence) || existingSequence < 1) {
-          throw msgErr("message_sequence_unavailable", 503, "Message sequence is unavailable", true);
+          throw msgErr("message_sequence_unavailable", 503, "Block sequence is unavailable", true);
         }
         if (existing.state === "committed") {
           return { sequence: existingSequence, state: existing.state };
@@ -348,7 +348,7 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
         [spaceId, channelId, observedPostgresHead, new Date().toISOString()]);
       const sequence = Number(allocated?.allocated_sequence);
       if (!Number.isSafeInteger(sequence) || sequence < 1) {
-        throw msgErr("message_sequence_unavailable", 503, "Message sequence is unavailable", true);
+        throw msgErr("message_sequence_unavailable", 503, "Block sequence is unavailable", true);
       }
       const now = new Date();
       const inserted = await queryOne<QueryResultRow & {
@@ -577,7 +577,7 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
           spaceId, channelId, messageId, authorKind: senderKind, authorId: senderId, actorUserId: principal.id,
         })) throw msgErr("invocation_source_unavailable", 409, "The original request is no longer current");
         if (preflight.duplicate_exists) throw msgErr(
-          "message_exists", 409, "Message already exists",
+          "message_exists", 409, "Block already exists",
         );
         sequenceReservation = {
           channel_id: preflight.reservation_channel_id,
@@ -612,7 +612,7 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
           return probe.result_json!;
         }
         if (!probe?.run_channel_id) throw msgErr(
-          "agent_run_forbidden", 403, "Message requires its exact active Agent Run", false, "run_missing",
+          "agent_run_forbidden", 403, "Block requires its exact active Agent Run", false, "run_missing",
         );
         await lockAgentRunChannels(transaction, probe.run_channel_id, channelId);
         const auth = (await transaction.query<AppendAgentAuthorizeRow>({
@@ -695,7 +695,7 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
         });
         if (forbiddenReason) {
           throw msgErr(
-            "agent_run_forbidden", 403, "Message requires its exact active Agent Run", false, forbiddenReason,
+            "agent_run_forbidden", 403, "Block requires its exact active Agent Run", false, forbiddenReason,
           );
         }
         const binding = auth?.binding_json;
@@ -752,7 +752,7 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
         }
         requireAuthorizedChannel(auth.target_agent_authorized, messageCapabilityError);
         if (auth.duplicate_exists) throw msgErr(
-          "message_exists", 409, "Message already exists",
+          "message_exists", 409, "Block already exists",
         );
         sequenceReservation = {
           channel_id: auth.reservation_channel_id,
@@ -791,7 +791,7 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
         for (const subjectId of targets.keys()) preAuthorizedTargets.add(subjectId);
         agentTargets = await resolveMessageAgentTargets(transaction, { spaceId, channelId, messageId, body: attentionBody });
         if (!agentTargets) throw msgErr("invocation_target_limit_exceeded", 400,
-          "Existing-instance addresses exceed the message count or storage bound");
+          "Existing-instance addresses exceed the block count or storage bound");
       }
       if (input.replyToMessageId) {
         const replyToMessageId = bounded(input.replyToMessageId, "replyToMessageId");
@@ -1012,7 +1012,7 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
         maxRows: 1,
       }))[0];
       if (!committedFacts?.channel_id) throw msgErr(
-        "message_exists", 409, "Message already exists",
+        "message_exists", 409, "Block already exists",
       );
       if (launch) {
         const launchActorUserId = input.launchActorUserId ?? stopActorUserId;
@@ -1143,7 +1143,7 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
       );
       if (admission?.accepted && !admission.sequence_confirmed) throw msgErr(
         "message_sequence_confirmation_failed", 500,
-        "Message sequence confirmation failed",
+        "Block sequence confirmation failed",
       );
       if (dingtalkEffect) await finishDingTalkEffect(transaction,dingtalkEffect);
       const published = publishedResult(admission, this.billing, {
@@ -1207,7 +1207,7 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
     const expectedBodyHash = input.expectedBodyHash === undefined ? undefined
       : digest(input.expectedBodyHash, "expectedBodyHash");
     if (principal.kind !== "user" && principal.kind !== "agent") throw msgErr(
-      "forbidden", 403, "Message receipts require a Human or Agent principal");
+      "forbidden", 403, "Block receipts require a Human or Agent principal");
     if (principal.kind === "agent" && !input.runProof) throw msgErr(
       "agent_run_forbidden", 403, "An Agent receipt requires its exact active Run", false, "proof_missing");
     return this.retryInSpace(requestId, "message.http-append-receipt", spaceId, async (tx) => {
@@ -1361,7 +1361,7 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
         `SELECT ${MESSAGE_CORE_COLUMNS} FROM data.messages
           WHERE space_id = $1 AND channel_id = $2 AND message_id = $3 AND deleted_at IS NULL LIMIT 1`,
         [spaceId, channelId, messageId],
-        () => msgErr("message_not_found", 404, "Message not found"));
+        () => msgErr("message_not_found", 404, "Block not found"));
       return serializeMessage(row);
     });
   }
@@ -1428,7 +1428,7 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
     const access = MESSAGE_MUTATION_ACCESS[input.family ?? "edit-message"];
     return this.mutateMessage(mutation, "message.edit", "message-edit", access, async (transaction, candidate) => {
       if (candidate.recalled_at !== null || candidate.payload_bundle_base64 === null) {
-        throw msgErr("message_not_editable", 409, "Message cannot be edited");
+        throw msgErr("message_not_editable", 409, "Block cannot be edited");
       }
       const now = timestamp(input.editedAt, "editedAt");
       const entityVersion = expectedVersion + 1;
@@ -1554,7 +1554,7 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
         transaction, { spaceId, channelId, messageId, principal }, true, "participant",
       );
       if (candidate.recalled_at !== null) {
-        throw msgErr("message_not_movable", 409, "Recalled message cannot be moved");
+        throw msgErr("message_not_movable", 409, "Removed blocks cannot be moved");
       }
       if (
         input.expectedEntityVersion !== undefined &&
@@ -1563,7 +1563,7 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
         throw msgErr(
           "message_version_conflict",
           409,
-          `Message ${messageId} was concurrently modified (current v${candidate.entity_version}, expected v${input.expectedEntityVersion})`,
+          `Block ${messageId} was concurrently modified (current v${candidate.entity_version}, expected v${input.expectedEntityVersion})`,
         );
       }
       return work({
@@ -1645,7 +1645,7 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
       const latest = await queryOne<MessageMoveProvenanceRow>(transaction, "message_move_latest_v1",
         `SELECT * FROM data.message_moves WHERE space_id = $1 AND channel_id = $2 AND message_id = $3
           ORDER BY entity_version DESC, moved_at DESC LIMIT 1`, [spaceId, channelId, messageId]);
-      if (!latest) throw msgErr("move_not_found", 404, "Message has no move history to revert");
+      if (!latest) throw msgErr("move_not_found", 404, "Block has no move history to revert");
       if (latest.target_kind === "revert") throw msgErr("move_already_reverted", 409, "Latest move was already reverted");
       let restoredParentId: string | null = latest.from_parent_message_id;
       const latestMovedAt = iso(latest.moved_at) ?? now;

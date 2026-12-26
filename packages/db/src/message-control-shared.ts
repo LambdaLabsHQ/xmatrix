@@ -466,7 +466,7 @@ export function messageIdentity(input: Parameters<typeof messageScope>[0] & { me
 }
 
 export function requireMessageUpdate(rows: readonly QueryResultRow[]): void {
-  if (!rows[0]) throw msgErr("message_version_conflict", 409, "Message version changed");
+  if (!rows[0]) throw msgErr("message_version_conflict", 409, "Block version changed");
 }
 
 export async function activeAppendPrincipal(transaction: DatabaseTransaction,
@@ -634,7 +634,7 @@ export async function effectiveAppendPrincipal(
   });
   if (!run || forbiddenReason) {
     throw msgErr(
-      "agent_run_forbidden", 403, "Message requires its exact active Agent Run", false, forbiddenReason ?? "run_missing",
+      "agent_run_forbidden", 403, "Block requires its exact active Agent Run", false, forbiddenReason ?? "run_missing",
     );
   }
   const channelInstanceId = Number(run.channel_instance_id);
@@ -886,7 +886,7 @@ export async function mutableMessage(
       AND m.message_id = $3 ${includeDeleted && !lock ? "" : "AND m.deleted_at IS NULL"} LIMIT 1${lock ? " FOR UPDATE" : ""}`,
     [input.spaceId, input.channelId, input.messageId],
   );
-  if (!stored) throw msgErr("message_not_found", 404, "Message not found");
+  if (!stored) throw msgErr("message_not_found", 404, "Block not found");
   return authorizeMutableMessageRow(
     { ...stored, channel_mode: channel.mode },
     input.principal,
@@ -930,7 +930,7 @@ export async function mutableMessagesBatch(
   const checkSpaceAdmin = makeSpaceAdminChecker(transaction, input.spaceId, input.principal);
   for (const entry of input.entries) {
     const stored = byId.get(entry.messageId);
-    if (!stored) throw msgErr("message_not_found", 404, "Message not found");
+    if (!stored) throw msgErr("message_not_found", 404, "Block not found");
     out.set(
       entry.messageId,
       await authorizeMutableMessageRow({ ...stored, channel_mode: channel.mode }, input.principal, entry.access, checkSpaceAdmin),
@@ -1225,7 +1225,7 @@ export function publishedResult(
   input: { billable: boolean; now: string },
 ): Record<string, unknown> {
   if (!admission) throw msgErr(
-    "billing_admission_unavailable", 500, "Message billing admission is unavailable",
+    "billing_admission_unavailable", 500, "Block billing admission is unavailable",
   );
   if (input.billable) {
     const { channel_id: _channel, accepted: _accepted, result_json: _result, sequence_confirmed: _confirmed,
@@ -1236,7 +1236,7 @@ export function publishedResult(
     );
   }
   if (!admission.result_json) throw msgErr(
-    "message_receipt_unavailable", 500, "Message receipt is unavailable",
+    "message_receipt_unavailable", 500, "Block receipt is unavailable",
   );
   const notice = input.billable ? billing.message.notice?.(admission) : null;
   // The notice is this commit's alone: it is not part of the stored receipt,
@@ -1481,7 +1481,7 @@ export class PostgresMessageRepositoryCore {
       if (replay) return replay;
       const candidate = await mutableMessage(transaction, { spaceId, channelId, messageId, principal }, true, access);
       if (Number(candidate.entity_version) !== mutation.expectedVersion) throw msgErr(
-        "message_version_conflict", 409, "Message version changed",
+        "message_version_conflict", 409, "Block version changed",
       );
       return apply(transaction, candidate);
     });

@@ -3100,7 +3100,7 @@ function FullMessageRow({
             </span>
           )}
           {message.senderKind === "agent" && !message.reservedSystemAgent && senderStatus === "offline" && (
-            <span className={tagClass("app-sender-instance-stale-badge")} title="This message came from an agent instance that is no longer live in this channel.">
+            <span className={tagClass("app-sender-instance-stale-badge")} title="This block was written by an agent instance that is no longer live in this Flow.">
               instance offline
             </span>
           )}

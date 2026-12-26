@@ -117,7 +117,7 @@ export class PostgresMessageAskRepository {
       // is reconciled below, but a stale/withdrawn source still fails closed.
       if (!source) {
         if (await this.replay(tx, input, hash)) return;
-        throw new ControlError("message_ask_unavailable", 409, "This message changed or already has an Agent. Refresh the conversation before choosing again.");
+        throw new ControlError("message_ask_unavailable", 409, "This block changed or already has an Agent. Refresh the conversation before choosing again.");
       }
       await requireRoutableHarness(tx, this.placement.spaceId, input.harness);
       await tx.query({ name: "message_ask_choice_open_v1", text: `INSERT INTO data.first_message_launch_choices
@@ -131,7 +131,7 @@ export class PostgresMessageAskRepository {
         WHERE space_id=$1 AND channel_id=$2 AND message_id=$3 AND author_user_id=$4 AND choice IS NULL
           AND (failure_code IS NOT NULL OR recommendation IS NULL)`,
       values: [this.placement.spaceId, input.channelId, input.messageId, input.actorUserId, input.harness, source.input_version, hash], maxRows: 0 });
-      if (!await this.replay(tx, input, hash)) throw new ControlError("launch_choice_taken", 409, "This message already has a decision. Refresh the conversation to see it.");
+      if (!await this.replay(tx, input, hash)) throw new ControlError("launch_choice_taken", 409, "This block already has a decision. Refresh the conversation to see it.");
     });
   }
 

@@ -16,12 +16,12 @@ Google Cloud's General Service Terms §17 (GCP Access Tools, effective
 architecture, topology, summaries and findings obtained through an API or MCP)
 for more than 30 days, or after the tool is disconnected. The manifest
 declares `resultRetentionDays: 29`, so the Hub deletes what `gcp` returned at
-29 days: its receipts and Monitoring incident messages become delete
+29 days: its receipts and Monitoring incident blocks become delete
 tombstones, execution summaries and reasons are cleared, and private originals
 lose their ref and are physically deleted without the 31-day upload safety
 window. Disconnecting the connection deletes all of them at once; reconnecting
 is never needed to keep using it. The Space's retention clock is armed when
-`gcp` authors a message or is disconnected and re-arms for the next due result;
+`gcp` writes a block or is disconnected and re-arms for the next due result;
 nothing polls. Calls stay explicit, one bounded page each, so the connector
 does not scrape or probe.
 
@@ -67,7 +67,7 @@ Worker mutation is needed.
 
 ## Commands
 
-Commands run from Channel messages, under the app permission. Use an
+Commands run in Channel document blocks, under the app permission. Use an
 explicit project ID or number and Cloud Run region:
 
 Region numbers can have two digits, such as `europe-west10` and `europe-west12`.

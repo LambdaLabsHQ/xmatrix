@@ -340,6 +340,29 @@ test("an opening bundle that advances contentRevision keeps its bundled edits wi
   await assertBundleRenderedWithoutFallbackReads(page, id, text);
 });
 
+test("hover cannot extend the lifetime of a stalled sidebar Memory read into the next press", async ({ page }) => {
+  const { id, text, history } = await openWithPendingMemory(page);
+  await recordSwitchTiming(page);
+  const row = page.locator(`[data-channel-row-id="${id}"]`);
+  await row.hover();
+  // Hover joins the sidebar read while it is still fresh. Keep it blocked
+  // beyond the 2.5 s adoption limit and serve only a new foreground open.
+  await page.waitForTimeout(2_600);
+  await deferAllChannelReads(page, id);
+  await fixtureRule(page, {
+    id: "fresh-foreground", pattern: "**/api/xmatrix/channels/open",
+    responder: { kind: "static", forChannelId: id, json: { history, openBundle: buildSwitchBundle(id) } },
+  });
+  await row.click();
+  await assertBundleRenderedWithoutFallbackReads(page, id, text);
+  const reads = await fixtureRequestBodies(page, "fresh-foreground");
+  expect(reads.filter(body => body.afterSequence === undefined)).toHaveLength(1);
+  const { timing, wait } = await completedSwitchTiming(page);
+  expect(timing).toMatchObject({ cache: "miss", messagesMs: 0 });
+  expect(wait).toBeUndefined();
+  await releaseFixture(page, "open-bundle-b");
+});
+
 test("a stalled Memory bundle does not hold back independent reads or lose its claim", async ({ page }) => {
   const { id, text } = await openWithPendingMemory(page);
   await recordSwitchTiming(page);

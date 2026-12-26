@@ -138,7 +138,7 @@ export async function dispatchProductBlockRevisionCommand(
   if (input.senderKind === "system") {
     return writeReceipt({
       code: "block_revision_command_ignored",
-      text: "System messages cannot execute block revision commands.",
+      text: "System blocks cannot execute block revision commands.",
     });
   }
 

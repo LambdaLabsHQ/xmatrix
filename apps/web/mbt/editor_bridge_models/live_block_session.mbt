@@ -629,7 +629,7 @@ pub fn session_plan_commit_failure(
     mark_opening_retry: append_through_doc ||
     (starts_conversation && !should_close_after && !has_bound_block),
     failure_action: if is_insert {
-      "Couldn't send the message"
+      "Couldn't save the new block"
     } else {
       "That didn't work"
     },

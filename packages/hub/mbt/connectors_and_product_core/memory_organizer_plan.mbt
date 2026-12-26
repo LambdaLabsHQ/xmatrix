@@ -152,7 +152,7 @@ pub fn memory_org_build_triage_header_json(
   parts.push("Space Memory hierarchy (indented parent -> child; pageId | accessMode | title — summary):")
   parts.push(tree_text)
   parts.push("")
-  parts.push("Flow messages (oldest first):")
+  parts.push("Flow excerpt (document order, # numbers identify blocks):")
   join_strings(parts, "\n")
 }
 

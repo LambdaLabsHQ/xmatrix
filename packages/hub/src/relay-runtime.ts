@@ -236,7 +236,7 @@ export class RelayRuntimeLive extends DurableObject<Env> {
       const agentDelivery = body && !Array.isArray(body) ? parseAgentChannelLiveDelivery(body) : undefined;
       const wantsHuman = Array.isArray(body?.recipientUserIds) && body.recipientUserIds.length > 0;
       const humanDelivery = wantsHuman && body ? parseHumanChannelLiveDelivery(body) : undefined;
-      if (!agentDelivery || (wantsHuman && !humanDelivery)) return jsonNoStore({ error: "Invalid channel message delivery" }, 400);
+      if (!agentDelivery || (wantsHuman && !humanDelivery)) return jsonNoStore({ error: "Invalid block delivery" }, 400);
       const agent = body!.instances === false ? { matched: 0, delivered: 0, interrupted: 0 } : await this.productAdapter.deliverAgentChannelMessage(agentDelivery);
       const human = humanDelivery ? this.productAdapter.deliverHumanChannelMessage(humanDelivery) : undefined;
       return jsonNoStore({ agent, ...(human !== undefined ? { human } : {}) });

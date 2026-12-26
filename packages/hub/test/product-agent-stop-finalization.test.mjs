@@ -364,7 +364,7 @@ test("model/effort control command parsing, delivery intent, quota/state switchi
   assert.deepEqual([(await stateMsg("starting")).starting, (await stateMsg("asleep")).starting], [true, undefined]);
   assert.equal((await stateMsg("starting")).message, "@claude:3 is still starting on build-box and did not come up while xMatrix waited. Send this again once it is running.");
   assert.equal((await stateMsg("running")).message, "@claude:3 is not connected to xMatrix right now on build-box and did not come back while xMatrix waited. Send this again once it is back.");
-  assert.equal((await stateMsg("asleep")).message, "@claude:3 is asleep, so it has no session to switch. It wakes on its next message; send this again then.");
+  assert.equal((await stateMsg("asleep")).message, "@claude:3 is asleep, so it has no session to switch. It wakes on its next request. Retry the switch then.");
   assert.equal((await stateMsg("stopped")).message, "@claude:3 has stopped. Restart it from the Collaborators panel (or restore its declaration), then try again.");
   assert.deepEqual((await decide({ kind: "model", value: "fable" }, undefined, missing)).result, missing);
   assert.deepEqual((await decide({ kind: "model", value: "fable" }, running({ agentName: "codex", usage: fableUsedUp }), missing)).result, missing);

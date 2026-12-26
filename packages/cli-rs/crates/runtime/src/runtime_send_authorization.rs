@@ -33,7 +33,7 @@ pub(super) async fn authorize_send(
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"._:-".contains(&b))
     {
-        return Err(failure("Send Channel or message ID is invalid"));
+        return Err(failure("Channel or block ID is invalid"));
     }
     let context = super::daemon_request_agent_context(broker, request)
         .ok_or_else(|| failure("Send capability is no longer available"))?;

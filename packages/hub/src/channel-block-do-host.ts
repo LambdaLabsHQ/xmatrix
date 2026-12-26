@@ -383,7 +383,7 @@ export class ChannelBlockDoHost {
     try {
       const command = payload.command!;
       if (typeof command.expectedEntityVersion === "number" && command.expectedEntityVersion !== session.currentEntityVersion) {
-        return Response.json({ handled: true, error: { status: 409, code: "message_version_conflict", message: "Message version changed since you read it", retryable: false, details: { currentEntityVersion: session.currentEntityVersion } } });
+        return Response.json({ handled: true, error: { status: 409, code: "message_version_conflict", message: "Block version changed since you read it", retryable: false, details: { currentEntityVersion: session.currentEntityVersion } } });
       }
       const receipt = await session.submitExternalEdit({
         incomingBody: String(command.body), ...(typeof command.baseBody === "string" ? { baseBody: command.baseBody } : {}),

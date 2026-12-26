@@ -1054,7 +1054,7 @@ function buildTombstoneProductMessage(
 
 function decodeLocalPayloadBundle(candidate: Record<string, unknown>) {
   if (typeof candidate.payloadBundleBase64 !== "string") {
-    throw new MessageAuthorityError("message_payload_not_local", 409, "Archived message payload must be restored before mutation");
+    throw new MessageAuthorityError("message_payload_not_local", 409, "Archived block content must be restored before mutation");
   }
   return decodeRelayV2MessagePayloadBundle(base64UrlDecodeBytes(candidate.payloadBundleBase64));
 }
@@ -1362,7 +1362,7 @@ export async function postgresMessageMutation(
       throw error;
     }
   }
-  throw new MessageAuthorityError("message_version_conflict", 409, "Message version changed");
+  throw new MessageAuthorityError("message_version_conflict", 409, "Block version changed");
 }
 
 export type PostgresDocumentPatchPlannedOperation = Exclude<ChunkMutationOp, { readonly kind: "append" }>;

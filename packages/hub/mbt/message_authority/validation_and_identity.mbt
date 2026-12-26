@@ -591,7 +591,7 @@ pub fn classify_postgres_message_failure(
   if is_retryable_postgres {
     return {
       status: 503,
-      error: "PostgreSQL message authority is unavailable",
+      error: "PostgreSQL block authority is unavailable",
       code: "postgres_message_authority_unavailable",
       retryable: true,
       outage: true,
@@ -604,7 +604,7 @@ pub fn classify_postgres_message_failure(
   }
   {
     status: 500,
-    error: "PostgreSQL message request failed",
+    error: "PostgreSQL block request failed",
     code: "postgres_message_authority_internal_error",
     retryable: false,
     outage: false,

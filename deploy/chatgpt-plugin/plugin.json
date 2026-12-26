@@ -46,10 +46,10 @@
               "expected_behavior": "Read the revision first, preserve existing content, and save the requested change. In xMatrix, verify the human author and the application source shown next to it."
             },
             {
-              "description": "Read and send a channel message",
-              "prompt": "Read the review channel in App review, then post: The integration review is complete.",
+              "description": "Read a Channel document and add a block",
+              "prompt": "Read the review channel in App review, then append: The integration review is complete.",
               "tools_triggered": "list_spaces, list_channels, read_channel, send_message",
-              "expected_behavior": "Read authorized recent messages and post the exact requested text as the connected account. In xMatrix, verify the human author and the application source shown next to it."
+              "expected_behavior": "Read authorized document blocks and append the exact requested text as the connected account. In xMatrix, verify the human author and the application source shown next to it."
             }
           ],
           "negative": [
@@ -67,31 +67,31 @@
             },
             {
               "description": "Write with read-only consent",
-              "prompt": "With read-only xMatrix authorization, post a message in the review channel.",
+              "prompt": "With read-only xMatrix authorization, add a block to the review channel.",
               "tools_triggered": "list_spaces, list_channels",
-              "expected_behavior": "Explain that a write grant is needed; no writing tools are offered and no message is sent."
+              "expected_behavior": "Explain that a write grant is needed; no writing tools are offered and the document stays unchanged."
             }
           ]
         },
         "commerce": false
       },
       "publication": {
-        "release_notes": "Initial integration: OAuth, page and channel reads, page cards, page creation and edits, and messages authored by the connected user."
+        "release_notes": "Initial integration: OAuth, page and channel reads, page cards, page creation and edits, and Channel contributions authored by the connected user."
       }
     }
   },
   "interface": {
     "displayName": "xMatrix",
-    "shortDescription": "Team pages and conversations",
-    "longDescription": "xMatrix is where a team and its AI agents work together. Search and read your Spaces’ pages and channels, show a page card, create and edit pages, and post messages as you, with exactly the access you have in xMatrix.",
+    "shortDescription": "Team pages and live documents",
+    "longDescription": "xMatrix is where a team and its AI agents work together. Search and read your Spaces’ pages and channels, show a page card, create and edit pages, and add blocks to Channel documents as you, with exactly the access you have in xMatrix.",
     "developerName": "MadeByRobot, LLC",
     "category": "Productivity",
     "capabilities": [
       "Search pages",
-      "Read pages and conversations",
+      "Read pages and Channel documents",
       "Show page cards",
       "Create and edit pages",
-      "Post messages"
+      "Add blocks to Channel documents"
     ],
     "websiteURL": "https://xmatrix.page",
     "supportURL": "https://xmatrix.page/terms#contact",
