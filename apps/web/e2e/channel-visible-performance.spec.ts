@@ -923,3 +923,75 @@ test("pressing a sidebar row action button does not preload /open or arm switch 
   expect(await fixtureRequests(page, "row-action-target-open")).toEqual([]);
   expect(await fixtureRequestBodies(page, "sample-timing")).toEqual([]);
 });
+
+test("clicking a channel whose bundled edits were invalidated by a live agent push uses one /open bundle without standalone waterfalls", async ({ page }) => {
+  const id = "channel-ws-invalidated-edits";
+  const initialText = "Initial warm revision 5 summary.";
+  const updatedText = "Live agent update at revision 6.";
+  const base = buildChannelRow(E2E_CHANNEL.id, "general", 0, 0, 1);
+  const target = buildChannelRow(id, "ws-invalidated-edits", 30_000, 2, 5);
+  const rev5Messages = buildSwitchMessages(id, initialText);
+  const rev6Messages = [
+    rev5Messages[0]!,
+    { ...rev5Messages[1]!, body: updatedText, editedAt: "2026-12-26T12:00:01.000Z" },
+  ];
+  const rev5History = {
+    channelId: id, hasMore: false, historyHeadSequence: 2,
+    contentAuthority: { protocolVersion: 1, contentRevision: 5 },
+    messages: rev5Messages,
+  };
+  const rev6History = {
+    channelId: id, hasMore: false, historyHeadSequence: 2,
+    contentAuthority: { protocolVersion: 1, contentRevision: 6 },
+    messages: rev6Messages,
+  };
+  const bundle = buildSwitchBundle(id);
+  let pushLiveUpdate: (() => void) | undefined;
+
+  await routeHumanSocket(page, (frame, reply) => {
+    if (frame.type === "ping") reply({ type: "pong", requestId: frame.requestId });
+    pushLiveUpdate = () => {
+      reply({
+        type: "channel_message_updated",
+        channelId: id,
+        contentAuthority: { protocolVersion: 1, contentRevision: 6 },
+        message: rev6Messages[1],
+      });
+    };
+  });
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [base, target] });
+  await recordSwitchTiming(page);
+  await fixtureJson(page, "ws-inv-tails", "**/api/xmatrix/channels/tails", { tails: [rev5History] });
+  await stubEmptyBaseOpen(page, "ws-inv-base-open", base);
+  await fixtureRule(page, {
+    id: "ws-inv-open-rev5",
+    pattern: "**/api/xmatrix/channels/open",
+    responder: { kind: "static", forChannelId: id, json: { history: rev5History, openBundle: bundle } },
+  });
+
+  await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
+  await expect(page.getByText("No content yet.", { exact: true })).toBeVisible();
+  // Wait for sidebar warmup to populate both messages and rev-5 Memory context.
+  await expect.poll(() => fixtureRequests(page, "ws-inv-open-rev5"), { timeout: 3000 }).toHaveLength(1);
+  await page.waitForTimeout(200);
+  // Push a live agent edit over WS: messages stay up-to-date (messagesMs = 0) and
+  // linkedPages/trail remain cached (hasOpeningMemory = true), while bundledPageEdits
+  // are invalidated (hasVerifiedEdits = false).
+  await fixtureRule(page, {
+    id: "ws-inv-open-rev6",
+    pattern: "**/api/xmatrix/channels/open",
+    responder: { kind: "static", forChannelId: id, json: { history: rev6History, openBundle: bundle } },
+  });
+  expect(pushLiveUpdate).toBeDefined();
+  pushLiveUpdate?.();
+  await page.waitForTimeout(150);
+
+  // Hold all standalone Memory/edit endpoints; only a single /open bundle may serve the click.
+  await deferAllChannelReads(page, id, { allowOpen: true });
+  await page.locator(`[data-channel-row-id="${id}"]`).click();
+  await assertSwitchVisible(page, id, updatedText);
+  const standalone = await Promise.all(["held-links", "held-trail", "held-edits", "held-pages"].map(key => fixtureRequests(page, key)));
+  expect(standalone.flat()).toEqual([]);
+  const rev6Opens = await fixtureRequestBodies(page, "ws-inv-open-rev6");
+  expect(rev6Opens.filter(body => body.channelId === id && body.afterSequence === undefined)).toHaveLength(1);
+});

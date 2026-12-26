@@ -514,6 +514,50 @@ export function applyChannelOpenBundleToCaches(
   }
 }
 
+/**
+ * Applies an `older_region` spatial slice's `openBundle` without allowing a partial
+ * older slice read at a newer `contentRevision` (`R+1`) to clobber the held tail
+ * window's verified `pageEdits`, `agentLaunches`, or sidecar revision watermark at `R`.
+ * Immutable page summaries, documents, historical revisions, and message-scoped
+ * private connector results are always admitted.
+ */
+export function applyOlderRegionOpenBundleToCaches(
+  queryClient: QueryClient,
+  userId: string,
+  bundle: ChannelOpenBundle | null | undefined,
+  olderPageContentRevision: number | undefined,
+  heldWindowRevision: number | undefined,
+): void {
+  if (!bundle || !userId || !bundle.channelId) return;
+  if (
+    heldWindowRevision !== undefined
+    && olderPageContentRevision !== undefined
+    && olderPageContentRevision !== heldWindowRevision
+  ) {
+    applyChannelOpenBundleToCaches(
+      queryClient,
+      userId,
+      {
+        channelId: bundle.channelId,
+        spaceId: bundle.spaceId,
+        ...(bundle.pageSummaries ? { pageSummaries: bundle.pageSummaries } : {}),
+        ...(bundle.pageDocuments ? { pageDocuments: bundle.pageDocuments } : {}),
+        ...(bundle.pageRevisions ? { pageRevisions: bundle.pageRevisions } : {}),
+      },
+      undefined,
+    );
+    if (bundle.privateConnectorResults) {
+      const now = Date.now();
+      for (const [messageId, state] of Object.entries(bundle.privateConnectorResults)) {
+        if (!state || (state.status !== "ok" && state.status !== "unavailable")) continue;
+        setSidecarIfNotStale(queryClient, privateConnectorResultQueryKey(userId, bundle.channelId, messageId), state, now);
+      }
+    }
+    return;
+  }
+  applyChannelOpenBundleToCaches(queryClient, userId, bundle, olderPageContentRevision);
+}
+
 /** Seeds lightweight page-reference chip summaries into React Query (from open bundle or batch prewarm tails). */
 export function seedBundledPageSummaries(
   queryClient: QueryClient,

@@ -647,6 +647,47 @@ test("sidebar adoption uses the original request age until claimed, even across 
   assert.equal(await preload.take(key, () => undefined, 13_000), page);
 });
 
+test("trackOpening keeps openingBundle pending across a stale-preload fallback /open and releases on settlement or abort", async (t) => {
+  const preload = new ChannelHistoryPreload();
+  t.after(() => preload.clear());
+  const key = "tok:ch-fallback-open";
+  const stalePage = { messages: [msg("ch-fallback-open", 1)], historyHeadSequence: 1, contentRevision: 1 };
+  const freshPage = { messages: [msg("ch-fallback-open", 2)], historyHeadSequence: 2, contentRevision: 2 };
+
+  // Preload resolves stale against catalog head 2 -> take() rejects it and clears opening.
+  preload.start(key, async () => stalePage);
+  const rejected = await preload.take(key, () => ({ historyHeadSequence: 2, contentAuthority: { contentRevision: 2 } }));
+  assert.equal(rejected, undefined);
+  assert.equal(preload.hasPendingBundle(key), false);
+
+  // Foreground fetchChannelHistoryQuery starts a fresh /open and tracks it via trackOpening.
+  let resolveFresh;
+  const freshPromise = new Promise((resolve) => { resolveFresh = resolve; });
+  const ac = new AbortController();
+  assert.equal(preload.trackOpening(key, freshPromise, ac.signal), true);
+  assert.equal(preload.hasPendingBundle(key), true);
+  const bundle = preload.openingBundle(key);
+  assert.equal(bundle?.pending(), true);
+
+  // Hold opening across applyChannelHistory microtask.
+  const releaseHold = preload.holdOpening(key);
+  resolveFresh(freshPage);
+  await flushMicrotasks(10);
+  assert.equal(bundle?.pending(), true, "tracked openingBundle must stay pending while holdOpening is active");
+  releaseHold();
+  assert.equal(bundle?.pending(), false, "tracked openingBundle must release immediately once hold releases");
+  assert.equal(preload.hasPendingBundle(key), false);
+
+  // Aborting caller signal releases tracked openingBundle immediately.
+  const ac2 = new AbortController();
+  assert.equal(preload.trackOpening(key, new Promise(() => {}), ac2.signal), true);
+  const bundle2 = preload.openingBundle(key);
+  assert.equal(bundle2?.pending(), true);
+  ac2.abort();
+  assert.equal(bundle2?.pending(), false);
+  assert.equal(preload.hasPendingBundle(key), false);
+});
+
 test("startChannelHistoryRead preloads /open for a message-only /tails window missing Memory context and skips preload on cache hits", async () => {
   const restore = installWindowStubs();
   try {

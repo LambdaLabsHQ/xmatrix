@@ -378,7 +378,7 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
           tailContiguity.forget(channelId);
         }
         const markFullTailRead = replacement?.mark ?? beginHistoryTailRead();
-        const releaseOpeningHold = !replacement && !authoritativeRebuild && hasPreload
+        const releaseOpeningHold = !replacement && !authoritativeRebuild
           ? historyPreloadRef.current.holdOpening?.(historyPreloadKey(accessToken, channelId))
           : undefined;
         try {
