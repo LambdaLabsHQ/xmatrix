@@ -439,7 +439,7 @@ fn active_turn_steer_message(
 /// What the harness reads for a message joined to its running turn.
 fn steered_turn_input(message_text: &str, final_reply_instruction: Option<&str>) -> String {
     let mut input = format!(
-        "[xMatrix] This message joins the running turn without interrupting it.\n\n{message_text}"
+        "[xMatrix] This update joins the running turn without interrupting it.\n\n{message_text}"
     );
     if let Some(instruction) = final_reply_instruction {
         input.push_str("\n\n");

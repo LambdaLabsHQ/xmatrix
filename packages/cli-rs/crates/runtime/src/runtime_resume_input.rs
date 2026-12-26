@@ -134,7 +134,7 @@ mod tests {
     fn a_version_handoff_reconciles_work_without_fabricating_a_user_message() {
         let input = resumed_runtime_message(true, Some("  "), false).unwrap();
         assert!(input.contains("No new user instruction accompanies this recovery"));
-        assert!(input.contains("without posting an unsolicited Channel message"));
+        assert!(input.contains("without adding unsolicited text to the document"));
         assert!(!input.contains("explicit reborn command"));
     }
 }

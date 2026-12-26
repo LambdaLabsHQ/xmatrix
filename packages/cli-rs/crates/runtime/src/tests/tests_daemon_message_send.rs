@@ -222,7 +222,7 @@ async fn send_recovery_checks_receipts_before_replaying_saved_content() {
                 // A 403 with no commit behind it was rejected, not lost: no
                 // recovery hint and no record left waiting for --recover.
                 let error = result.unwrap_err().to_string();
-                assert!(error.contains("was not sent: denied"), "{error}");
+                assert!(error.contains("was not saved: denied"), "{error}");
                 assert!(!error.contains("--recover"), "{error}");
                 assert!(!std::fs::read_dir(fixture.journal_root()).unwrap()
                     .any(|entry| entry.unwrap().path().extension().is_some_and(|ext| ext == "json")));

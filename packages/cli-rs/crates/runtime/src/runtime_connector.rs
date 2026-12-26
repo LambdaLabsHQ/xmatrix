@@ -1,7 +1,7 @@
 //! `xmatrix connector list`: the connected apps of this Agent Run's Channel
 //! and each action's command (docs/design/connector-platform.md §3.5). An
-//! Agent acts in one by sending that command as an ordinary Channel message,
-//! where it is parsed like anyone's and its receipt replies to it.
+//! Agent writes the command in a document block,
+//! where the Hub records the invocation and its receipt.
 
 use serde_json::Value;
 use xmatrix_cli_core::error::Result;
@@ -28,7 +28,7 @@ fn render(listing: &Value) -> String {
             // A read the Hub cannot answer its caller (a subscription) acts on
             // the Channel it is sent in; `read` would promise `xmatrix call`.
             let label = if effect == "read" && action["via"].as_str() == Some("send") {
-                "send"
+                "doc"
             } else {
                 effect
             };
@@ -60,7 +60,7 @@ fn render(listing: &Value) -> String {
         }
     }
     out.push_str(
-        "\nRun one as a Channel message (`⟦doc append⟧<command>⟦/doc⟧`); its result replies to your message.\n",
+        "\nUse `xmatrix call` where indicated. For document actions, write `⟦doc append⟧<command>⟦/doc⟧`.\n",
     );
     out
 }
@@ -96,7 +96,7 @@ mod tests {
     }
 
     #[test]
-    fn a_read_that_only_runs_as_a_channel_message_is_not_labelled_read() {
+    fn document_only_actions_are_labelled_doc() {
         let text = render(&json!({ "connectors": [{
             "provider": "github", "name": "GitHub",
             "actions": [
@@ -106,7 +106,7 @@ mod tests {
                     "description": "Comment." }
             ]
         }] }));
-        assert!(text.contains("  send   @github:subscribe:<target> <text>\n"));
+        assert!(text.contains("  doc    @github:subscribe:<target> <text>\n"));
         assert!(text.contains("  write  @github:comment:<target> <text>\n"));
         assert!(!text.contains("read"));
     }

@@ -41,7 +41,7 @@ async fn flush_headless_delivery_queue(
         payloads.into_iter().next().unwrap_or_default()
     } else {
         format!(
-            "Buffered xMatrix messages delivered at a safe boundary:\n\n{}",
+            "Buffered xMatrix document updates delivered at a safe boundary:\n\n{}",
             payloads.join("\n---\n")
         )
     };
@@ -188,13 +188,13 @@ impl InboundChannelMessage {
         {
             if let Some(target_id) = parse_inline_comment_target(&self.body) {
                 text.push_str(&format!(
-                    "\n\n[xMatrix document placement] This message is inline comment {} on block {target_id}. ALWAYS reply inside the original comment thread using `⟦doc comment reply:{}⟧`, even when you also edit the main body or resolve it. Only update the main body when needed, and only at the relevant anchored spot (`⟦doc patch:{target_id}⟧` / `⟦doc edit:{target_id}⟧` or `⟦doc under:{target_id}⟧` — never `⟦doc append⟧` to unrelated body). If you changed the body, include a link to the changed location (`[label](#doc:{target_id})`, `#section:<slug>`, or `page:<id>#<section>`) in your comment reply; decide for yourself whether to mark `⟦doc comment resolve:{}⟧` — resolved comments and replies disappear from the document flow, so keep it open if the human should still read this thread, and resolve it once the outcome is in the main body or no further human action is needed. Check `xmatrix channel history {} --order position` if uncertain.",
+                    "\n\n[xMatrix document placement] The update concerns inline comment {} on block {target_id}. ALWAYS reply inside the original comment thread using `⟦doc comment reply:{}⟧`, even when you also edit the main body or resolve it. Only update the main body when needed, and only at the relevant anchored spot (`⟦doc patch:{target_id}⟧` / `⟦doc edit:{target_id}⟧` or `⟦doc under:{target_id}⟧` — never `⟦doc append⟧` to unrelated body). If you changed the body, include a link to the changed location (`[label](#doc:{target_id})`, `#section:<slug>`, or `page:<id>#<section>`) in your comment reply; decide for yourself whether to mark `⟦doc comment resolve:{}⟧` — resolved comments and replies disappear from the document flow, so keep it open if the human should still read this thread, and resolve it once the outcome is in the main body or no further human action is needed. Check `xmatrix channel doc read {}` if uncertain.",
                     self.message_id, self.message_id, self.message_id, self.channel_id
                 ));
             } else {
                 let (placement, source) = anchor.marker();
                 text.push_str(&format!(
-                    "\n\n[xMatrix document placement] Check current passages with xmatrix channel history {} --order position. Update affected passages in place when an earlier block changed. For new material here use ⟦doc {placement}:{source}⟧ (or append at the tail if newer turns already follow it); do not back-patch above newer turns.",
+                    "\n\n[xMatrix document placement] Check current passages with xmatrix channel doc read {}. Update affected passages in place when an earlier block changed. For new material here use ⟦doc {placement}:{source}⟧ (or append at the tail if newer turns already follow it); do not back-patch above newer turns.",
                     self.channel_id
                 ));
             }
@@ -635,7 +635,7 @@ fn combined_inbound_channel_prompt(parts: Vec<String>) -> String {
         parts.into_iter().next().unwrap_or_default()
     } else {
         format!(
-            "Multiple xMatrix messages delivered together:\n\n{}",
+            "Multiple xMatrix document updates delivered together:\n\n{}",
             parts.join("\n---\n")
         )
     }

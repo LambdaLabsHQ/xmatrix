@@ -2212,7 +2212,7 @@ fn format_harness_missing_message(
     };
     format!(
         "{HARNESS_MISSING}: {} (`{runtime}`) is not installed where xMatrix starts Agents on this machine. \
-         {install}, {path_hint}, then send the message again.",
+         {install}, {path_hint}, then retry the Agent request.",
         preset.display_name
     )
 }
@@ -2976,14 +2976,14 @@ mod harness_launcher_preflight_tests {
         assert!(!win_codex.contains("~/.local/bin"), "{win_codex}");
         assert!(
             win_codex
-                .contains("Install it, or add its folder to PATH, then send the message again."),
+                .contains("Install it, or add its folder to PATH, then retry the Agent request."),
             "{win_codex}"
         );
 
         let unix_codex = format_harness_missing_message(codex, "codex", false);
         assert!(
             unix_codex
-                .contains("Install it, or link it into ~/.local/bin, then send the message again."),
+                .contains("Install it, or link it into ~/.local/bin, then retry the Agent request."),
             "{unix_codex}"
         );
 

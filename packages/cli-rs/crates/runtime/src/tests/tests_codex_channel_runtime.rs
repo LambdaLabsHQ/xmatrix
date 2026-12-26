@@ -22,7 +22,7 @@ fn inbound_prompt_rendering_hub_prompts_comments_replies_and_browser_pages() {
         "xMatrix channel chan-a messageId=m1 from Yiming Hu [user]: first".into(),
         "xMatrix channel chan-a messageId=m2 from Yiming Hu [user]: second".into(),
     ]);
-    assert!(prompt.starts_with("Multiple xMatrix messages delivered together:"));
+    assert!(prompt.starts_with("Multiple xMatrix document updates delivered together:"));
     assert_eq!(
         (
             prompt.matches("messageId=m1").count(),

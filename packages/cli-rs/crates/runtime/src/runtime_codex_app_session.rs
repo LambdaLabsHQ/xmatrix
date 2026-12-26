@@ -174,7 +174,7 @@ fn codex_thread_in_use_error(
             "{HARNESS_SESSION_IN_USE}: Codex conversation {thread_id} is still open in Codex \
              process {} on this computer, so it cannot be resumed here. That process was \
              started by xMatrix process {}{} and is still running. End that process (or stop \
-             the Agent Run it serves), then send the message again. xMatrix does not start a \
+             the Agent Run it serves), then retry the Agent request. xMatrix does not start a \
              new conversation in its place.",
             writer.codex_pid,
             writer.wrapper_pid,
@@ -188,7 +188,7 @@ fn codex_thread_in_use_error(
             "{HARNESS_SESSION_IN_USE}: Codex conversation {thread_id} is still open in another \
              Codex process on this computer (for example `codex resume` in a terminal, or a \
              Codex app-server that outlived its Agent), so it cannot be resumed here. Close \
-             that Codex process, then send the message again. xMatrix does not start a new \
+             that Codex process, then retry the Agent request. xMatrix does not start a new \
              conversation in its place."
         ),
     };
@@ -853,7 +853,7 @@ impl AgentRuntimeStateTracker {
             ));
         }
         Some(format!(
-            "xMatrix execution reference: {execution_id}. When sending this input's final channel reply with xmatrix send, include --final-for {execution_id}. Omit it for progress updates. Reuse the original message ID or --recover for an uncertain send; do not execute the task again to resend its reply."
+            "xMatrix execution reference: {execution_id}. When sending this input's final channel reply with xmatrix send, include --final-for {execution_id}. Omit it for progress updates. Reuse the original block ID or --recover for an uncertain send; do not execute the task again to resend its reply."
         ))
     }
 

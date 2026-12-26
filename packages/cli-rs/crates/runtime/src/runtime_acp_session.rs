@@ -2570,7 +2570,7 @@ pub(crate) fn acp_recovery_continuation_prompt(
     let session_note = if session_resumed {
         "in the resumed session"
     } else {
-        "in a fresh session because resuming the prior session failed (inspect channel history and workspace state first)"
+        "in a fresh session because resuming the prior session failed (inspect the Channel document and workspace state first)"
     };
     if verify_side_effects {
         format!(

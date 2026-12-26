@@ -25,7 +25,7 @@ use crate::{
 
 /// Prefixed to the turn after an interrupt. Claude answers the cancelled tool
 /// call with its human-refusal text, which the agent would otherwise misreport.
-pub(crate) const CLAUDE_INTERRUPTED_TURN_NOTICE: &str = "[xMatrix] Your previous turn was interrupted because a newer channel message or a model/effort switch arrived. If a tool call from that turn was reported as \"The user doesn't want to proceed with this tool use\" or \"Request interrupted by user\", xMatrix cancelled it; no person rejected it. The command may have partly run: check its side effects before retrying or reporting it.";
+pub(crate) const CLAUDE_INTERRUPTED_TURN_NOTICE: &str = "[xMatrix] Your previous turn was interrupted because a newer document update or a model/effort switch arrived. If a tool call from that turn was reported as \"The user doesn't want to proceed with this tool use\" or \"Request interrupted by user\", xMatrix cancelled it; no person rejected it. The command may have partly run: check its side effects before retrying or reporting it.";
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn run_claude_stream_turn(
@@ -235,7 +235,7 @@ pub(crate) async fn run_claude_stream_turn(
                 ClaudeTurnStatus::Interrupted => "interrupted",
             }
         };
-        // This wrapper interrupted the turn because a newer channel message
+        // This wrapper interrupted the turn because a newer document update
         // superseded it; that message is the next turn. It closes as cancelled,
         // not failed: the channel gets no "could not complete" notice, and
         // Claude's abort diagnostics are not an error message.
@@ -288,7 +288,7 @@ pub(crate) async fn run_claude_stream_turn(
             None,
             if turn_interrupted {
                 serde_json::json!({
-                    "reason": "Interrupted by a newer channel message or model switch",
+                    "reason": "Interrupted by a newer document update or model switch",
                     "executionState": execution_state,
                 })
             } else {
