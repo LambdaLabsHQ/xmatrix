@@ -538,7 +538,7 @@ function useLiveBlockBindings(props: LiveBlockEditorProps) {
     setCommitError({
       text: diffAccount
         ? "You signed in with a different account. Copy your text before posting it here."
-        : "Signed back in. Click Try again or press ⌘/Ctrl+Enter to send your message.",
+        : "Signed back in. Click Try again or press ⌘/Ctrl+Enter to save your edit.",
       retryable: !diffAccount,
       requiresSignIn: false,
       canRetryCommit: !diffAccount && (commitError.canRetryCommit ?? true),

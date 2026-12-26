@@ -561,7 +561,7 @@ export function MentionOnlyChip({ rejection, labelContent, onStart }: {
       className={INTENT_DECLINED_CLASS} launching={starting === "starting" || starting === "sent"}
       ariaLabel={`${rejection.sourceMention}: mentioned, not started. Show details`}
     >
-      <Popover.Description className={INTENT_READING_CLASS}>This message names the Agent without asking it to start, so none was started.</Popover.Description>
+      <Popover.Description className={INTENT_READING_CLASS}>This block names the Agent without asking it to start, so none was started.</Popover.Description>
       {onStart && (
         <button
           type="button"
@@ -577,7 +577,7 @@ export function MentionOnlyChip({ rejection, labelContent, onStart }: {
       {starting === "failed" && <p
         role="alert"
         className="app-invocation-action-error text-destructive"
-      >The start was not accepted. Refresh the message and try again.</p>}
+      >The start was not accepted. Refresh the block and try again.</p>}
       <p className={INVOCATION_DESC_CLASS}>An Agent starts one with <code>⟦say launch⟧</code>.</p>
     </MentionProseCard>
   );

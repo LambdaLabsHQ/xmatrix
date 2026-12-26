@@ -137,7 +137,7 @@ export async function readChannelForVoice(
     });
     return formatToolReadResult(`${actionPrefix} #${channel.name} (channel:${channel.id}):`, blocks);
   } catch {
-    return `${actionPrefix} #${channel.name}, but failed to load its messages.`;
+    return `${actionPrefix} #${channel.name}, but failed to load its document.`;
   }
 }
 

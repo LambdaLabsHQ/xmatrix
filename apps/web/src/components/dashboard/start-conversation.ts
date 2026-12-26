@@ -95,7 +95,7 @@ export async function startConversation(input: {
   });
   if (!response.ok) {
     console.warn("[xmatrix] first message not sent", await errorFromResponse(response));
-    throw new UserFacingProblem("It was created, but the first message wasn't sent; open it and send the message again.");
+    throw new UserFacingProblem("It was created, but the opening block wasn't saved; open it and write it again.");
   }
   return channel;
 }

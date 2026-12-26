@@ -327,7 +327,7 @@ test "channel row, second line, mobile row, inline actions, list state, and star
     agentWorking: true,
   })
   assert_eq(nav2.pinActionLabel, "Pin #ops")
-  assert_eq(nav2.badgeTitle, "Unread messages in #ops")
+  assert_eq(nav2.badgeTitle, "Unread updates in #ops")
   assert_eq(nav2.showAgentWorkingDot, true)
 
   assert_eq(wvm_mobile_pointer_exceeded_tolerance(-15.0, 2.0, 10.0), true)

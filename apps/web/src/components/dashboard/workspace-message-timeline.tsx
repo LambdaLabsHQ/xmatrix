@@ -762,7 +762,7 @@ export const MessageTimeline = memo(function MessageTimeline(props: Parameters<t
                       )}
                       <EmptyConversation
                         title={`#${channelTitle(channel)}`}
-                        body={error || "No messages yet."}
+                        body={error || "No content yet."}
                         nothingSaid={!error}
                       />
                       {tailAttentionElement}

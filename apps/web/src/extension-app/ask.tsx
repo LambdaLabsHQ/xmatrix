@@ -1061,7 +1061,7 @@ function Surface() {
               density="compact"
               message={outboxFailureSummary}
               onDismiss={dismissOutboxFailures}
-              dismissLabel="Dismiss undelivered message notice"
+              dismissLabel="Dismiss unsaved update notice"
               actions={outboxNeedsSignIn ? signInErrorAction : (
                 <button
                   type="button"

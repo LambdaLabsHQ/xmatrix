@@ -85,6 +85,6 @@ export function messageLinkOriginTitle(origin: MessageLinkOrigin): string {
   return origin.kind === "reply"
     ? `Answered in #${origin.channelName}. Open the reply there.`
     : origin.messageId
-      ? `This Agent works in #${origin.channelName}. Open the message it was handling there.`
+      ? `This Agent works in #${origin.channelName}. Open the block it was working on there.`
       : `This Agent works in #${origin.channelName}.`;
 }

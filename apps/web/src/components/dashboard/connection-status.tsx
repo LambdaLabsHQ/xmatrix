@@ -65,7 +65,7 @@ export function ConnectionStatus() {
   }, [down]);
 
   const message = !online
-    ? "You’re offline. New messages will arrive when the network is back."
+    ? "You’re offline. New updates will sync when the network is back."
     : down && noticeDue
       ? "Reconnecting to xMatrix…"
       : null;

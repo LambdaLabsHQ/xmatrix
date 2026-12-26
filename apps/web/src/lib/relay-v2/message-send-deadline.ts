@@ -30,7 +30,7 @@ export const MESSAGE_SEND_DEADLINE_MS = 15_000;
 
 export class MessageSendDeadlineError extends Error {
   constructor() {
-    super("Message send exceeded its deadline");
+    super("Block save exceeded its deadline");
     this.name = "MessageSendDeadlineError";
   }
 }
@@ -66,7 +66,7 @@ export async function performBoundedMessageAppend(
     () => controller.abort(new MessageSendDeadlineError()),
     input.deadlineMs ?? MESSAGE_SEND_DEADLINE_MS,
   );
-  const fallback = input.fallbackMessage ?? "Failed to send message";
+  const fallback = input.fallbackMessage ?? "Failed to save block";
   try {
     let response: BoundedAppendResponse;
     try {
