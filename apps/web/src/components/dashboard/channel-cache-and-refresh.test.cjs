@@ -1512,6 +1512,14 @@ test("applyOlderRegionOpenBundleToCaches preserves held-revision tail edits when
     { status: "ok", detail: "private payload" },
   );
 
+  // Unversioned held window must NOT let an older_region slice overwrite tail pageEdits.
+  applyOlderRegionOpenBundleToCaches(client, userId, {
+    channelId,
+    spaceId,
+    pageEdits: olderPageEdits,
+  }, 6, undefined);
+  assert.ok(readBundledPageEdits(client, userId, channelId, ["m-tail"], 5), "unversioned older_region must preserve rev-5 tail edits");
+
   // When older_region matches the held revision (5 === 5), its edits merge with the tail edits.
   applyOlderRegionOpenBundleToCaches(client, userId, { channelId, spaceId, pageEdits: olderPageEdits }, 5, 5);
   const merged = readBundledPageEdits(client, userId, channelId, ["m-older", "m-tail"], 5);

@@ -138,12 +138,14 @@ pub(all) struct MbtSidecarApplyInput {
   hasPageEdits : Bool
   hasContentRevision : Bool
   historyBookHasChannel : Bool
+  isOlderRegion : Bool
 }
 
 ///|
 pub(all) struct MbtSidecarApplyPlan {
   resolvedSpaceId : String?
   applyOpenBundle : Bool
+  applyOlderRegionBundle : Bool
   seedEmptyMemory : Bool
   seedBundledPageEdits : Bool
   schedulePersist : Bool
@@ -161,6 +163,17 @@ pub fn ss_plan_sidecar_application(
     return {
       resolvedSpaceId,
       applyOpenBundle: false,
+      applyOlderRegionBundle: false,
+      seedEmptyMemory: false,
+      seedBundledPageEdits: false,
+      schedulePersist: false,
+    }
+  }
+  if input.isOlderRegion {
+    return {
+      resolvedSpaceId,
+      applyOpenBundle: false,
+      applyOlderRegionBundle: input.hasOpenBundle,
       seedEmptyMemory: false,
       seedBundledPageEdits: false,
       schedulePersist: false,
@@ -177,6 +190,7 @@ pub fn ss_plan_sidecar_application(
   {
     resolvedSpaceId,
     applyOpenBundle,
+    applyOlderRegionBundle: false,
     seedEmptyMemory,
     seedBundledPageEdits,
     schedulePersist: touched && input.historyBookHasChannel,

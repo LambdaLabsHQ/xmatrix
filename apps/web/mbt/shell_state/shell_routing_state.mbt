@@ -737,6 +737,9 @@ pub(all) struct MbtOlderPrefetchEligibilityInput {
   hasBeforePosition : Bool
   canPrefetchInBackground : Bool
   historyChannelMatchesSelected : Bool
+  openingVisible : Bool
+  provisional : Bool
+  awaitingOpeningMemory : Bool
 }
 
 ///|
@@ -750,7 +753,10 @@ pub fn ss_can_prewarm_older_history(
   input.hasOlderMessages &&
   input.hasBeforePosition &&
   input.canPrefetchInBackground &&
-  input.historyChannelMatchesSelected
+  input.historyChannelMatchesSelected &&
+  input.openingVisible &&
+  !input.provisional &&
+  !input.awaitingOpeningMemory
 }
 
 ///|
