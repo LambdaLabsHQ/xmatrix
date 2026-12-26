@@ -1090,6 +1090,7 @@ test("opening a multi-page channel defers older_region lookahead until first pai
   // enters with messagesMs = 0 and loadingHistory = false while initial /open is pending.
   await fixtureJson(page, "older-iso-tails", "**/api/xmatrix/channels/tails", { tails: [rev5History] });
   await stubEmptyBaseOpen(page, "older-iso-base-open", base);
+  await fixtureJson(page, "older-iso-outline", `**/api/xmatrix/channels/${id}/outline**`, { channelId: id, entries: [] });
   await fixtureRule(page, {
     id: "older-iso-initial-open",
     pattern: "**/api/xmatrix/channels/open",
@@ -1117,12 +1118,14 @@ test("opening a multi-page channel defers older_region lookahead until first pai
   // background older_region lookahead must NOT fire.
   await page.waitForTimeout(250);
   expect(await fixtureRequests(page, "older-iso-older-open")).toHaveLength(0);
+  expect(await fixtureRequests(page, "older-iso-outline")).toHaveLength(0);
 
   // Release the rev-5 initial /open; Frame 0 paints with edit card intact, and ONLY THEN
   // may background older_region lookahead run.
   await releaseFixture(page, "older-iso-initial-open");
   await assertSwitchVisible(page, id, text);
   await expect.poll(() => fixtureRequests(page, "older-iso-older-open"), { timeout: 3000 }).toHaveLength(1);
+  await expect.poll(() => fixtureRequests(page, "older-iso-outline"), { timeout: 3000 }).toHaveLength(1);
   // Give React Query / useMessagePageEdits time to react if rev-6 older_region clobbered rev-5 edits.
   await page.waitForTimeout(200);
   await assertNoStandaloneReads(page);

@@ -4105,7 +4105,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
                 collaboratorMachines={machines}
                 webPages={ownWebPages}
                 channelCreating={deferredDetailsChannel.id === selectedChannel?.id ? selectedChannelCreating : false}
-                hasOlderMessages={!isDraftSurface && historyRenderAuthorized && deferredDetailsChannel.id === selectedChannel?.id && hasOlderMessages}
+                canLoadOutline={!isDraftSurface && deferredDetailsChannel.id === selectedChannel?.id && model.canLoadChannelOutline}
               />
             )}
           </DeferredDetails>
