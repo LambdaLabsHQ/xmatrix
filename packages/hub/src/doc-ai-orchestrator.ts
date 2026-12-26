@@ -11,11 +11,13 @@
  *        - `failed_refundable` -> refund full reservation (e.g. pre-inference 4xx)
  *        - `aborted_ambiguous` -> retain reservation (network drop / 5xx / client abort mid-step)
  */
+import { ControlError } from "@xmatrix/db";
 import {
   DOC_AI_DEFAULT_MAX_TASK_CREDITS,
   DOC_AI_HARD_MAX_TASK_CREDITS,
   DOC_AI_MAX_TOOL_STEPS,
   DOC_AI_TOOL_DEFINITIONS,
+  type DocAiFinalizeResult,
   type DocAiGatewayMessage,
   type DocAiLedger,
   type DocAiPageEditReceipt,
@@ -115,7 +117,11 @@ export async function prepareDocAiTurn(input: DocAiTurnExecutionInput): Promise<
     tier: input.request.tier,
     reserveCredits,
     maxTaskCapCredits,
+    allowPartial: input.request.maxCredits === undefined,
   });
+  if (reservation.replayed) {
+    throw new ControlError("idempotency_conflict", 409, "This Document AI turn was already submitted");
+  }
 
   const maxSteps = Math.max(1, Math.min(DOC_AI_MAX_TOOL_STEPS, input.maxToolSteps ?? DOC_AI_MAX_TOOL_STEPS));
 
@@ -127,23 +133,25 @@ export async function prepareDocAiTurn(input: DocAiTurnExecutionInput): Promise<
     let totalToolCalls = 0;
     let completedSteps = 0;
     let stopReason: DocAiStopReason = "end_turn";
-    let outcome: DocAiReservationOutcome = "completed";
+    let outcome: DocAiReservationOutcome = "failed_refundable";
+    let settled: DocAiFinalizeResult;
     let terminalError: { code: string; message: string; retryable: boolean } | null = null;
     let gatewayStarted = false;
 
-    yield {
-      type: "start",
-      requestId: input.requestId,
-      tier: reservation.tier,
-      plan: reservation.plan,
-      pool: reservation.pool,
-      reservedCredits: reservation.reservedCredits,
-    };
-
+    // Returning the iterator at a yield skips catch, but still runs finally.
     try {
+      yield {
+        type: "start",
+        requestId: input.requestId,
+        tier: reservation.tier,
+        plan: reservation.plan,
+        pool: reservation.pool,
+        reservedCredits: reservation.reservedCredits,
+      };
+
       for (let step = 0; step < maxSteps; step += 1) {
         if (input.signal?.aborted) {
-          outcome = gatewayStarted ? "aborted_ambiguous" : "failed_refundable";
+          outcome = gatewayStarted ? "completed" : "failed_refundable";
           terminalError = { code: "doc_ai_aborted", message: "Request was cancelled", retryable: false };
           break;
         }
@@ -162,6 +170,7 @@ export async function prepareDocAiTurn(input: DocAiTurnExecutionInput): Promise<
         let stepStopReason: DocAiStopReason = "end_turn";
 
         gatewayStarted = true;
+        outcome = totalCreditsCharged > 0 ? "completed" : "aborted_ambiguous";
         for await (const event of input.gateway.streamTurn(
           {
             requestId: stepRequestId,
@@ -204,6 +213,8 @@ export async function prepareDocAiTurn(input: DocAiTurnExecutionInput): Promise<
               reservation.reservedCredits,
               totalCreditsCharged + Math.max(0, event.creditsCharged),
             );
+            outcome = "completed";
+            break;
           } else if (event.type === "error") {
             if (event.creditsCharged > 0) {
               totalCreditsCharged = Math.min(
@@ -247,7 +258,7 @@ export async function prepareDocAiTurn(input: DocAiTurnExecutionInput): Promise<
 
         for (const call of pendingToolCalls) {
           if (input.signal?.aborted) {
-            outcome = totalCreditsCharged > 0 ? "completed" : "aborted_ambiguous";
+            outcome = "completed";
             terminalError = { code: "doc_ai_aborted", message: "Request was cancelled", retryable: false };
             break;
           }
@@ -297,20 +308,18 @@ export async function prepareDocAiTurn(input: DocAiTurnExecutionInput): Promise<
           retryable: !aborted,
         };
       }
+    } finally {
+      const settlement = {
+        requestId: `${input.requestId}:finalize`,
+        spaceId: input.spaceId,
+        reservationId: reservation.reservationId,
+        actualCreditsCharged: totalCreditsCharged,
+        outcome,
+      };
+      // The ledger replays an existing settlement if the commit acknowledgement
+      // was lost. Never report an inferred charge or refund as a confirmed one.
+      settled = await input.ledger.finalize(settlement).catch(() => input.ledger.finalize(settlement));
     }
-
-    const settled = await input.ledger.finalize({
-      requestId: `${input.requestId}:finalize`,
-      spaceId: input.spaceId,
-      reservationId: reservation.reservationId,
-      actualCreditsCharged: totalCreditsCharged,
-      outcome,
-    }).catch(() => ({
-      settledCredits: outcome === "failed_refundable" ? 0 : Math.min(reservation.reservedCredits, totalCreditsCharged || reservation.reservedCredits),
-      refundedCredits: outcome === "failed_refundable" ? reservation.reservedCredits : 0,
-      remainingCredits: reservation.remainingCredits,
-      replayed: false,
-    }));
 
     input.onTelemetry?.({
       outcome: terminalError
@@ -347,5 +356,6 @@ export async function prepareDocAiTurn(input: DocAiTurnExecutionInput): Promise<
     };
   }
 
-  return { reservation, maxTaskCapCredits, stream };
+  const events = stream();
+  return { reservation, maxTaskCapCredits, stream: () => events };
 }

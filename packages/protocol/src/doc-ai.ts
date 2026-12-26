@@ -185,11 +185,15 @@ export interface DocAiReserveInput {
   readonly tier: DocAiCreditTier;
   readonly reserveCredits: number;
   readonly maxTaskCapCredits: number;
+  /** A default budget may use the remaining balance under the ledger lock. */
+  readonly allowPartial?: boolean;
   readonly now?: string;
 }
 
 export interface DocAiReserveResult {
   readonly reservationId: string;
+  /** A replay cannot authorize another inference or tool run. */
+  readonly replayed?: true;
   readonly plan: DocAiPlan;
   readonly tier: DocAiCreditTier;
   readonly pool: DocAiCreditPool;
