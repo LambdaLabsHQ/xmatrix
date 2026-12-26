@@ -106,6 +106,15 @@ test "ci_planner_core extracts ring links and builds stage plans across partitio
     #|}
   let res1 = ci_build_stage_plan_json(base_cfg)
   assert_true(str_contains(res1, "\"ok\":true"))
+  assert_true(str_contains(res1, "@xmatrix/core-mbt#moon:check"))
+  assert_true(str_contains(res1, "@xmatrix/chrome-extension#test"))
+  assert_true(str_contains(res1, "packages/billing/test/**/*.test.mjs"))
+  let direct_turbo_cfg = "{\"selected\":[\"node-checks\"],\"nodeExec\":\"node\",\"turboCommand\":\"node\",\"turboPrefixArgs\":[\"/repo/turbo\"],\"turboCacheArgs\":[\"--cache-dir=/c\"]}"
+  let direct_turbo_res = ci_build_stage_plan_json(direct_turbo_cfg)
+  assert_true(str_contains(direct_turbo_res, "\"command\":\"node\""))
+  assert_true(str_contains(direct_turbo_res, "\"/repo/turbo\""))
+  let custom_cmd_cfg = "{\"selected\":[\"node-checks\"],\"turboCommand\":\"turbo\"}"
+  assert_true(str_contains(ci_build_stage_plan_json(custom_cmd_cfg), "\"command\":\"turbo\""))
   // Windows + shards + unknown partition
   let win_cfg =
     #|{

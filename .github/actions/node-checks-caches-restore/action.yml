@@ -33,8 +33,12 @@ outputs:
     value: ${{ steps.chrome-extension-cache.outputs.cache-matched-key }}
   chrome-extension-fingerprint:
     value: ${{ steps.chrome-extension-fingerprint.outputs.fingerprint }}
+  chrome-extension-entry-count:
+    value: ${{ steps.chrome-extension-fingerprint.outputs.entry_count }}
   test-pass-cache-hit:
     value: ${{ steps.test-pass-cache.outputs.cache-hit }}
+  test-pass-fingerprint:
+    value: ${{ steps.test-pass-fingerprint.outputs.fingerprint }}
 runs:
   using: composite
   steps:
@@ -77,3 +81,8 @@ runs:
         key: test-pass-cache-${{ runner.os }}-node-${{ github.sha }}
         restore-keys: test-pass-cache-${{ runner.os }}-node-
         lookup-only: ${{ inputs.test-pass-lookup-only == 'true' }}
+    - name: Fingerprint the restored test pass cache
+      id: test-pass-fingerprint
+      if: runner.environment == 'github-hosted' && inputs.include-node-checks == 'true' && inputs.restore-test-pass-cache == 'true' && inputs.test-pass-lookup-only != 'true'
+      shell: bash
+      run: node scripts/test-content-cache.mjs fingerprint --github-output

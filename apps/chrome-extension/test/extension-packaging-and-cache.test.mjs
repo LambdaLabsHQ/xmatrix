@@ -9,6 +9,8 @@ import { fileURLToPath } from "node:url";
 
 import {
   buildAppCacheFingerprint,
+  countBuildAppCacheEntries,
+  evaluateBuildAppCacheSave,
   isBuildAppCacheDirty,
   pruneBuildAppCache,
   reactCompilerCacheKey,
@@ -141,10 +143,42 @@ test("build-app cache directory, portable key, LRU eviction, and dirty fingerpri
   fs.writeFileSync(path.join(fpDir, `${"2".repeat(64)}.tsx`), "export const B = 2;\n");
   const status = isBuildAppCacheDirty(fpDir, fp1);
   assert.equal(status.dirty, true);
+  assert.equal(countBuildAppCacheEntries(fpDir), 2);
+  // PR with matching prefix and small delta (<25 new entries) skips the 32 MiB upload;
+  // default branch, prefix miss, or large PR delta (>=25) still saves.
+  assert.equal(
+    evaluateBuildAppCacheSave(fpDir, { beforeFingerprint: fp1, beforeCount: 1, isMain: false, matchedPrefix: true, minPrNewEntries: 25 }).shouldSave,
+    false,
+  );
+  assert.equal(
+    evaluateBuildAppCacheSave(fpDir, { beforeFingerprint: fp1, beforeCount: 1, isMain: true, matchedPrefix: true, minPrNewEntries: 25 }).shouldSave,
+    true,
+  );
+  assert.equal(
+    evaluateBuildAppCacheSave(fpDir, { beforeFingerprint: fp1, beforeCount: 1, isMain: false, matchedPrefix: false, minPrNewEntries: 25 }).shouldSave,
+    true,
+  );
+  assert.equal(
+    evaluateBuildAppCacheSave(fpDir, { beforeFingerprint: fp1, beforeCount: 1, isMain: false, matchedPrefix: true, minPrNewEntries: 1 }).shouldSave,
+    true,
+  );
   execFileSync(
     process.execPath,
-    [new URL("../scripts/build-app-cache.mjs", import.meta.url).pathname, "check-dirty", "--dir", fpDir, "--before", fp1, "--github-output"],
+    [
+      new URL("../scripts/build-app-cache.mjs", import.meta.url).pathname,
+      "check-dirty",
+      "--dir", fpDir,
+      "--before", fp1,
+      "--before-count", "1",
+      "--is-main", "false",
+      "--matched-key", "chrome-extension-build-app-abc-deadbeef",
+      "--key-prefix", "chrome-extension-build-app-abc-",
+      "--min-pr-new-entries", "25",
+      "--github-output",
+    ],
     { env: { ...process.env, GITHUB_OUTPUT: ghOut } },
   );
-  assert.match(fs.readFileSync(ghOut, "utf8"), /^dirty=true$/mu);
+  const ghOutText = fs.readFileSync(ghOut, "utf8");
+  assert.match(ghOutText, /^dirty=true$/mu);
+  assert.match(ghOutText, /^should_save=false$/mu);
 });

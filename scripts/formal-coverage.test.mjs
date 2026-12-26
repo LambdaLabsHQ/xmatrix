@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import {
   analyzeContractCompleteness,
   checkPreconditionVacuity,
+  loadFormalCoverageMbtCache,
   loadFormalCoverageSlocCache,
   parseMoonBitPackage,
   parseMoonCoverageSummary,
@@ -393,5 +394,84 @@ test("formal coverage SLOC cache reuses content-addressed counts and fails close
     }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("formal coverage core-mbt analysis cache reuses verified Z3/contract results and fails closed on drift, corruption, or write-only", () => {
+  const mbtCacheDir = fs.mkdtempSync(path.join(os.tmpdir(), "xmatrix-formal-mbt-cache-"));
+  const synthRoot = fs.mkdtempSync(path.join(os.tmpdir(), "xmatrix-formal-mbt-repo-"));
+  const mbtCacheFile = path.join(mbtCacheDir, "formal-coverage-mbt.json");
+  const env = { XMATRIX_TEST_CONTENT_CACHE_DIR: mbtCacheDir };
+  try {
+    fs.mkdirSync(path.join(synthRoot, "packages/core-mbt/mbt"), { recursive: true });
+    fs.mkdirSync(path.join(synthRoot, "packages/core-mbt/src"), { recursive: true });
+    fs.mkdirSync(path.join(synthRoot, "scripts/generated"), { recursive: true });
+    fs.writeFileSync(
+      path.join(synthRoot, "packages/core-mbt/mbt/sample.mbt"),
+      [
+        "///|",
+        '#export_name("sampleInc")',
+        "pub fn sample_inc(x : Int) -> Int where {",
+        "  proof_require: x >= 0,",
+        "  proof_ensure: res => res == x + 1,",
+        "} {",
+        "  x + 1",
+        "}",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+    fs.writeFileSync(path.join(synthRoot, "packages/core-mbt/mbt/core_test.mbt"), 'test "sample_inc" { assert_eq(sample_inc(1), 2) }\n', "utf8");
+    fs.writeFileSync(path.join(synthRoot, "packages/core-mbt/src/index.ts"), "export function sampleInc(x: number) { return x + 1; }\n", "utf8");
+    fs.writeFileSync(path.join(synthRoot, "scripts/generated/scripts_bundle.js"), "// bundle-v1\n", "utf8");
+    fs.writeFileSync(path.join(synthRoot, "scripts/formal-coverage.mjs"), "// formal-v1\n", "utf8");
+    fs.writeFileSync(path.join(synthRoot, "scripts/check-formal-verification-hygiene.mjs"), "// hygiene-v1\n", "utf8");
+    fs.writeFileSync(path.join(synthRoot, "scripts/check-declarative-control-invariants.mjs"), "// decl-v1\n", "utf8");
+
+    const coldCache = loadFormalCoverageMbtCache(synthRoot, env);
+    assert.ok(coldCache);
+    assert.equal(coldCache.hit, false);
+    const mbtDir = path.join(synthRoot, "packages/core-mbt/mbt");
+    const parsedPkg = parseMoonBitPackage(mbtDir);
+    const contracts = analyzeContractCompleteness(parsedPkg, fs.readFileSync(path.join(mbtDir, "core_test.mbt"), "utf8"));
+    const vacuity = checkPreconditionVacuity(parsedPkg);
+    assert.equal(vacuity.z3Available, true);
+    assert.equal(vacuity.checkedFunctions, 1);
+    const entry = {
+      contracts,
+      vacuity,
+      hygieneViolations: [],
+      wiringMbtExports: [{ file: "sample.mbt", name: "sample_inc", exportName: "sampleInc", isTheoremLemma: false, calledInternally: false }],
+    };
+    coldCache.save(entry);
+    const payload = JSON.parse(fs.readFileSync(mbtCacheFile, "utf8"));
+    assert.equal(payload.schemaVersion, 1);
+
+    const warmCache = loadFormalCoverageMbtCache(synthRoot, env);
+    assert.ok(warmCache);
+    assert.equal(warmCache.hit, true);
+    assert.deepEqual(warmCache.get(), entry);
+
+    const writeOnlyCache = loadFormalCoverageMbtCache(synthRoot, { ...env, XMATRIX_TEST_CONTENT_CACHE_MODE: "write-only" });
+    assert.ok(writeOnlyCache);
+    assert.equal(writeOnlyCache.hit, false);
+
+    // Modifying a .mbt file must invalidate the digest immediately.
+    fs.writeFileSync(path.join(synthRoot, "packages/core-mbt/mbt/core_test.mbt"), 'test "sample_inc" { assert_eq(sample_inc(2), 3) }\n', "utf8");
+    assert.equal(loadFormalCoverageMbtCache(synthRoot, env).hit, false);
+    fs.writeFileSync(path.join(synthRoot, "packages/core-mbt/mbt/core_test.mbt"), 'test "sample_inc" { assert_eq(sample_inc(1), 2) }\n', "utf8");
+    assert.equal(loadFormalCoverageMbtCache(synthRoot, env).hit, true);
+
+    fs.writeFileSync(mbtCacheFile, JSON.stringify({ ...payload, digest: "0".repeat(64) }), "utf8");
+    assert.equal(loadFormalCoverageMbtCache(synthRoot, env).hit, false);
+    fs.writeFileSync(mbtCacheFile, JSON.stringify({ ...payload, schemaVersion: 99 }), "utf8");
+    assert.equal(loadFormalCoverageMbtCache(synthRoot, env).hit, false);
+    fs.writeFileSync(mbtCacheFile, JSON.stringify({ ...payload, vacuity: { ...payload.vacuity, z3Available: false } }), "utf8");
+    assert.equal(loadFormalCoverageMbtCache(synthRoot, env).hit, false);
+    fs.writeFileSync(mbtCacheFile, "{broken-json", "utf8");
+    assert.equal(loadFormalCoverageMbtCache(synthRoot, env).hit, false);
+  } finally {
+    fs.rmSync(synthRoot, { recursive: true, force: true });
+    fs.rmSync(mbtCacheDir, { recursive: true, force: true });
   }
 });

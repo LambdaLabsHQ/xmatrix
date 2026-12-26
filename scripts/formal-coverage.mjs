@@ -143,25 +143,42 @@ export function analyzeContractCompleteness(parsedPkg, testSource) {
   return JSON.parse(formalAnalyzeContractCompletenessJson(serializeParsedPkg(parsedPkg), testSource));
 }
 
-function analyzeProductionWiring(repoRoot, parsedPkg) {
-  const bridgeDir = path.join(repoRoot, "packages/core-mbt/src");
-  const bridgeFiles = walkFiles(bridgeDir, (name) => name.endsWith(".ts") && !name.endsWith(".d.ts"), SKIP_DIRS);
-  const indexSrc = bridgeFiles.map((file) => fs.readFileSync(file, "utf8")).join("\n");
+function buildWiringMbtExports(parsedPkg) {
   const allMbtClean = [...parsedPkg.fileSources.values()]
     .map((src) => stripComments(src).replace(/#export_name\("[^"]+"\)/gu, ""))
     .join("\n");
+  const mbtExports = [];
+  for (const fn of parsedPkg.functions) {
+    if (!fn.exportName) continue;
+    mbtExports.push({
+      file: fn.file,
+      name: fn.name,
+      exportName: fn.exportName,
+      isTheoremLemma: Boolean(fn.isTheoremLemma),
+      calledInternally: (allMbtClean.match(new RegExp(`\\b${fn.name}\\b`, "gu")) || []).length > 1,
+    });
+  }
+  return mbtExports;
+}
+
+function analyzeProductionWiring(repoRoot, parsedPkgOrExports) {
+  const bridgeDir = path.join(repoRoot, "packages/core-mbt/src");
+  const bridgeFiles = walkFiles(bridgeDir, (name) => name.endsWith(".ts") && !name.endsWith(".d.ts"), SKIP_DIRS);
+  const indexSrc = bridgeFiles.map((file) => fs.readFileSync(file, "utf8")).join("\n");
+  const mbtExports = Array.isArray(parsedPkgOrExports)
+    ? parsedPkgOrExports
+    : buildWiringMbtExports(parsedPkgOrExports);
 
   const wiredInIndex = [];
   const internalHelpers = [];
   const theoremLemmas = [];
   const orphanExports = [];
-  for (const fn of parsedPkg.functions) {
-    if (!fn.exportName) continue;
+  for (const fn of mbtExports) {
     if (new RegExp(`\\b${fn.exportName}\\b`, "u").test(indexSrc)) {
       wiredInIndex.push(`${fn.file}:${fn.exportName}`);
     } else if (fn.isTheoremLemma) {
       theoremLemmas.push(`${fn.file}:${fn.exportName}`);
-    } else if ((allMbtClean.match(new RegExp(`\\b${fn.name}\\b`, "gu")) || []).length > 1) {
+    } else if (fn.calledInternally) {
       internalHelpers.push(`${fn.file}:${fn.exportName}`);
     } else {
       orphanExports.push(`${fn.file}:${fn.exportName}`);
@@ -263,15 +280,10 @@ function runMoonProveCheck(repoRoot, { env = buildProverEnv() } = {}) {
 
 const SLOC_CACHE_FILENAME = "formal-coverage-sloc.json";
 const SLOC_CACHE_SCHEMA_VERSION = 1;
+const MBT_ANALYSIS_CACHE_FILENAME = "formal-coverage-mbt.json";
+const MBT_ANALYSIS_CACHE_SCHEMA_VERSION = 1;
 
-/**
- * Content-addressed per-file executable SLOC cache stored in the same
- * GitHub-hosted test-pass-cache directory as other test caches. The raw
- * source digest is the key and the namespace includes the compiled SLOC
- * counter, so a changed counter or corrupt entry fails closed to recompute.
- * Write-only runs (release trains) do not trust existing entries.
- */
-export function loadFormalCoverageSlocCache(repoRoot, env = process.env) {
+function resolveFormalCacheFile(filename, env) {
   const rawDir = env.XMATRIX_TEST_CONTENT_CACHE_DIR?.trim();
   if (
     !rawDir
@@ -282,6 +294,130 @@ export function loadFormalCoverageSlocCache(repoRoot, env = process.env) {
   ) {
     return null;
   }
+  const dir = rawDir.startsWith("~/") ? path.join(os.homedir(), rawDir.slice(2)) : path.resolve(rawDir);
+  return { file: path.join(dir, filename), writeOnly: env.XMATRIX_TEST_CONTENT_CACHE_MODE === "write-only" };
+}
+
+function readJsonCacheBestEffort(file, writeOnly) {
+  if (writeOnly || !fs.existsSync(file)) return null;
+  try {
+    return JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+function writeJsonAtomicBestEffort(file, payload) {
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const tmp = `${file}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(payload), "utf8");
+    fs.renameSync(tmp, file);
+  } catch {
+    // Best-effort cache write; never fail a passing coverage check on cache I/O.
+  }
+}
+
+function probeZ3Version(env) {
+  try {
+    return execFileSync("z3", ["--version"], { encoding: "utf8", env, stdio: ["ignore", "pipe", "pipe"] }).trim();
+  } catch {
+    return null;
+  }
+}
+
+function computeCoreMbtAnalysisDigest(repoRoot, env) {
+  const z3Version = probeZ3Version(env);
+  if (!z3Version) return null;
+  const mbtDir = path.join(repoRoot, "packages/core-mbt/mbt");
+  const mbtFiles = walkFiles(mbtDir, (name) => name.endsWith(".mbt"), SKIP_DIRS).sort();
+  if (mbtFiles.length === 0) return null;
+  const hasher = createHash("sha256");
+  hasher.update(`schema:${MBT_ANALYSIS_CACHE_SCHEMA_VERSION}\0z3:${z3Version}\0`);
+  for (const rel of [
+    "scripts/generated/scripts_bundle.js",
+    "scripts/formal-coverage.mjs",
+    "scripts/check-formal-verification-hygiene.mjs",
+    "scripts/check-declarative-control-invariants.mjs",
+  ]) {
+    hasher.update(`tool:${rel}\0`).update(fs.readFileSync(path.join(repoRoot, rel))).update("\0");
+  }
+  for (const full of mbtFiles) {
+    const rel = path.relative(repoRoot, full).replace(/\\/gu, "/");
+    hasher.update(`mbt:${rel}\0`).update(fs.readFileSync(full)).update("\0");
+  }
+  return hasher.digest("hex");
+}
+
+/**
+ * Fail-closed content-addressed cache for the pure `packages/core-mbt/mbt/`
+ * parse, contract completeness, Z3 precondition vacuity, and hygiene checks.
+ * Bound to every `.mbt` file (including `core_test.mbt`), the prover/checker
+ * scripts, and `z3 --version`. Write-only runs (release trains) and any drift
+ * or corruption always recompute cold. Production wiring and codebase SLOC are
+ * never cached here and continue to scan the live repository every run.
+ */
+export function loadFormalCoverageMbtCache(repoRoot, env = process.env) {
+  const target = resolveFormalCacheFile(MBT_ANALYSIS_CACHE_FILENAME, env);
+  if (!target) return null;
+  let digest;
+  try {
+    digest = computeCoreMbtAnalysisDigest(repoRoot, buildProverEnv());
+  } catch {
+    return null;
+  }
+  if (!digest) return null;
+  const { file, writeOnly } = target;
+  let cached = null;
+  const parsed = readJsonCacheBestEffort(file, writeOnly);
+  if (
+    parsed?.schemaVersion === MBT_ANALYSIS_CACHE_SCHEMA_VERSION
+    && parsed?.digest === digest
+    && parsed?.contracts && typeof parsed.contracts === "object"
+    && parsed?.vacuity && typeof parsed.vacuity === "object"
+    && parsed.vacuity.z3Available === true
+    && Array.isArray(parsed?.hygieneViolations)
+    && Array.isArray(parsed?.wiringMbtExports)
+  ) {
+    cached = {
+      contracts: parsed.contracts,
+      vacuity: parsed.vacuity,
+      hygieneViolations: parsed.hygieneViolations,
+      wiringMbtExports: parsed.wiringMbtExports,
+    };
+  }
+  return {
+    file,
+    digest,
+    hit: cached !== null,
+    get() {
+      return cached;
+    },
+    save(entry) {
+      if (!entry?.vacuity?.z3Available) return;
+      if (cached !== null && fs.existsSync(file)) return;
+      writeJsonAtomicBestEffort(file, {
+        schemaVersion: MBT_ANALYSIS_CACHE_SCHEMA_VERSION,
+        digest,
+        contracts: entry.contracts,
+        vacuity: entry.vacuity,
+        hygieneViolations: entry.hygieneViolations,
+        wiringMbtExports: entry.wiringMbtExports,
+      });
+    },
+  };
+}
+
+/**
+ * Content-addressed per-file executable SLOC cache stored in the same
+ * GitHub-hosted test-pass-cache directory as other test caches. The raw
+ * source digest is the key and the namespace includes the compiled SLOC
+ * counter, so a changed counter or corrupt entry fails closed to recompute.
+ * Write-only runs (release trains) do not trust existing entries.
+ */
+export function loadFormalCoverageSlocCache(repoRoot, env = process.env) {
+  const target = resolveFormalCacheFile(SLOC_CACHE_FILENAME, env);
+  if (!target) return null;
   let implementation;
   try {
     implementation = createHash("sha256")
@@ -290,28 +426,20 @@ export function loadFormalCoverageSlocCache(repoRoot, env = process.env) {
   } catch {
     return null;
   }
-  const dir = rawDir.startsWith("~/") ? path.join(os.homedir(), rawDir.slice(2)) : path.resolve(rawDir);
-  const file = path.join(dir, SLOC_CACHE_FILENAME);
-  const writeOnly = env.XMATRIX_TEST_CONTENT_CACHE_MODE === "write-only";
+  const { file, writeOnly } = target;
   const entries = new Map();
-  if (!writeOnly && fs.existsSync(file)) {
-    try {
-      const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
-      if (
-        parsed?.schemaVersion === SLOC_CACHE_SCHEMA_VERSION
-        && parsed?.implementation === implementation
-        && parsed?.entries
-        && typeof parsed.entries === "object"
-        && !Array.isArray(parsed.entries)
-      ) {
-        for (const [digest, value] of Object.entries(parsed.entries)) {
-          if (/^[a-f0-9]{64}$/u.test(digest) && typeof value === "number" && Number.isFinite(value) && value >= 0) {
-            entries.set(digest, value);
-          }
-        }
+  const parsed = readJsonCacheBestEffort(file, writeOnly);
+  if (
+    parsed?.schemaVersion === SLOC_CACHE_SCHEMA_VERSION
+    && parsed?.implementation === implementation
+    && parsed?.entries
+    && typeof parsed.entries === "object"
+    && !Array.isArray(parsed.entries)
+  ) {
+    for (const [digest, value] of Object.entries(parsed.entries)) {
+      if (/^[a-f0-9]{64}$/u.test(digest) && typeof value === "number" && Number.isFinite(value) && value >= 0) {
+        entries.set(digest, value);
       }
-    } catch {
-      entries.clear();
     }
   }
   let dirty = false;
@@ -328,20 +456,12 @@ export function loadFormalCoverageSlocCache(repoRoot, env = process.env) {
       return sloc;
     },
     save() {
-      try {
-        if (!dirty && fs.existsSync(file)) return;
-        fs.mkdirSync(path.dirname(file), { recursive: true });
-        const payload = JSON.stringify({
-          schemaVersion: SLOC_CACHE_SCHEMA_VERSION,
-          implementation,
-          entries: Object.fromEntries([...entries.entries()].sort(([left], [right]) => left.localeCompare(right))),
-        });
-        const tmp = `${file}.${process.pid}.tmp`;
-        fs.writeFileSync(tmp, payload, "utf8");
-        fs.renameSync(tmp, file);
-      } catch {
-        // Best-effort cache write; never fail a passing coverage check on cache I/O.
-      }
+      if (!dirty && fs.existsSync(file)) return;
+      writeJsonAtomicBestEffort(file, {
+        schemaVersion: SLOC_CACHE_SCHEMA_VERSION,
+        implementation,
+        entries: Object.fromEntries([...entries.entries()].sort(([left], [right]) => left.localeCompare(right))),
+      });
     },
   };
   Object.defineProperty(cache, "dirty", { get: () => dirty });
@@ -440,19 +560,33 @@ export function roundPct(ratio) {
   return Math.round(ratio * 1000) / 10;
 }
 
-export function collectFormalCoverageReport(repoRoot, { withWitness = false, withProve = false, slocCache = null } = {}) {
-  const mbtDir = path.join(repoRoot, "packages/core-mbt/mbt");
-  const testSrc = fs.readFileSync(path.join(mbtDir, "core_test.mbt"), "utf8");
-  const parsedPkg = parseMoonBitPackage(mbtDir);
-  const contracts = analyzeContractCompleteness(parsedPkg, testSrc);
-  const vacuity = checkPreconditionVacuity(parsedPkg);
-  const wiring = analyzeProductionWiring(repoRoot, parsedPkg);
-  const codebase = analyzeCodebaseFormalShare(repoRoot, slocCache);
-  const hygieneViolations = [];
-  const structFieldsMap = new Map([...parsedPkg.structs.entries()].map(([k, fields]) => [k, fields.map((f) => f.name)]));
-  for (const [fileName, src] of parsedPkg.fileSources.entries()) {
-    hygieneViolations.push(...scanMoonBitFormalHygiene(src, `packages/core-mbt/mbt/${fileName}`, structFieldsMap));
+export function collectFormalCoverageReport(
+  repoRoot,
+  { withWitness = false, withProve = false, slocCache = null, mbtCache = null } = {},
+) {
+  const cachedMbt = mbtCache?.get?.() ?? null;
+  let contracts;
+  let vacuity;
+  let hygieneViolations;
+  let wiringMbtExports;
+  if (cachedMbt) {
+    ({ contracts, vacuity, hygieneViolations, wiringMbtExports } = cachedMbt);
+  } else {
+    const mbtDir = path.join(repoRoot, "packages/core-mbt/mbt");
+    const testSrc = fs.readFileSync(path.join(mbtDir, "core_test.mbt"), "utf8");
+    const parsedPkg = parseMoonBitPackage(mbtDir);
+    contracts = analyzeContractCompleteness(parsedPkg, testSrc);
+    vacuity = checkPreconditionVacuity(parsedPkg);
+    hygieneViolations = [];
+    const structFieldsMap = new Map([...parsedPkg.structs.entries()].map(([k, fields]) => [k, fields.map((f) => f.name)]));
+    for (const [fileName, src] of parsedPkg.fileSources.entries()) {
+      hygieneViolations.push(...scanMoonBitFormalHygiene(src, `packages/core-mbt/mbt/${fileName}`, structFieldsMap));
+    }
+    wiringMbtExports = buildWiringMbtExports(parsedPkg);
+    mbtCache?.save?.({ contracts, vacuity, hygieneViolations, wiringMbtExports });
   }
+  const wiring = analyzeProductionWiring(repoRoot, wiringMbtExports);
+  const codebase = analyzeCodebaseFormalShare(repoRoot, slocCache);
   return {
     schemaVersion: 1,
     generatedAt: new Date().toISOString(),
@@ -480,7 +614,8 @@ function main() {
   const withProve = args.has("--with-prove");
   const checkRatchet = args.has("--check-ratchet");
   const slocCache = loadFormalCoverageSlocCache(repoRoot);
-  const report = collectFormalCoverageReport(repoRoot, { withWitness, withProve, slocCache });
+  const mbtCache = loadFormalCoverageMbtCache(repoRoot);
+  const report = collectFormalCoverageReport(repoRoot, { withWitness, withProve, slocCache, mbtCache });
   slocCache?.save();
   if (jsonOut) process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
   else console.log(formalFormatHumanReport(JSON.stringify(report)));

@@ -251,9 +251,12 @@ test("ci-cache-warm.yml shares cache actions and exact keys with ci.yml, stays r
 
   // Collision safety, dirty-aware PR saves, and kache daemon stop around gc.
   assert.equal(findStep(nodeRestore, "id", "test-pass-cache").with["lookup-only"], "${{ inputs.test-pass-lookup-only == 'true' }}");
+  assert.equal(findStep(nodeRestore, "id", "test-pass-fingerprint").run, "node scripts/test-content-cache.mjs fingerprint --github-output");
+  assert.match(findStep(nodeSave, "name", "Save content-addressed test pass cache").if, /steps\.test-pass-dirty\.outputs\.dirty == 'true'/u);
   assert.match(findStep(nodeSave, "name", "Save the Turbo cache").if, /inputs\.turbo-cache-hit != 'true'/u);
   assert.match(findStep(nodeSave, "name", "Save the Turbo cache").if, /steps\.turbo-dirty\.outputs\.dirty == 'true'/u);
-  assert.match(findStep(nodeSave, "name", "Save the Chrome extension React Compiler cache").if, /steps\.chrome-dirty\.outputs\.dirty == 'true'/u);
+  assert.match(findStep(nodeSave, "name", "Save the Turbo cache").if, /default_branch.*steps\.turbo-dirty\.outputs\.dirty == 'true'/u);
+  assert.match(findStep(nodeSave, "name", "Save the Chrome extension React Compiler cache").if, /steps\.chrome-dirty\.outputs\.should_save == 'true'/u);
   assert.match(findStep(nodeSave, "name", "Trim the Chrome extension React Compiler cache").run, /--max-mb 32/u);
   assert.match(findStep(rustSave, "name", "Save the kache store").if, /inputs\.cache-hit != 'true'/u);
 

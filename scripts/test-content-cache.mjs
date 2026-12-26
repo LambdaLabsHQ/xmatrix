@@ -1,9 +1,11 @@
 import { createHash, hash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
+
+import { argumentValue, runCliMain } from "./cli-entrypoint.mjs";
 
 const CACHE_SCHEMA_VERSION = 4;
 const PURE_GENERATED_CACHE_FILENAME = "pure-generated-exports.json";
@@ -4123,11 +4125,61 @@ function createTestHasher(rawRootDir, { env = process.env, pureGeneratedCacheFil
   };
 }
 
-export function inspectPureGeneratedModules(rootDir, relPaths) {
-  const hasher = createTestHasher(rootDir);
-  return Object.fromEntries(
+export function inspectPureGeneratedModules(rootDir, relPaths, { env = process.env } = {}) {
+  const rawDir = env.XMATRIX_TEST_CONTENT_CACHE_DIR?.trim();
+  const cacheEnabled = Boolean(
+    rawDir
+    && rawDir !== "off"
+    && rawDir !== "0"
+    && env.XMATRIX_TEST_CONTENT_CACHE !== "0"
+    && env.XMATRIX_TEST_CONTENT_CACHE !== "false",
+  );
+  const pureGeneratedCacheFile = cacheEnabled
+    ? path.join(expandHome(rawDir), PURE_GENERATED_CACHE_FILENAME)
+    : null;
+  const writeOnly = env.XMATRIX_TEST_CONTENT_CACHE_MODE === "write-only";
+  const hasher = createTestHasher(rootDir, { env, pureGeneratedCacheFile, writeOnly });
+  const results = Object.fromEntries(
     relPaths.map((relPath) => [toPosix(relPath), hasher.isPureGeneratedModuleSliceable(relPath)]),
   );
+  hasher.flushPureGeneratedCache();
+  return results;
+}
+
+/**
+ * Pure content fingerprint of `.json` cache files currently inside `directory`
+ * (ignoring atomic `.tmp` staging files). Returns `"empty"` when absent or
+ * empty, or the SHA-256 hex digest of sorted `(filename, contentSha256)` pairs
+ * so CI saves `test-pass-cache` only when entries were actually added/updated.
+ */
+export function testContentCacheFingerprint(directory) {
+  const dir = directory ? expandHome(directory) : "";
+  if (!dir || !existsSync(dir)) return "empty";
+  const names = readdirSync(dir, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && entry.name.endsWith(".json"))
+    .map((entry) => entry.name)
+    .sort();
+  if (names.length === 0) return "empty";
+  const hasher = createHash("sha256");
+  for (const name of names) {
+    hasher.update(name).update("\0");
+    hasher.update(readFileSync(path.join(dir, name))).update("\0");
+  }
+  return hasher.digest("hex");
+}
+
+/**
+ * Reports whether `directory` changed relative to `beforeFingerprint`.
+ * An empty directory is never dirty.
+ */
+export function isTestContentCacheDirty(directory, beforeFingerprint = "") {
+  const prior = String(beforeFingerprint ?? "").trim();
+  const current = testContentCacheFingerprint(directory);
+  return {
+    dirty: current !== "empty" && (!prior || current !== prior),
+    before: prior,
+    after: current,
+  };
 }
 
 export function writeTestContentCachePlan(plan, planFile) {
@@ -4290,3 +4342,28 @@ export function partitionCachedTests({
     existingEntries,
   });
 }
+
+runCliMain(import.meta.url, async () => {
+  const argv = process.argv.slice(2);
+  const cmd = argv[0];
+  const dir = argumentValue(argv, "--dir") || path.join(os.homedir(), ".cache", "xmatrix", "test-pass-cache");
+  const writeGithubOutput = argv.includes("--github-output") && Boolean(process.env.GITHUB_OUTPUT);
+  const writeOutputs = (lines) => {
+    if (writeGithubOutput) appendFileSync(process.env.GITHUB_OUTPUT, `${lines.join("\n")}\n`, "utf8");
+  };
+  if (cmd === "fingerprint") {
+    const fp = testContentCacheFingerprint(dir);
+    writeOutputs([`fingerprint=${fp}`]);
+    console.log(fp);
+    return;
+  }
+  if (cmd === "check-dirty") {
+    const res = isTestContentCacheDirty(dir, argumentValue(argv, "--before") ?? "");
+    writeOutputs([`dirty=${res.dirty}`, `fingerprint=${res.after}`]);
+    console.log(`[test-pass-cache] dirty=${res.dirty} (${res.before.slice(0, 12) || "none"} -> ${res.after.slice(0, 12)})`);
+    return;
+  }
+  throw new Error(
+    "Usage: node scripts/test-content-cache.mjs <fingerprint|check-dirty --before <fp>> [--dir <path>] [--github-output]",
+  );
+});
