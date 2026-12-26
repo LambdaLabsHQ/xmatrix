@@ -3648,6 +3648,9 @@ export interface MbtOlderPrefetchEligibilityInput {
   readonly hasBeforePosition: boolean;
   readonly canPrefetchInBackground: boolean;
   readonly historyChannelMatchesSelected: boolean;
+  readonly openingVisible: boolean;
+  readonly provisional: boolean;
+  readonly awaitingOpeningMemory: boolean;
 }
 
 export interface MbtOpenAgentCreateGuardInput {
@@ -4132,11 +4135,13 @@ export interface MbtSidecarApplyInput {
   readonly hasPageEdits: boolean;
   readonly hasContentRevision: boolean;
   readonly historyBookHasChannel: boolean;
+  readonly isOlderRegion: boolean;
 }
 
 export interface MbtSidecarApplyPlan {
   readonly resolvedSpaceId?: string | undefined;
   readonly applyOpenBundle: boolean;
+  readonly applyOlderRegionBundle: boolean;
   readonly seedEmptyMemory: boolean;
   readonly seedBundledPageEdits: boolean;
   readonly schedulePersist: boolean;

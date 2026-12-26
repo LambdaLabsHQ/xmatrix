@@ -120,23 +120,36 @@ test "channel_high_water: merge, preload, sidecars, query scope, head updates" {
   let scNoUser = ss_plan_sidecar_application({
     hasUserId: false, openBundleSpaceId: Some("sp1"), fallbackSpaceId: Some("sp0"),
     hasOpenBundle: true, emptyMemoryContext: true, hasPageEdits: true, hasContentRevision: true,
-    historyBookHasChannel: true,
+    historyBookHasChannel: true, isOlderRegion: false,
   })
   assert_eq(scNoUser.resolvedSpaceId, Some("sp1"))
   assert_false(scNoUser.applyOpenBundle)
+  assert_false(scNoUser.applyOlderRegionBundle)
   let scOk = ss_plan_sidecar_application({
     hasUserId: true, openBundleSpaceId: None, fallbackSpaceId: Some("sp0"),
     hasOpenBundle: false, emptyMemoryContext: true, hasPageEdits: true, hasContentRevision: true,
-    historyBookHasChannel: true,
+    historyBookHasChannel: true, isOlderRegion: false,
   })
   assert_eq(scOk.resolvedSpaceId, Some("sp0"))
+  assert_false(scOk.applyOlderRegionBundle)
   assert_true(scOk.seedEmptyMemory)
   assert_true(scOk.seedBundledPageEdits)
   assert_true(scOk.schedulePersist)
+  let scOlder = ss_plan_sidecar_application({
+    hasUserId: true, openBundleSpaceId: Some("sp1"), fallbackSpaceId: Some("sp0"),
+    hasOpenBundle: true, emptyMemoryContext: true, hasPageEdits: true, hasContentRevision: true,
+    historyBookHasChannel: true, isOlderRegion: true,
+  })
+  assert_eq(scOlder.resolvedSpaceId, Some("sp1"))
+  assert_false(scOlder.applyOpenBundle)
+  assert_true(scOlder.applyOlderRegionBundle)
+  assert_false(scOlder.seedEmptyMemory)
+  assert_false(scOlder.seedBundledPageEdits)
+  assert_false(scOlder.schedulePersist)
   let scNoSpace = ss_plan_sidecar_application({
     hasUserId: true, openBundleSpaceId: None, fallbackSpaceId: None,
     hasOpenBundle: false, emptyMemoryContext: true, hasPageEdits: false, hasContentRevision: false,
-    historyBookHasChannel: true,
+    historyBookHasChannel: true, isOlderRegion: false,
   })
   assert_false(scNoSpace.seedEmptyMemory)
   assert_false(scNoSpace.schedulePersist)
@@ -659,7 +672,10 @@ test "shell_routing_state: startup gate, focus, workspace load, routing, trace, 
   assert_true(ss_plan_agent_trace_invalidate({ affectedChannelIds: ["c1"], currentTargetAction: "reload", hasCurrentTarget: true, targetChannelId: None }).bumpRevision)
   assert_true(ss_plan_agent_trace_invalidate({ affectedChannelIds: ["c1"], currentTargetAction: "close", hasCurrentTarget: true, targetChannelId: Some("") }).bumpRevision)
 
-  assert_true(ss_can_prewarm_older_history({ hasToken: true, hasSelectedChannelId: true, conversationViewOpen: true, loadingHistory: false, hasOlderMessages: true, hasBeforePosition: true, canPrefetchInBackground: true, historyChannelMatchesSelected: true }))
+  assert_true(ss_can_prewarm_older_history({ hasToken: true, hasSelectedChannelId: true, conversationViewOpen: true, loadingHistory: false, hasOlderMessages: true, hasBeforePosition: true, canPrefetchInBackground: true, historyChannelMatchesSelected: true, openingVisible: true, provisional: false, awaitingOpeningMemory: false }))
+  assert_false(ss_can_prewarm_older_history({ hasToken: true, hasSelectedChannelId: true, conversationViewOpen: true, loadingHistory: false, hasOlderMessages: true, hasBeforePosition: true, canPrefetchInBackground: true, historyChannelMatchesSelected: true, openingVisible: false, provisional: false, awaitingOpeningMemory: false }))
+  assert_false(ss_can_prewarm_older_history({ hasToken: true, hasSelectedChannelId: true, conversationViewOpen: true, loadingHistory: false, hasOlderMessages: true, hasBeforePosition: true, canPrefetchInBackground: true, historyChannelMatchesSelected: true, openingVisible: true, provisional: true, awaitingOpeningMemory: false }))
+  assert_false(ss_can_prewarm_older_history({ hasToken: true, hasSelectedChannelId: true, conversationViewOpen: true, loadingHistory: false, hasOlderMessages: true, hasBeforePosition: true, canPrefetchInBackground: true, historyChannelMatchesSelected: true, openingVisible: true, provisional: false, awaitingOpeningMemory: true }))
   let ed = ss_derive_embed_display_state({ isExtensionCompanion: true, isExtensionInlinePopover: false, hasSelectedChannel: true, historyRenderAuthorized: true, historyLength: 0, hasOutgoingForSelected: false, creatingChannelCount: 1, pendingOutgoingCount: 2 })
   assert_eq(ed.pendingSendCount, 3)
   assert_true(ed.announceChannelDisplayed)

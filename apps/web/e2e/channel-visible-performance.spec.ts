@@ -1020,3 +1020,124 @@ test("clicking a channel whose bundled edits were invalidated by a live agent pu
   const rev6Opens = await fixtureRequestBodies(page, "ws-inv-open-rev6");
   expect(rev6Opens.filter(body => body.channelId === id && body.afterSequence === undefined)).toHaveLength(1);
 });
+
+test("opening a multi-page channel defers older_region lookahead until first paint and preserves rev-R tail edits across newer older slices", async ({ page }) => {
+  const id = "channel-older-region-isolation";
+  const text = "Tail rev-5 prose with edit card intact.";
+  const base = buildChannelRow(E2E_CHANNEL.id, "general", 0, 0, 1);
+  const target = buildChannelRow(id, "older-region-isolation", 30_000, 60, 5);
+  const switchPair = buildSwitchMessages(id, text);
+  const tailMessages = [
+    ...Array.from({ length: 26 }, (_, i) => ({
+      channelId: id,
+      messageId: `${id}-tail-${33 + i}`,
+      sequence: 33 + i,
+      entityVersion: 1,
+      from: E2E_USER_SENDER,
+      sentAt: E2E_NOW,
+      body: `Tail context line ${33 + i} filling the opening desktop viewport cleanly.`,
+    })),
+    { ...switchPair[0]!, sequence: 59 },
+    { ...switchPair[1]!, sequence: 60 },
+  ];
+  const oldestTailId = tailMessages[0]!.messageId;
+  const rev5History = {
+    channelId: id,
+    hasMore: true,
+    historyHeadSequence: 60,
+    contentAuthority: { protocolVersion: 1, contentRevision: 5 },
+    messages: tailMessages,
+  };
+  const rev5Bundle = buildSwitchBundle(id);
+  const olderMessages = Array.from({ length: 12 }, (_, i) => ({
+    channelId: id,
+    messageId: `${id}-older-${21 + i}`,
+    sequence: 21 + i,
+    entityVersion: 1,
+    from: E2E_USER_SENDER,
+    sentAt: E2E_NOW,
+    body: `Older history line ${21 + i}.`,
+  }));
+  // Simulate an active channel whose contentRevision advanced to 6 by the time
+  // the background older_region lookahead runs, returning older-only pageEdits.
+  const rev6OlderResponse = {
+    history: {
+      channelId: id,
+      hasMore: false,
+      historyHeadSequence: 60,
+      contentAuthority: { protocolVersion: 1, contentRevision: 6 },
+      messages: olderMessages,
+    },
+    openBundle: {
+      channelId: id,
+      spaceId: E2E_SPACE.id,
+      pageEdits: {
+        spaceId: E2E_SPACE.id,
+        messageIds: olderMessages.map((m) => m.messageId),
+        edits: [],
+      },
+      agentLaunches: {
+        sourceMessageIds: olderMessages.map((m) => m.messageId),
+        page: { launches: [], nextCursor: null },
+      },
+    },
+  };
+
+  await routeHumanSocket(page);
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [base, target] });
+  await recordSwitchTiming(page);
+  // Deliver only messages in /tails (no Memory/openBundle), so clicking the channel
+  // enters with messagesMs = 0 and loadingHistory = false while initial /open is pending.
+  await fixtureJson(page, "older-iso-tails", "**/api/xmatrix/channels/tails", { tails: [rev5History] });
+  await stubEmptyBaseOpen(page, "older-iso-base-open", base);
+  await fixtureRule(page, {
+    id: "older-iso-initial-open",
+    pattern: "**/api/xmatrix/channels/open",
+    responder: { kind: "deferred", forChannelId: id, json: { history: rev5History, openBundle: rev5Bundle } },
+  });
+  await fixtureRule(page, {
+    id: "older-iso-older-open",
+    pattern: "**/api/xmatrix/channels/open",
+    responder: {
+      kind: "static",
+      forChannelId: id,
+      forOpenCursor: { beforeMessageId: oldestTailId },
+      json: rev6OlderResponse,
+    },
+  });
+
+  await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
+  await expectEmptyConversation(page);
+  await expect.poll(() => fixtureRequests(page, "older-iso-tails"), { timeout: 3000 }).not.toHaveLength(0);
+  await expect.poll(() => fixtureRequests(page, "older-iso-initial-open"), { timeout: 3000 }).toHaveLength(1);
+  await deferAllChannelReads(page, id, { allowOpen: true });
+
+  await page.locator(`[data-channel-row-id="${id}"]`).click();
+  // While the opening initial /open is still in flight and Frame 0 has NOT painted,
+  // background older_region lookahead must NOT fire.
+  await page.waitForTimeout(250);
+  expect(await fixtureRequests(page, "older-iso-older-open")).toHaveLength(0);
+
+  // Release the rev-5 initial /open; Frame 0 paints with edit card intact, and ONLY THEN
+  // may background older_region lookahead run.
+  await releaseFixture(page, "older-iso-initial-open");
+  await assertSwitchVisible(page, id, text);
+  await expect.poll(() => fixtureRequests(page, "older-iso-older-open"), { timeout: 3000 }).toHaveLength(1);
+  // Give React Query / useMessagePageEdits time to react if rev-6 older_region clobbered rev-5 edits.
+  await page.waitForTimeout(200);
+  await assertNoStandaloneReads(page);
+  await expect(page.locator(".app-page-edits").first()).toBeVisible();
+
+  // Switching away and returning with all reads held must remain an instant cache hit
+  // with the rev-5 tail edit card still cached.
+  await page.locator(`[data-channel-row-id="${base.id}"]`).click();
+  await expectEmptyConversation(page);
+  await deferAllChannelReads(page, id);
+  await page.locator(`[data-channel-row-id="${id}"]`).click();
+  await assertSwitchVisible(page, id, text);
+  await assertNoStandaloneReads(page);
+  await expect.poll(() => fixtureRequestBodies(page, "sample-timing")).toEqual([
+    expect.objectContaining({ messagesMs: 0 }),
+    expect.objectContaining({ cache: "hit", messagesMs: 0 }),
+  ]);
+});

@@ -1169,6 +1169,9 @@ pub(all) struct MbtOlderPrefetchEligibilityInput {
   hasBeforePosition : Bool
   canPrefetchInBackground : Bool
   historyChannelMatchesSelected : Bool
+  openingVisible : Bool
+  provisional : Bool
+  awaitingOpeningMemory : Bool
 }
 
 pub(all) struct MbtOpenAgentCreateGuardInput {
@@ -1653,11 +1656,13 @@ pub(all) struct MbtSidecarApplyInput {
   hasPageEdits : Bool
   hasContentRevision : Bool
   historyBookHasChannel : Bool
+  isOlderRegion : Bool
 }
 
 pub(all) struct MbtSidecarApplyPlan {
   resolvedSpaceId : String?
   applyOpenBundle : Bool
+  applyOlderRegionBundle : Bool
   seedEmptyMemory : Bool
   seedBundledPageEdits : Bool
   schedulePersist : Bool

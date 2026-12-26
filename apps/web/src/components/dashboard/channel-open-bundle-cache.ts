@@ -533,9 +533,9 @@ export function applyOlderRegionOpenBundleToCaches(
 ): void {
   if (!bundle || !userId || !bundle.channelId) return;
   if (
-    heldWindowRevision !== undefined
-    && olderPageContentRevision !== undefined
-    && olderPageContentRevision !== heldWindowRevision
+    heldWindowRevision === undefined
+    || olderPageContentRevision === undefined
+    || olderPageContentRevision !== heldWindowRevision
   ) {
     applyChannelOpenBundleToCaches(
       queryClient,
