@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import { webReleaseCommit } from "./channel-release-probe.mjs";
 import {
   api,
   bumpVersion,
@@ -458,6 +459,26 @@ function releaseRepository() {
     push: () => run(["push", "--quiet", "origin", "main"]),
   };
 }
+
+test("the Channel probe resolves the Web wave for a version even when CLI shipped first", t => {
+  const repo = releaseRepository();
+  t.after(() => rmSync(repo.directory, { recursive: true, force: true }));
+  const cli = repo.commitMain("CLI");
+  repo.release(cli, "1.2.3", { channel: "stable", scope: "cli" });
+  const checkout = path.join(repo.directory, "probe");
+  execFileSync("git", ["clone", "-q", "--no-checkout", path.join(repo.directory, "origin.git"), checkout]);
+  assert.throws(() => webReleaseCommit("1.2.3", checkout), /exactly one Web/u);
+
+  const source = repo.commitMain("Web");
+  const web = repo.release(source, "1.2.3", { channel: "stable", scope: "web", wave: 2 });
+  repo.release(repo.commitMain("Mobile"), "1.2.3", { channel: "stable", scope: "android", wave: 3 });
+  assert.equal(webReleaseCommit("1.2.3", checkout), web);
+  const beta = repo.release(source, "1.2.4-beta.1", { channel: "beta", scope: "hub,web" });
+  assert.equal(webReleaseCommit("1.2.4-beta.1", checkout), beta);
+
+  repo.release(repo.commitMain("Ambiguous"), "1.2.3", { channel: "stable", scope: "web", wave: 4 });
+  assert.throws(() => webReleaseCommit("1.2.3", checkout), /exactly one Web/u);
+});
 
 /** Runs each case in a temporary release repository of its own. */
 async function eachInRepository(t, cases, body) {

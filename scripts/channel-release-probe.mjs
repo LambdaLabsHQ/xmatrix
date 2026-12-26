@@ -6,16 +6,19 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { preferredPlaywrightPort } from "./ci-playwright-port.mjs";
 import { runCliMain } from "./cli-entrypoint.mjs";
+import { gitRemoteSync } from "./git-remote.mjs";
+import { localTagRecord } from "./release-train.mjs";
+import { parseReleaseTag, RELEASE_TAG_PATTERN, releaseChannel, releaseTagForVersion } from "./release-version-order.mjs";
 import { computeWebTreeKey } from "./web-release-handoff.mjs";
 import { sampleChannels } from "./channel-release-sample.mjs";
 
 export function releaseTag(version) {
   if (!/^\d{1,6}\.\d{1,6}\.\d{1,6}(?:-beta\.\d{1,6})?$/u.test(version)) throw new Error("Expected a release version.");
-  return "xmatrix-v" + version;
+  return releaseTagForVersion(version);
 }
 
 async function liveWeb(version) {
-  const host = version.includes("-beta.") ? "beta.xmatrix.page" : "xmatrix.page";
+  const host = releaseChannel(version) === "beta" ? "beta.xmatrix.page" : "xmatrix.page";
   const response = await fetch("https://" + host + "/api/web-build", { redirect: "error", signal: AbortSignal.timeout(15_000) });
   if (!response.ok) throw new Error("Web identity unavailable");
   const info = await response.json();
@@ -24,12 +27,24 @@ async function liveWeb(version) {
   return info.buildId;
 }
 
-function commit(version) {
-  const ref = "refs/tags/" + releaseTag(version);
-  if (spawnSync("git", ["show-ref", "--verify", "--quiet", ref]).status !== 0) {
-    execFileSync("git", ["fetch", "--no-tags", "origin", ref + ":" + ref]);
+export function webReleaseCommit(version, cwd = process.cwd()) {
+  const primary = releaseTag(version);
+  const channel = releaseChannel(version);
+  // A stable version can ship CLI first and Web in a later wave. Only
+  // consider tags advertised by origin, even with a stale local checkout.
+  const ref = "refs/tags/" + primary;
+  const patterns = channel === "stable" ? [ref, ref + "+wave.*"] : [ref];
+  const tags = gitRemoteSync(["ls-remote", "--refs", "origin", ...patterns], { cwd })
+    .trim().split("\n").map(line => line.split("\trefs/tags/")[1])
+    .filter(tag => RELEASE_TAG_PATTERN.test(tag) && parseReleaseTag(tag).version === version);
+  if (tags.length) {
+    const refs = tags.map(tag => `refs/tags/${tag}:refs/tags/${tag}`);
+    gitRemoteSync(["fetch", "--quiet", "--no-tags", "origin", ...refs], { cwd });
   }
-  return execFileSync("git", ["rev-parse", "--verify", ref + "^{commit}"], { encoding: "utf8" }).trim();
+  const web = tags.map(tag => localTagRecord(cwd, tag))
+    .filter(record => record.channel === channel && record.scope.includes("web"));
+  if (web.length !== 1) throw new Error(`Expected exactly one Web release for ${version}. No probe.`);
+  return web[0].commit;
 }
 
 function build(sha, directory) {
@@ -67,11 +82,11 @@ await runCliMain(import.meta.url, async () => {
   const [, , version, previous] = process.argv;
   releaseTag(version);
   releaseTag(previous);
-  const channel = version.includes("-beta.") ? "beta" : "stable";
-  if (previous.includes("-beta.") !== (channel === "beta")) throw new Error("Choose a reference on the same release track.");
+  const channel = releaseChannel(version);
+  if (releaseChannel(previous) !== channel) throw new Error("Choose a reference on the same release track.");
   const deployed = await liveWeb(version);
-  const candidate = commit(version);
-  const reference = commit(previous);
+  const candidate = webReleaseCommit(version);
+  const reference = webReleaseCommit(previous);
   if (deployed !== candidate) throw new Error("Tag and live build disagree. No probe.");
   if (computeWebTreeKey({ rev: reference, channel }) === computeWebTreeKey({ rev: candidate, channel })) {
     return console.log("Identical Web content. Skipped.");
