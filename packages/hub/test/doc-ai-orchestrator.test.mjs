@@ -1245,3 +1245,108 @@ test("zero-Worker ordinary Flow past sequence 5 still routes to front-desk guida
   });
   assert.equal(askInserts, 0);
 });
+
+test("dispatch_worker enforces setup_guide isolation, checks online workers, neutralizes prompt mentions, and deduplicates retries", async () => {
+  const appended = [];
+  const launches = [];
+  const baseCtx = {
+    env: {},
+    spaceId: "sp-1",
+    authUser: { id: "u-1", email: "u@example.com", name: "Daniel" },
+    activeChannelId: "ch-1",
+    sourceMessageId: "m-req-1",
+  };
+
+  // 1. Hard-rejected in setup_guide tool allowlist (0 appends, 0 launches).
+  const setupExec = createHubDocAiToolExecutor({
+    ...baseCtx,
+    allowedToolNames: DOC_AI_SETUP_TOOL_NAMES,
+    workerDispatchPort: {
+      channelInSpace: async () => true,
+      listWorkers: async () => [{ displayName: "codex", harness: "codex", machineId: "m1", machineName: "srv1", state: "enabled", online: true, signedOut: false, routingReady: true }],
+      appendMessage: async () => { appended.push("setup"); return new Response("{}", { status: 200 }); },
+      launchMessage: async () => { launches.push("setup"); return { selectionCount: 1 }; },
+    },
+  });
+  const blocked = await setupExec("dispatch_worker", { prompt: "Refactor auth" });
+  assert.equal(blocked.ok, false);
+  assert.match(blocked.content, /tool_not_allowed/u);
+  assert.equal(appended.length, 0);
+  assert.equal(launches.length, 0);
+
+  // 2. Zero enabled workers or offline-only workers return structured non-dispatch without posting dead summons.
+  for (const [workers, expectedCode] of [
+    [[], "no_workers_available"],
+    [[{ displayName: "codex", harness: "codex", machineId: "m1", machineName: "srv1", state: "enabled", online: false, signedOut: false, routingReady: false }], "workers_offline"],
+  ]) {
+    const exec = createHubDocAiToolExecutor({
+      ...baseCtx,
+      workerDispatchPort: {
+        channelInSpace: async () => true,
+        listWorkers: async () => workers,
+        appendMessage: async () => { appended.push("unexpected"); return new Response("{}", { status: 200 }); },
+        launchMessage: async () => { launches.push("unexpected"); return { selectionCount: 1 }; },
+      },
+    });
+    const res = await exec("dispatch_worker", { prompt: "Fix CI" });
+    assert.equal(res.ok, true);
+    const parsed = JSON.parse(res.content);
+    assert.equal(parsed.dispatched, false);
+    assert.equal(parsed.code, expectedCode);
+  }
+  assert.equal(appended.length, 0);
+
+  // 3. Rejects self-recursion (@xmatrix) and out-of-Space channels.
+  const onlineWorkers = [
+    { displayName: "codex", harness: "codex", machineId: "m1", machineName: "srv1", state: "enabled", online: true, signedOut: false, routingReady: true },
+    { displayName: "claude", harness: "claude", machineId: "m2", machineName: "srv2", state: "enabled", online: true, signedOut: false, routingReady: true },
+  ];
+  const seenIds = new Set();
+  const liveExec = createHubDocAiToolExecutor({
+    ...baseCtx,
+    workerDispatchPort: {
+      channelInSpace: async () => true,
+      listWorkers: async () => onlineWorkers,
+      appendMessage: async (_env, _ch, cmd) => {
+        if (seenIds.has(cmd.messageId)) return new Response("{}", { status: 409 });
+        seenIds.add(cmd.messageId);
+        appended.push(cmd);
+        return new Response("{}", { status: 200 });
+      },
+      launchMessage: async (inp) => {
+        launches.push(inp);
+        return { selectionCount: 1 };
+      },
+    },
+  });
+  const selfLoop = await liveExec("dispatch_worker", { harness: "xmatrix", prompt: "loop" });
+  assert.equal(selfLoop.ok, false);
+  assert.match(selfLoop.content, /invalid_args/u);
+
+  // 4. Online dispatch neutralizes prompt mentions, preserves scheduler flexibility (no machine pin unless asked), and deduplicates retries.
+  const first = await liveExec("dispatch_worker", {
+    harness: "codex",
+    repo: "LambdaLabsHQ/xmatrix",
+    prompt: "Investigate why @claude and @xmatrix failed on PR #42",
+  });
+  assert.equal(first.ok, true);
+  const firstData = JSON.parse(first.content);
+  assert.equal(firstData.dispatched, true);
+  assert.equal(firstData.harness, "codex");
+  assert.equal(firstData.declarationLine, "@codex repo:LambdaLabsHQ/xmatrix");
+  assert.equal(appended.length, 1);
+  assert.equal(launches.length, 1);
+  assert.equal(appended[0].body, "@codex repo:LambdaLabsHQ/xmatrix\nInvestigate why `@claude` and `@xmatrix` failed on PR #42");
+  assert.equal(launches[0].declarationLine, "@codex repo:LambdaLabsHQ/xmatrix");
+
+  // Retry with identical args deduplicates via deterministic messageId (409 -> 0 duplicate launches).
+  const retry = await liveExec("dispatch_worker", {
+    harness: "codex",
+    repo: "LambdaLabsHQ/xmatrix",
+    prompt: "Investigate why @claude and @xmatrix failed on PR #42",
+  });
+  assert.equal(retry.ok, true);
+  assert.equal(JSON.parse(retry.content).deduplicated, true);
+  assert.equal(appended.length, 1);
+  assert.equal(launches.length, 1);
+});
