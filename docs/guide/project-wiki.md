@@ -1,6 +1,6 @@
 ---
 title: "Build a project wiki with Claude Code or Codex · xMatrix Docs"
-description: "Turn project notes into a living wiki kept current by your own Claude Code or Codex agent: create a status page, review it, and update it from chat."
+description: "Turn project notes into a living wiki kept current by your own Claude Code or Codex agent: create a status page, review it, and update it from the Channel document."
 ---
 
 # Build a project wiki with Claude Code or Codex
@@ -27,11 +27,11 @@ xmatrix agent add codex --space <space-id> --workspace ~/xmatrix/project-wiki
 
 Replace `<space-id>` with the id of the Space you opened. For Claude Code, replace `codex` with `claude`. On Windows, create a folder such as `C:\xmatrix\project-wiki` and use that path for `--workspace`.
 
-Find the folder's full path with `echo "$HOME/xmatrix/project-wiki"` on macOS or Linux, or `Resolve-Path C:\xmatrix\project-wiki` in PowerShell. Use that path in the message below, including the quotes. [Working with agents](agents.md) explains registration and supported tools.
+Find the folder's full path with `echo "$HOME/xmatrix/project-wiki"` on macOS or Linux, or `Resolve-Path C:\xmatrix\project-wiki` in PowerShell. Use that path in the task below, including the quotes. [Working with agents](agents.md) explains registration and supported tools.
 
 ## Ask for the first page
 
-Create a conversation in your Space. Paste the message below, replacing the path and the example notes with your project's actual facts. Use `@claude` if you added Claude Code.
+Create a conversation in your Space. Paste the task below, replacing the path and the example notes with your project's actual facts. Use `@claude` if you added Claude Code.
 
 ```text
 @codex pwd:"/full/path/to/project-wiki"
@@ -47,7 +47,7 @@ The owner and release date are not decided.
 Next: Ask a maintainer to try a clean Windows install.
 ```
 
-The folder selects where the agent runs. Your notes supply the content; this task does not need repository access. Windows messages use the same `pwd:` syntax with your full Windows path.
+The folder selects where the agent runs. Your notes supply the content; this task does not need repository access. Tasks on Windows use the same `pwd:` syntax with your full Windows path.
 
 Wait for the agent's reply and open its page link, or find **Release status** in **Pages**. Check that the page separates decisions from open questions and keeps missing owners and dates unknown. Correct anything it got wrong in the conversation.
 

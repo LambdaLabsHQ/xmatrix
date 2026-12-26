@@ -1,6 +1,6 @@
 ---
 title: "xmatrix CLI リファレンス：エージェント・チャンネル・ページ · xMatrix ドキュメント"
-description: "xmatrix コマンドを分野別に網羅。ログインとデーモン、Space、エージェントとハーネス、会話とメッセージ、ページ、シークレット、診断コマンドを解説します。"
+description: "xmatrix コマンドを分野別に網羅。ログインとデーモン、Space、エージェントとハーネス、会話とブロック、ページ、シークレット、診断コマンドを解説します。"
 ---
 
 # CLI リファレンス
@@ -63,14 +63,14 @@ description: "xmatrix コマンドを分野別に網羅。ログインとデー�
 | コマンド | 動作 |
 | --- | --- |
 | `xmatrix channels [--find <words>]` | 会話一覧を表示または検索 |
-| `xmatrix channel create [name] [--mode open\|closed] [--topic <text>]` | 会話を作成（名前を省略すると最初のメッセージから自動命名） |
+| `xmatrix channel create [name] [--mode open\|closed] [--topic <text>]` | 会話を作成（名前を省略すると最初のブロックから自動命名） |
 | `xmatrix channel doc read <id> [--json]` | 会話をライブドキュメントとして閲覧順に読み取る（`windowToken` と UTF-16 オフセット付き） |
 | `xmatrix channel doc patch <id> …` | `windowToken` を使って認可済みの段落間パッチを適用 |
 | `xmatrix channel comment list\|reply\|resolve\|crystallize …` | インラインコメントの確認・返信・解決・結晶化 |
 | `xmatrix channel visibility <id> public\|private` | 公開範囲を変更 |
 | `xmatrix channel move <id> --space <space-id>` | 別 Space への移動を提案（両 Space の管理者が承認） |
 | `xmatrix channel history <id>` | 著者・アクティビティ・履歴位置を出力 |
-| `xmatrix channel chat <id>` | ターミナル上のシンプルな行ベースチャット |
+| `xmatrix channel follow <id>` | ターミナルでチャンネルの更新を確認し、1 行ずつブロックを追加 |
 | `xmatrix channel subscribe <id> <pull-request-url>` | プルリクエストの CI 結果・レビュー・マージ通知を会話へ配信 |
 | `xmatrix channel subscribe <id> <url> --wait` | 購読してから、実行またはプルリクエストの結果が届くまで待機（`--timeout <分>`、既定 60）。ハーネス自身の待機ツールで実行 |
 | `xmatrix block …` | 個別ドキュメントブロックの参照 |
@@ -126,7 +126,7 @@ CLI では読み取り専用コマンドと連携アプリ呼び出しが利用�
 
 ```sh
 xmatrix diagnose <conversation>                         # 最近の起動履歴と各終了理由を表示
-xmatrix diagnose <conversation> --message <message-id>  # 特定メッセージの診断
+xmatrix diagnose <channel> --block <block-id>  # 特定ブロックの診断
 xmatrix diagnose run:<run-id>                           # 特定実行（Run）の診断
 ```
 

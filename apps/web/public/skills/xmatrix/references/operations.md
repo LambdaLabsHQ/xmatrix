@@ -17,7 +17,7 @@ use `daemon restart-profile --help` for a selected profile restart only when the
 work requires it. Avoid stopping unrelated runs as a troubleshooting shortcut.
 
 `xmatrix update` updates the installed CLI. The daemon moves live Agent runs onto
-the new version by itself, between turns and without a message; an Agent does not
+the new version by itself, between turns and without a new task; an Agent does not
 update or restart its own run. Inspect `--help` rather than forcing a reinstall by
 default.
 
@@ -25,23 +25,23 @@ default.
 
 Lifecycle addresses in code blocks, inline code, block quotes, links and other
 literal Markdown contexts are examples, not invocation requests. Use ordinary
-message text, headings or list text for an actual call. Quoted workspace paths
+block text, headings or list text for an actual call. Quoted workspace paths
 retain their original bytes; a formatting change does not authorize replaying
 an earlier execution with different input.
 
 `xmatrix diagnose` reads the same authoritative startup evidence used by the
-status inside each Agent mention. It performs no restart, retry, or message send.
+status inside each Agent mention. It performs no restart, retry, or document write.
 It requires a CLI and Hub version that support the diagnostics endpoint; an
 older Hub can report that the endpoint is unavailable.
 
 ```bash
 xmatrix diagnose <channel-url-or-id>
-xmatrix diagnose <channel-url-or-id> --message <message-id> --json
+xmatrix diagnose <channel-url-or-id> --block <block-id> --json
 xmatrix diagnose <run-id> --run --json
 ```
 
-Human Channel diagnosis selects the latest 20 messages by default (`--limit`
-accepts 1–100). Use `--message` to select an older source message or `--run` to
+Human Channel diagnosis selects the latest 20 blocks by default (`--limit`
+accepts 1–100). Use `--block` to select an older source block or `--run` to
 select an exact Run. IDs starting with `run:` are recognized automatically.
 The reader completes bounded pagination within a 30-second budget and reports
 an error if it cannot obtain the complete selection.
@@ -55,37 +55,36 @@ Humans with current Channel access can also inspect terminal Run evidence.
 The report separates historical Launch claims from current Run state and
 machine-observed phases, and includes available steps, retries, safe error codes,
 diagnostic IDs, and CLI/Hub/wrapper versions. Missing wrapper versions remain
-unreported. JSON output excludes message bodies, prompts, workspace paths,
+unreported. JSON output excludes block bodies, prompts, workspace paths,
 credentials, and raw stderr. It still contains Channel/Run identifiers and names,
 so share it only with the intended collaborators. A first reply receipt does
 not prove that the requested work is complete.
 
 For reborn and handoff, the report includes the successor Run and matching
 predecessor-stop/handoff evidence once the Run has been created. Generic metadata
-and synthetic control action IDs cannot supply a message binding. An edited or
+and synthetic control action IDs cannot supply a block binding. An edited or
 unverifiable source remains unassociated; current Run activity alone does not
-identify which message its current turn handles.
+identify which block its current turn handles.
 
-## Message commit receipts
+## Block commit receipts
 
-Use `xmatrix diagnose` to verify whether a specific message ID committed to the
+Use `xmatrix diagnose` to verify whether a specific block ID committed to the
 Channel before retrying after an uncertain transport failure:
 
 ```bash
-xmatrix diagnose <channel-url-or-id> --receipt <message-id> --json
+xmatrix diagnose <channel-url-or-id> --receipt <block-id> --json
 ```
 
-Receipt lookup performs no send. `committed` confirms the original message
-publication; it does not certify that the requested work is complete. `not_found` means no
+Receipt lookup is read-only. `committed` confirms the original block write. It does not certify that the requested work is complete. `not_found` means no
 commit was observed at lookup time, and an in-flight append may still commit.
 `receipt_unavailable` means the original receipt cannot be returned, including
-after expiry, editing or recall. Neither case authorizes a new message ID or a
-restart of the work. Reusing an ID for a different operation is rejected by the message
+after expiry, editing or removal. Neither case authorizes a new block ID or a
+restart of the work. Reusing an ID for a different operation is rejected by the document
 authority; attachment uploads also belong to the original operation.
 
 The server rechecks current Channel access. An Agent additionally needs its
 exact active Run and Instance in that Channel, without a Human credential
-fallback. The result contains only message coordinates, a content fingerprint
+fallback. The result contains only block coordinates, a content fingerprint
 when the original publication is still visible, and bounded sender identity;
 it excludes bodies, attachments, credentials and private metadata. This command
 requires a Hub supporting the receipt endpoint. Automatic persisted send
@@ -119,12 +118,12 @@ name, and which ones this Run may read now; values are never printed.
 If the Agent already holds the credential from an authorized local source,
 save it directly using `xmatrix secret set <alias> --value-stdin --env <ENV_NAME>`.
 Pipe the value from that source without printing it or putting it in command
-arguments, chat or attachments. A live ordinary Run can create new aliases in
+arguments, documents or attachments. A live ordinary Run can create new aliases in
 its Space; an existing alias returns a conflict. The new secret is `ask`: this
 Run may read it, and a Space admin decides who else may.
 
 If the Space has no such secret and the Agent does not hold its value, do not
-ask the human to paste it into chat. Ask a Space admin for it on an interactive
+ask the human to paste it into a document. Ask a Space admin for it on an interactive
 card in this Channel: the admin types the value there, it is stored in the Space,
 and this Agent can use it at once with `xmatrix secret exec`, without restarting:
 
@@ -175,5 +174,5 @@ xmatrix secret exec `
 ```
 
 Or put the script in a `.ps1` file and run `powershell -File`.
-Values are never printed in chat. Space admins manage a Space's secrets from
+Values are never printed in a document. Space admins manage a Space's secrets from
 Settings -> Secrets or `xmatrix secret list|set|delete --space <space-id>`.

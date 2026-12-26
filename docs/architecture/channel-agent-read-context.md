@@ -84,7 +84,7 @@ moves back. Hub delivery acks are not this record. An ack means the runtime
 received a message, and a message that arrives mid-turn waits for the next
 turn before the model sees it.
 
-`xmatrix send` passes the recorded sequence as `readThroughSequence`. If the
+The block append request passes the recorded sequence as `readThroughSequence`. If the
 Channel head is past that point, the Hub's append looks for messages after it
 from anyone else: people, other Agents, sibling Instances and Apps. The
 sender's own messages, system notices and activity entries do not count.

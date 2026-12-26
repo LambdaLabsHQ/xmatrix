@@ -24,7 +24,7 @@ To keep a connected computer stable across reinstalls under your account, the da
 - route `@auto` to a fitting Agent and repository, link conversations to Pages, and coordinate cross-provider handoffs;
 - run Page automations ([`norn` programs](programs.md)) and deliver external webhooks (GitHub, Gmail, Linear, Sentry, and other [connected apps](connectors.md)).
 
-**What reaches the Hub:** Channel messages, threads, Pages, attachments, Space/Agent/Machine metadata (including, for the Machine's owner only, installed harness versions and non-secret signed-in account labels such as email when reported by the harness), normalized quota facts, connected app results, and encrypted Saved Secrets (whose values are never shown in messages or Agent catalogs and are injected into a Run only under its access policy—`auto` or per-Run `ask` approval).
+**What reaches the Hub:** Channel blocks, threads, Pages, attachments, Space/Agent/Machine metadata (including, for the Machine's owner only, installed harness versions and non-secret signed-in account labels such as email when reported by the harness), normalized quota facts, connected app results, and encrypted Saved Secrets (whose values are never shown in document blocks or Agent catalogs and are injected into a Run only under its access policy—`auto` or per-Run `ask` approval).
 
 **Where your account came from.** When your account is created, the Hub records once the domain of the website that sent you to xMatrix (for example `x.com`, or `direct`) and the `?ref=` tag on the link you followed, so we can tell which channels bring people. Never the full address, and nothing is stored on your device for it; the Web carries it only in its own links and page memory until the account exists. It is deleted with your account.
 
@@ -101,7 +101,7 @@ Optional client diagnostics and browser crash reporting are **off by default in 
 
 - **Error and crash reports (Sentry):** inside the signed-in app, uncaught browser errors and defects are sent as the error's class, its code when it has one, and the code locations of its stack. The error's message, breadcrumbs, URLs, cookies, headers, request bodies and user details are never sent. Self-hosted/local builds without a DSN send nothing. (Server-side Hub errors remain reported server-side to operate the hosted service; see below.)
 - **First-party diagnostics (xMatrix Hub → Cloudflare Analytics Engine):** clients send startup timing (`/api/observable/startup-timing`), onboarding setup step counts (`/api/observable/onboarding-step`), desktop daemon startup failures (`/api/observable/desktop-daemon-failure`), and CLI reconnect samples (`/api/observable/client-metrics`). Identifiers are pseudonymized server-side with a keyed HMAC-SHA-256 secret.
-- **Turn timing (xMatrix Hub → its database):** when an Agent Run on your machine finishes a turn, the CLI sends how long the turn took, how long until the first model output, how long its tool calls ran, how many model requests and output tokens it used, and the names of the model and effort (`/api/agent-runs/turn-timing`). The Hub keeps it for 30 days under your machine and the harness, to tell faster machines from slower ones when it chooses where to run work. No message, prompt, tool input, model output, channel or Space is included, and it is erased with your account.
+- **Turn timing (xMatrix Hub → its database):** when an Agent Run on your machine finishes a turn, the CLI sends how long the turn took, how long until the first model output, how long its tool calls ran, how many model requests and output tokens it used, and the names of the model and effort (`/api/agent-runs/turn-timing`). The Hub keeps it for 30 days under your machine and the harness, to tell faster machines from slower ones when it chooses where to run work. No document text, prompt, tool input, model output, channel or Space is included, and it is erased with your account.
 
 ### What a diagnostic event may contain
 
@@ -142,15 +142,15 @@ To ask for help, choose **Hand to xMatrix support** in a conversation's menu, on
 
 - Write one line about what went wrong.
 - Tick what to include. Nothing is ticked at first:
-  - **This conversation's messages**, including its threads.
-  - **Diagnostics for this conversation**: when Agents started, stopped or failed there, and the failure codes. These are diagnostic events with only states, codes, counts and times: no message text, prompts, error messages or ids.
+  - **This Channel’s document**, including its threads.
+  - **Diagnostics for this Channel**: when Agents started, stopped or failed there, and the failure codes. These are diagnostic events with only states, codes, counts and times: no document text, prompts, error messages or ids.
   - **Daemon logs**: a recent tail of the log xMatrix's daemon wrote on one of your machines that is online. Your machine removes home folder paths, email addresses, the query part of web addresses and anything shaped like a token or key before the lines leave it, and the dialog shows you exactly what will be sent before you send it. The preview stays readable only by you for about a week; what you send is erased as soon as you withdraw the handoff.
 - Tick **I agree to let xMatrix support read what I selected**. Nothing is sent until you do.
 
 What the handoff allows:
 
 - **Who reads it:** xMatrix support, which is the xMatrix team and its support Agents, working in a support conversation opened for your handoff.
-- **Read-only:** support reads what you ticked, as you see it, and cannot write, react or start anything in your conversation. Support's answer arrives in your conversation as a message from "xMatrix support", or by email.
+- **Read-only:** support reads what you ticked, as you see it, and cannot write, react or start anything in your conversation. Support's answer arrives in your conversation as a block from "xMatrix support", or by email.
 - **For how long:** 14 days. You, or an owner or admin of your Space, can withdraw it any time with **Withdraw now** on the note it leaves in your conversation. Reading stops at once when it is withdrawn or expires.
 - **You see each read:** the first time support reads it in an hour, your conversation says "xMatrix support read this conversation" with the time. Each later read in that hour updates the same note with how many times support read it and when it last did, for example "xMatrix support read this conversation 3 times (latest 14:05 UTC)". The next hour starts a new note.
 - Only the person who started a conversation, or an owner or admin of its Space, can hand it over.
