@@ -109,7 +109,7 @@ pub async fn edit_marked_reply_with_options(
     options: EditMessageOptions<'_>,
 ) -> Result<EditMessageOutcome, String> {
     if body.trim().is_empty() {
-        return Err("a new message body is required".into());
+        return Err("new block text is required".into());
     }
     let message_id =
         message_receipt::validated_message_id(message_id.trim()).map_err(|e| e.to_string())?;
@@ -367,7 +367,7 @@ mod tests {
             )
             .await
             .unwrap_err()
-            .contains("body is required")
+            .contains("new block text is required")
         );
 
         let _ = rustls::crypto::ring::default_provider().install_default();

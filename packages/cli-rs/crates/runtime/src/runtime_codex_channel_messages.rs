@@ -194,10 +194,10 @@ fn format_incoming_channel_message_delivered_at(
 
     let mut message_context = String::new();
     for (label, value) in [
-        ("messageId", message_id),
-        ("replyToMessageId", reply_to_message_id),
-        ("afterMessageId", after_message_id),
-        ("parentMessageId", parent_message_id),
+        ("blockId", message_id),
+        ("replyToBlockId", reply_to_message_id),
+        ("afterBlockId", after_message_id),
+        ("parentBlockId", parent_message_id),
     ] {
         if let Some(value) = value {
             message_context.push_str(&format!(" {label}={value}"));

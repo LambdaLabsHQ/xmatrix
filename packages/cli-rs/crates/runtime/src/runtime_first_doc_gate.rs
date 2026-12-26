@@ -433,7 +433,7 @@ pub(crate) fn exhausted_failure_detail(
         return None;
     }
     Some(format!(
-        "{display_name} repeatedly tried to run tools before writing a visible first sentence inside `⟦doc …⟧ … ⟦/doc⟧`; tool execution stayed blocked. Retry the message or switch to another Agent."
+        "{display_name} repeatedly tried to run tools before writing a visible first sentence inside `⟦doc …⟧ … ⟦/doc⟧`; tool execution stayed blocked. Retry the task or switch to another Agent."
     ))
 }
 

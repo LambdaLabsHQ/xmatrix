@@ -853,7 +853,7 @@ impl AgentRuntimeStateTracker {
             ));
         }
         Some(format!(
-            "xMatrix execution reference: {execution_id}. When sending this input's final channel reply with xmatrix send, include --final-for {execution_id}. Omit it for progress updates. Reuse the original block ID or --recover for an uncertain send; do not execute the task again to resend its reply."
+            "xMatrix execution reference: {execution_id}. Write the final answer in the Channel document as described at launch. Verify uncertain edits before retrying with the same --op-id. Do not repeat the task."
         ))
     }
 

@@ -66,9 +66,9 @@ function renderHistoryEntry(message: ChannelMessage, readAt: string | undefined)
   const sequence = message.sequence === undefined ? "" : ` #${message.sequence}`;
   const age = readAt ? relativeAge(message.sentAt, readAt) : undefined;
   const head = `${message.sentAt}${age ? ` (${age})` : ""}${sequence} ${message.from.label} [${message.from.kind}] ` +
-    `[messageId=${message.messageId}]` +
+    `[blockId=${message.messageId}]` +
     // Who answers whom is read from replies, so a reply says which message it answers.
-    (message.replyToMessageId ? ` [replyToMessageId=${message.replyToMessageId}]` : "");
+    (message.replyToMessageId ? ` [replyToBlockId=${message.replyToMessageId}]` : "");
   // Activity folds to one line, as it does on the web.
   const activity = message.recalledAt ? undefined : channelActivityOf(message.metadata);
   if (activity) return `${head}: ▸ ${channelActivityLine(activity)}\n`;
