@@ -155,6 +155,16 @@ the wait immediately. After the grace interval the fallback can race the
 original bundle. The load plan charges this grace to the fallback branch.
 Neither a complete frame nor a cold read with no rows waits on this timer.
 
+A deferred details render can still coincide with an opening skeleton.
+For a paginated Channel, wait for the selected visit's visible, authoritative
+timeline before starting the rail's automatic outline read. Keep explicit
+section links independent of this signal so they can seek an off-window
+heading during navigation. Bundle seeds, section jumps and the rail all
+use the same authenticated user and Channel key with a 60-second freshness
+window. The browser gate holds the opening bundle, checks that no passive
+outline request starts, then verifies that the rail reads once after release.
+The document outline test checks that following a section link reuses it.
+
 Use `switch_join_preload` when selection adopts a single background read.
 Use `switch_preload_or_network_race` only if a second, independent network
 request can actually complete the frame. Set `workload.preload` from the

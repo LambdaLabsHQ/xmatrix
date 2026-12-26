@@ -2256,6 +2256,9 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     broadcastHistoryMessages, recordHistoryTailBase, routeSpaceId, routeChannelId, markNativeMessageNotified,
     openWorkspaceSearch, selectedChannel, selectedChannelProvisional, openProvisionalChannel, revokeProvisionalChannel,
     purgeRevokedSpace, reconcileSettledSpaceCatalog, historyRenderAuthorized, awaitingOpeningMemory, openingFrameVersion,
+    // The details rail can mount behind a skeleton. Only the timeline knows
+    // when this particular visit has painted, including a fast preview.
+    canLoadChannelOutline: historyRenderAuthorized && hasOlderMessages && !selectedOpeningProvisional && selectedOpeningVisible,
     fastChannelSwitchStore, prepareFastChannelSwitch, prewarmTimelineHandlerRef, startupBackgroundReady, startupCatalogKey,
     setSettledStartupCatalogKey, renderableHistory, currentSpaceId, currentSpace, spacesLoaded, humanMemberId,
     canUseSelectedChannel, agentStatusEvents, logoutAndClearDeviceData, messageSearch, searchRerank,

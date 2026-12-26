@@ -14,6 +14,7 @@ import {
   E2E_SPACE,
   E2E_USER_SENDER,
   fixtureJson,
+  fixtureRequests,
   installWorkspaceStubs,
   routeHumanSocket,
   conversationOpened,
@@ -503,6 +504,7 @@ test("a section link counts duplicate headings across the history boundary", asy
   const timeline = page.locator(".app-message-timeline");
   const original = timeline.locator('[id="message:m-100"]').getByRole("heading", { name: "随手开聊与出处" });
   await expectHeadingAlignedNearViewportTop(timeline, original);
+  expect(await fixtureRequests(page, "outline-long")).toHaveLength(1);
 });
 
 test("Long paginated Channel shows full-channel Contents under Summary even when latest window has no headings", async ({ page }) => {
