@@ -46,6 +46,10 @@ export function registerXMatrixAiToolExecutorFactory(factory: ToolExecutorFactor
   registeredToolExecutorFactory = factory;
 }
 
+export function isXMatrixAiFlowEnabled(env: Env): boolean {
+  return createDocAiGateway(env).enabled;
+}
+
 const CREDIT_ERROR_CODES = new Set([
   "ai_trial_exhausted",
   "ai_business_required",

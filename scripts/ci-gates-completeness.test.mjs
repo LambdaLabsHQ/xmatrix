@@ -203,3 +203,92 @@ test("database failure classification has a single canonical source in packages/
   assert.doesNotMatch(dbClientSrc, /const\s+DRIVER_ERROR_CODES\s*=/u);
   assert.doesNotMatch(dbBreakerSrc, /const\s+CONNECTIVITY_CODES\s*=/u);
 });
+
+test("shared Hub E2E worker env allowlists stay in sync and e2e-shared files never silently fall back to cold Workerd boots", async () => {
+  const fixturePath = path.join(REPO_ROOT, "packages/hub/test/agent-launch-postgres.fixture.mjs");
+  const entryPath = path.join(REPO_ROOT, "packages/hub/src/index-scoped-authority-test.ts");
+  const runSuitePath = path.join(REPO_ROOT, "packages/hub/test/run-suite.mjs");
+  const { HUB_IN_PROCESS_HTTP_E2E_FILES } = await import(path.join(REPO_ROOT, "packages/hub/test/hub-suite-inventory.mjs"));
+
+  const extractStringSet = (filePath, varName) => {
+    const sf = ts.createSourceFile(filePath, fs.readFileSync(filePath, "utf8"), ts.ScriptTarget.Latest, true);
+    let keys = null;
+    const visit = (node) => {
+      if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === varName && node.initializer) {
+        if (ts.isNewExpression(node.initializer) && node.initializer.arguments?.length === 1) {
+          const arg = node.initializer.arguments[0];
+          if (ts.isArrayLiteralExpression(arg)) {
+            keys = arg.elements
+              .filter((el) => ts.isStringLiteral(el) || ts.isNoSubstitutionTemplateLiteral(el))
+              .map((el) => el.text);
+          }
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(sf);
+    assert.ok(keys && keys.length > 0, `Could not extract ${varName} from ${path.relative(REPO_ROOT, filePath)}`);
+    return new Set(keys);
+  };
+
+  const sharedKeys = extractStringSet(fixturePath, "SHARED_TEST_ENV_VAR_KEYS");
+  const overrideKeys = extractStringSet(entryPath, "OVERRIDABLE_TEST_ENV_KEYS");
+  assert.deepEqual(
+    [...sharedKeys].sort(),
+    [...overrideKeys].sort(),
+    "SHARED_TEST_ENV_VAR_KEYS and OVERRIDABLE_TEST_ENV_KEYS must stay strictly identical",
+  );
+
+  const runSuiteSrc = fs.readFileSync(runSuitePath, "utf8");
+  const extractRegex = (name) => {
+    const match = new RegExp(`const\\s+${name}\\s*=\\s*/(.+)/([a-z]*);`, "u").exec(runSuiteSrc);
+    assert.ok(match, `Could not extract ${name} from packages/hub/test/run-suite.mjs`);
+    return new RegExp(match[1], match[2]);
+  };
+  const okPattern = extractRegex("HUB_E2E_SHARED_OK_PATTERN");
+  const disqualifyPattern = extractRegex("HUB_E2E_SHARED_DISQUALIFY_PATTERN");
+  const envWritePattern = extractRegex("HUB_ENV_WRITE_PATTERN");
+
+  const hubTestDir = path.join(REPO_ROOT, "packages/hub/test");
+  const violations = [];
+  for (const name of fs.readdirSync(hubTestDir).filter((f) => f.endsWith(".e2e.mjs")).sort()) {
+    const rel = `test/${name}`;
+    if (HUB_IN_PROCESS_HTTP_E2E_FILES.has(rel)) continue;
+    const full = path.join(hubTestDir, name);
+    const src = fs.readFileSync(full, "utf8");
+    if (!okPattern.test(src) || disqualifyPattern.test(src) || envWritePattern.test(src)) continue;
+    const sf = ts.createSourceFile(full, src, ts.ScriptTarget.Latest, true);
+    const visit = (node) => {
+      if (
+        ts.isCallExpression(node)
+        && ts.isIdentifier(node.expression)
+        && (node.expression.text === "startMockUserHubWorker" || node.expression.text === "startPgHubWorker")
+        && node.arguments.length >= 1
+        && ts.isObjectLiteralExpression(node.arguments[0])
+      ) {
+        const opts = node.arguments[0];
+        const bypassProp = opts.properties.find(
+          (p) => ts.isPropertyAssignment(p) && ts.isIdentifier(p.name) && p.name.text === "_bypassShared",
+        );
+        if (bypassProp && bypassProp.initializer.kind === ts.SyntaxKind.TrueKeyword) return;
+        const varsProp = opts.properties.find(
+          (p) => ts.isPropertyAssignment(p) && ts.isIdentifier(p.name) && p.name.text === "vars",
+        );
+        if (varsProp && ts.isPropertyAssignment(varsProp) && ts.isObjectLiteralExpression(varsProp.initializer)) {
+          for (const prop of varsProp.initializer.properties) {
+            let key = null;
+            if (ts.isPropertyAssignment(prop) || ts.isShorthandPropertyAssignment(prop)) {
+              if (ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name)) key = prop.name.text;
+            }
+            if (key && !sharedKeys.has(key)) {
+              violations.push(`${rel} passes unsupported shared-worker env var ${key} to ${node.expression.text}()`);
+            }
+          }
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(sf);
+  }
+  assert.deepEqual(violations, [], `e2e-shared tests silently bypassing shared Workerd:\n${violations.join("\n")}`);
+});

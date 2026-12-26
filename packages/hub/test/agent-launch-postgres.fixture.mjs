@@ -128,6 +128,7 @@ const SHARED_TEST_ENV_VAR_KEYS = new Set([
   "GITHUB_APP_ID",
   "GITHUB_APP_PRIVATE_KEY",
   "GITHUB_WEBHOOK_SECRET",
+  "XMATRIX_SECRET_CATALOG_KEY",
 ]);
 
 function sharedWorkerPayloadFromVars(vars) {
