@@ -24,7 +24,13 @@ import {
 } from "./page-message-edits-hold";
 import { flowLayoutRetention } from "@/lib/query/flow-layout-retention";
 import { pageReferenceSnapshot } from "./page-reference-snapshot";
-import { currentPageDocumentQuery, olderPageHead, pageReferenceSummaryQueryKey } from "@/lib/pages/page-document-query";
+import {
+  currentPageDocumentQuery,
+  olderPageHead,
+  pageReferenceSummaryQueryKey,
+  pageRevisionBodyQueryKey,
+} from "@/lib/pages/page-document-query";
+import { readCachedPageRevisionBody, writeCachedPageRevisionBody } from "@/lib/pages/page-presentation-cache";
 import type { PersistedChannelOpenBundle } from "@/lib/relay-v2/product-tail-cache";
 import type { QueryClient } from "@tanstack/react-query";
 import {
@@ -725,6 +731,7 @@ export async function prefetchMissingPageEditSnapshots(
       retry: false,
       queryFn: async ({ signal: querySignal }) => {
         const { page } = await pageApi.read(spaceId, pageId, token, revision, signal ?? querySignal);
+        ensureFlowSeededQueryRetention(queryClient, bodyKey);
         queryClient.setQueryData<string>(bodyKey, page.body, { updatedAt: Date.now() });
         return page;
       },
@@ -779,12 +786,22 @@ export async function prefetchMissingLinkedPageDocuments(
       ...flowLayoutRetention,
       staleTime: 0,
       retry: false,
-      ...(signal
-        ? {
-            queryFn: ({ client, signal: querySignal }) =>
-              query.queryFn({ client, signal: AbortSignal.any([signal, querySignal]) }),
-          }
-        : {}),
+      queryFn: async ({ client, signal: querySignal }) => {
+        const page = await query.queryFn({
+          client,
+          signal: signal ? AbortSignal.any([signal, querySignal]) : querySignal,
+        });
+        if (page.headRevision > 0) {
+          const now = Date.now();
+          const revKey = xmatrixQueryKeys.domain(identity, "page-document-revision", [spaceId, pageId, page.headRevision]);
+          const bodyKey = pageRevisionBodyQueryKey(userId, spaceId, pageId, page.headRevision);
+          ensureFlowSeededQueryRetention(queryClient, revKey);
+          queryClient.setQueryData<PageDocument>(revKey, page, { updatedAt: now });
+          ensureFlowSeededQueryRetention(queryClient, bodyKey);
+          queryClient.setQueryData<string>(bodyKey, page.body, { updatedAt: now });
+        }
+        return page;
+      },
     });
   };
   if (!continueLane) {
@@ -794,6 +811,71 @@ export async function prefetchMissingLinkedPageDocuments(
   for (const pageId of missing) {
     if (signal?.aborted || !continueLane()) return;
     await fetchDocument(pageId);
+  }
+}
+
+/**
+ * Prefetches missing immutable `headRevision - 1` markdown bodies required by
+ * inline `MemoryLiveBlockWindow` auto-diff (`previousPageQuery`), sharing the exact
+ * `page-document-revision-body` key and `flowLayoutRetention` with `MemoryLiveBlockWindow`.
+ */
+export async function prefetchMissingInlineDiffBaselines(
+  queryClient: QueryClient,
+  userId: string | null | undefined,
+  spaceId: string | null | undefined,
+  token: string | null | undefined,
+  baselines: ReadonlyArray<{ readonly pageId: string; readonly revision: number }> | undefined,
+  signal?: AbortSignal,
+  continueLane?: () => boolean,
+): Promise<void> {
+  if (!userId || !spaceId || !token || !baselines?.length || signal?.aborted) return;
+  const identity = { userId };
+  const missing: Array<{ readonly pageId: string; readonly revision: number }> = [];
+  const seen = new Set<string>();
+  for (const baseline of baselines) {
+    if (!baseline.pageId || baseline.revision < 1) continue;
+    const key = `${baseline.pageId}:${baseline.revision}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const bodyKey = pageRevisionBodyQueryKey(userId, spaceId, baseline.pageId, baseline.revision);
+    const bodyState = queryClient.getQueryState<string>(bodyKey);
+    if (bodyState?.data !== undefined) continue;
+    const revDoc = queryClient.getQueryData<PageDocument>(
+      xmatrixQueryKeys.domain(identity, "page-document-revision", [spaceId, baseline.pageId, baseline.revision]),
+    );
+    if (typeof revDoc?.body === "string") {
+      ensureFlowSeededQueryRetention(queryClient, bodyKey);
+      queryClient.setQueryData<string>(bodyKey, revDoc.body, { updatedAt: Date.now() });
+      continue;
+    }
+    if (bodyState?.status === "error" && bodyState.fetchStatus !== "fetching") continue;
+    missing.push(baseline);
+  }
+  if (!missing.length) return;
+  const fetchBaseline = ({ pageId, revision }: { readonly pageId: string; readonly revision: number }) => {
+    const bodyKey = pageRevisionBodyQueryKey(userId, spaceId, pageId, revision);
+    return queryClient.prefetchQuery<string>({
+      ...flowLayoutRetention,
+      queryKey: bodyKey,
+      staleTime: Infinity,
+      retry: false,
+      queryFn: async ({ signal: querySignal }) => {
+        const effectiveSignal = signal ? AbortSignal.any([signal, querySignal]) : querySignal;
+        const cached = await readCachedPageRevisionBody(userId, spaceId, pageId, revision);
+        if (cached !== null) return cached;
+        const { page } = await pageApi.read(spaceId, pageId, token, revision, effectiveSignal);
+        void writeCachedPageRevisionBody(userId, spaceId, pageId, revision, page.body);
+        return page.body;
+      },
+    });
+  };
+  if (!continueLane) {
+    await Promise.all(missing.map(fetchBaseline));
+    return;
+  }
+  for (const baseline of missing) {
+    if (signal?.aborted || !continueLane()) return;
+    await fetchBaseline(baseline);
   }
 }
 

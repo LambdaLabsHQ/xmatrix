@@ -20,6 +20,7 @@ import {
   applyChannelOpenBundleToCaches,
   hydrateMissingWindowLayoutDeps,
   needsMoreOpeningRows,
+  prefetchMissingInlineDiffBaselines,
   prefetchMissingLinkedPageDocuments,
   prefetchMissingPageEditSnapshots,
   seedEmptyConversationMemory,
@@ -31,7 +32,12 @@ import {
   canPrefetchInBackground,
   resolveChannelWarmupBudget,
 } from "./mobile-dock-policy";
-import { hasOpeningContext, openingInlineLinkedPageIds, openingTailEdits } from "./channel-opening-context";
+import {
+  hasOpeningContext,
+  openingInlineDiffBaselines,
+  openingInlineLinkedPageIds,
+  openingTailEdits,
+} from "./channel-opening-context";
 import {
   fetchChannelHistory,
   fetchChannelHistoryTailsBatch,
@@ -309,13 +315,23 @@ export function useChannelHistoryWarmup(input: Pick<ChannelHistoryReadContext, "
                 && selectedChannelIdRef.current !== task.id && historyBook.get(task.id) === held
                 && !historyBook.hasLocalChanges(task.id) && !isCachedHistoryStaleForChannel(held, getCatalogChannel(task.id));
               if (held && !held.provisional && held.contentRevision !== undefined && held.contentRevision === bundlePage.contentRevision) {
+                const targetSpaceId = bundlePage.openBundle?.spaceId ?? task.spaceId;
                 const linkedPageIds = openingInlineLinkedPageIds(
-                  queryClient, userId, bundlePage.openBundle?.spaceId ?? task.spaceId, task.id, held, openingContext,
+                  queryClient, userId, targetSpaceId, task.id, held, openingContext,
                 );
                 if (linkedPageIds.length > 0) {
                   await prefetchMissingLinkedPageDocuments(
-                    queryClient, userId, bundlePage.openBundle?.spaceId ?? task.spaceId, queue.token,
+                    queryClient, userId, targetSpaceId, queue.token,
                     linkedPageIds, signal, keepWarmingHeld,
+                  );
+                }
+                const diffBaselines = openingInlineDiffBaselines(
+                  queryClient, userId, targetSpaceId, task.id, held, openingContext,
+                );
+                if (diffBaselines.length > 0) {
+                  await prefetchMissingInlineDiffBaselines(
+                    queryClient, userId, targetSpaceId, queue.token,
+                    diffBaselines, signal, keepWarmingHeld,
                   );
                 }
                 if (bundlePage.openBundle?.pageEdits?.spaceId === task.spaceId) {

@@ -39,9 +39,16 @@ async function acquireStore(userId: string): Promise<ProductTailCacheStore | nul
   if (slot?.store) return slot.store;
   if (slot?.pending) return slot.pending;
 
+  let namespace: ReturnType<typeof browserTailCacheNamespace>;
+  try {
+    namespace = browserTailCacheNamespace(userId);
+  } catch {
+    return null;
+  }
+
   const nextSlot: PagePresentationStoreSlot = { userId, store: null, pending: null };
   pagePresentationStoreByScope.set(scope, nextSlot);
-  nextSlot.pending = ProductTailCacheStore.open(browserTailCacheNamespace(userId)).then((opened) => {
+  nextSlot.pending = ProductTailCacheStore.open(namespace).then((opened) => {
     if (pagePresentationStoreByScope.get(scope) !== nextSlot) {
       opened?.close();
       return null;

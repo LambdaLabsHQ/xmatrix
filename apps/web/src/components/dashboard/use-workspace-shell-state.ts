@@ -19,7 +19,7 @@ import {
 import { createRecentFlowEditSyncPool, prefetchVerifiedOpeningPageEdits } from "./departed-flow-edits";
 import {
   hasOpeningContext, hasOpeningMemory, openingContextStatus, openingEditIds,
-  openingInlineLinkedPageIds, openingTailEdits,
+  openingInlineDiffBaselines, openingInlineLinkedPageIds, openingTailEdits,
 } from "./channel-opening-context";
 import {
   needsHistoryPrefix, startChannelHistoryRead, type ChannelHistoryReadContext,
@@ -33,7 +33,7 @@ import { createFastChannelSwitchStore } from "./fast-channel-switch-stage";
 import { useMachineDaemonLoad } from "./use-machine-daemon-load";
 import {
   advanceOpeningFrameVisit, applyChannelOpenBundleToCaches,
-  prefetchMissingLinkedPageDocuments, prefetchMissingPageEditSnapshots,
+  prefetchMissingInlineDiffBaselines, prefetchMissingLinkedPageDocuments, prefetchMissingPageEditSnapshots,
   hydrateMissingWindowLayoutDeps, invalidateChannelOpenBundleSidecars,
   needsMoreOpeningRows, seedBundledPageEdits, seedEmptyConversationMemory, purgeProvisionalChannelSidecars,
   type PinnedOpeningFrameVisit,
@@ -329,8 +329,19 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       const linkedPageIds = openingInlineLinkedPageIds(
         queryClient, authenticatedUserId, channelSpaceId, channelId, heldWindow, openingContext,
       );
+      const warmDiffBaselines = () => {
+        const baselines = openingInlineDiffBaselines(
+          queryClient, authenticatedUserId, channelSpaceId, channelId, heldWindow, openingContext,
+        );
+        if (baselines.length > 0) {
+          void prefetchMissingInlineDiffBaselines(queryClient, authenticatedUserId, channelSpaceId, token, baselines);
+        }
+      };
       if (linkedPageIds.length > 0) {
-        void prefetchMissingLinkedPageDocuments(queryClient, authenticatedUserId, channelSpaceId, token, linkedPageIds);
+        void prefetchMissingLinkedPageDocuments(queryClient, authenticatedUserId, channelSpaceId, token, linkedPageIds)
+          .then(warmDiffBaselines);
+      } else {
+        warmDiffBaselines();
       }
       return;
     }
@@ -350,15 +361,32 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
         const linkedPageIds = openingInlineLinkedPageIds(
           queryClient, authenticatedUserId, spaceId, channelId, page, latestContext,
         );
-        if (linkedPageIds.length > 0) {
-          if (selectedChannelIdRef.current === channelId || priority !== "auto") {
-            void prefetchMissingLinkedPageDocuments(queryClient, authenticatedUserId, spaceId, token, linkedPageIds, signal);
-          } else if (!warmup) {
-            void prefetchMissingLinkedPageDocuments(
-              queryClient, authenticatedUserId, spaceId, token, linkedPageIds,
-              signal, () => canPrefetchInBackground() && selectedChannelIdRef.current !== channelId
-                && !historyBook.hasLocalChanges(channelId) && !isCachedHistoryStaleForChannel(page, mergeChannelHighWater(channelId, undefined)),
+        const keepBackgroundWarming = () => canPrefetchInBackground() && selectedChannelIdRef.current !== channelId
+          && !historyBook.hasLocalChanges(channelId) && !isCachedHistoryStaleForChannel(page, mergeChannelHighWater(channelId, undefined));
+        const warmDiffBaselines = (continueLane?: () => boolean) => {
+          const baselines = openingInlineDiffBaselines(
+            queryClient, authenticatedUserId, spaceId, channelId, page, latestContext,
+          );
+          if (baselines.length > 0) {
+            void prefetchMissingInlineDiffBaselines(
+              queryClient, authenticatedUserId, spaceId, token, baselines, signal, continueLane,
             );
+          }
+        };
+        if (selectedChannelIdRef.current === channelId || priority !== "auto") {
+          if (linkedPageIds.length > 0) {
+            void prefetchMissingLinkedPageDocuments(queryClient, authenticatedUserId, spaceId, token, linkedPageIds, signal)
+              .then(() => warmDiffBaselines());
+          } else {
+            warmDiffBaselines();
+          }
+        } else if (!warmup) {
+          if (linkedPageIds.length > 0) {
+            void prefetchMissingLinkedPageDocuments(
+              queryClient, authenticatedUserId, spaceId, token, linkedPageIds, signal, keepBackgroundWarming,
+            ).then(() => warmDiffBaselines(keepBackgroundWarming));
+          } else {
+            warmDiffBaselines(keepBackgroundWarming);
           }
         }
       }

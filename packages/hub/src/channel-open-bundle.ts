@@ -494,6 +494,9 @@ export async function finishChannelOpenBundle(
         if (entry.blockId.trim().length > 0) trailBlockPageIds.push(entry.pageId);
       }
       for (const link of memoryContext?.links ?? []) {
+        if (link.source === "edit" && typeof link.blockId === "string" && link.blockId.trim().length > 0) {
+          trailEditedPageIds.push(link.pageId);
+        }
         linkedCandidates.push({
           pageId: link.pageId,
           alwaysInclude: link.source !== "read" || Boolean(link.anchor?.quote),

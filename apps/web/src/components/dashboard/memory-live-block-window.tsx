@@ -353,8 +353,14 @@ export function MemoryLiveBlockWindow({
     hostContainerId,
   );
   const wantsAutoDiffFetch = activity === "updated" || justSavedLocally || latestRevisionInHostFlow;
+  const cachedPreviousRevBody = previousRevision
+    ? queryClient.getQueryData<PageDocument>(
+      xmatrixQueryKeys.domain(identity, "page-document-revision", [spaceId, pageId, previousRevision]),
+    )?.body
+    : undefined;
   const previousPageQuery = useQuery({
     ...pageRecentDiffBaselinePrefetchOptions(user?.id ?? null, spaceId, pageId, token, previousRevision ?? 0),
+    ...(typeof cachedPreviousRevBody === "string" ? { initialData: cachedPreviousRevBody } : {}),
     enabled: Boolean(
       previousRevision && spaceId && pageId && token && !collapsed && !editing
       && (diffOverride === true || (diffOverride === null && wantsAutoDiffFetch)),
