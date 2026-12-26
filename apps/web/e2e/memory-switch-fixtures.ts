@@ -2,7 +2,7 @@ import { parseChannelSwitchObservation, type PageRevision } from "@xmatrix/proto
 import { expect, type Page } from "./fixtures";
 import { fixtureJson, fixtureRequestBodies, fixtureRule } from "./in-page-api-fixtures";
 import {
-  conversationOpened, E2E_CHANNEL, E2E_NOW, E2E_SPACE, E2E_USER_SENDER, installWorkspaceStubs, routeHumanSocket,
+  conversationOpened, expectEmptyConversation, E2E_CHANNEL, E2E_NOW, E2E_SPACE, E2E_USER_SENDER, installWorkspaceStubs, routeHumanSocket,
 } from "./workspace-fixtures";
 
 const SWITCH_PAGE_ID = "55555555-5555-5555-5555-555555555555";
@@ -242,7 +242,7 @@ export async function openWithPendingMemory(page: Page, shape?: SwitchShape, col
       json: { history: { messages: [], hasMore: false, historyHeadSequence: 0, contentAuthority: current.contentAuthority } } },
   });
   await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
-  await expect(page.getByText("No content yet.", { exact: true })).toBeVisible();
+  await expectEmptyConversation(page);
   if (cold) {
     await expect.poll(() => fixtureRequestBodies(page, "tails-half-warmed")).not.toHaveLength(0);
     expect(await fixtureRequestBodies(page, "open-bundle-b")).toHaveLength(0);
