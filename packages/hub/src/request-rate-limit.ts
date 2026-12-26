@@ -2,7 +2,12 @@ import { sha256Hex } from "@xmatrix/protocol";
 import type { Hono } from "hono";
 import { admitAttempt, loginEmailAttemptLimits, type AttemptLimit } from "./auth-attempt-limit";
 import { relayRuntimeLocationHint } from "./relay-authority-locator";
-import { takeAllowance, type AllowanceClass } from "./request-allowance";
+import {
+  claimAllowanceOnce,
+  releaseAllowanceClaim,
+  takeAllowance,
+  type AllowanceClass,
+} from "./request-allowance";
 import type { Env } from "./types";
 
 /**
@@ -68,6 +73,40 @@ export async function admitRequest(
   detail: Record<string, string> = {},
 ): Promise<boolean> {
   return await requestWait(env, rateClass, key, detail) === 0;
+}
+
+/** Atomically claims a single-flight key across Worker isolates (no-op true when unbound). */
+export async function claimRequestOnce(
+  env: AllowanceEnv,
+  scope: string,
+  key: string,
+  ttlMs = 24 * 60 * 60_000,
+): Promise<boolean> {
+  if (!env.RELAY_REQUEST_ALLOWANCE) return true;
+  const locationHint = relayRuntimeLocationHint(env.XMATRIX_RUNTIME_LOCATION_HINT);
+  return claimAllowanceOnce(
+    env.RELAY_REQUEST_ALLOWANCE,
+    scope,
+    key,
+    ttlMs,
+    locationHint ? { locationHint } : undefined,
+  );
+}
+
+/** Releases a previously acquired single-flight claim (best-effort). */
+export async function releaseRequestClaim(
+  env: AllowanceEnv,
+  scope: string,
+  key: string,
+): Promise<void> {
+  if (!env.RELAY_REQUEST_ALLOWANCE) return;
+  const locationHint = relayRuntimeLocationHint(env.XMATRIX_RUNTIME_LOCATION_HINT);
+  await releaseAllowanceClaim(
+    env.RELAY_REQUEST_ALLOWANCE,
+    scope,
+    key,
+    locationHint ? { locationHint } : undefined,
+  );
 }
 
 /** Seconds a refused caller is told to wait when the refusal names no shorter wait. */

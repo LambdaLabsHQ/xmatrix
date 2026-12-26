@@ -10,6 +10,7 @@ import {
 import type { Hono } from "hono";
 import { listAgentRegistrations } from "./agent-registrations";
 import { deterministicConversationId } from "./deterministic-id";
+import { createDocAiGateway } from "./doc-ai-gateway";
 import { listOwnerMachineDaemons, machineRepository } from "./machines";
 import { postgresMessageExists, withPostgresMessageRequestScope } from "./postgres-message-authority";
 import { productAgentSystemNoticeSenderSnapshot } from "./product-agent-mention-authority-adapter";
@@ -84,7 +85,15 @@ export async function isOwnWelcomeConversation(channelId: string, userId: string
 
 export async function guideAgentlessMessage(
   env: Env,
-  input: { channelId: string; messageId: string; body: string; actorUserId: string; summon?: boolean },
+  input: {
+    channelId: string;
+    messageId: string;
+    body: string;
+    actorUserId: string;
+    summon?: boolean;
+    /** When `false`, ordinary non-welcome Flows stay quiet instead of posting static `connect-agents` when AI is disabled. */
+    allowStaticFallback?: boolean;
+  },
   deps: {
     resolveSpaceId?: typeof channelSpaceId;
     listHandles?: typeof enabledAgentHandles;
@@ -93,6 +102,9 @@ export async function guideAgentlessMessage(
     appendStep?: typeof appendOnboardingStep;
   } = {},
 ): Promise<boolean> {
+  if (!input.summon && input.allowStaticFallback === false && !deps.runAi && !createDocAiGateway(env).enabled) {
+    return false;
+  }
   const spaceId = await (deps.resolveSpaceId ?? channelSpaceId)(env, input.channelId);
   if ((await (deps.listHandles ?? enabledAgentHandles)(env, input.actorUserId, spaceId)).length > 0) return false;
   // An explicit BYO agent summon (e.g. `@codex read pricing page`) that failed with
@@ -107,6 +119,7 @@ export async function guideAgentlessMessage(
     }).catch(() => ({ handled: false as const }));
     if (aiResult.handled) return true;
   }
+  if (input.allowStaticFallback === false) return false;
   const saved = await (deps.readLocale ?? readLocalePreference)(env, { spaceId, userId: input.actorUserId })
     .then((preference) => preference.displayLocale, () => null);
   const words = WELCOME[saved ? onboardingLocale(saved) : /\p{Script=Han}/u.test(input.body) ? "zh" : "en"];

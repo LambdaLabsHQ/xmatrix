@@ -7,7 +7,8 @@ import {
   isAutoLaunchSummonText, isAutoSummonCandidateBody, isXDurableAction,
   pageReferencesIn, pageShortIdReferencesIn,
   parseAutoLaunchMentions, parseConnectorActionCommand, parseHarnessCapabilityMentions, parseMessageInteraction,
-  RETIRED_AGENT_CONTROL_NOTICE, RETIRED_AGENT_LAUNCH_NOTICE, summonMentions, type ChannelAttachment,
+  RETIRED_AGENT_CONTROL_NOTICE, RETIRED_AGENT_LAUNCH_NOTICE, shouldAutoAssistOrdinaryFlowMessage,
+  summonMentions, type ChannelAttachment,
 } from "@xmatrix/protocol";
 import { issueAgentInstruction } from "./agent-inbox";
 import { AgentLaunchHandoverUnavailable } from "./agent-launch-coordinator-wake";
@@ -128,8 +129,12 @@ export async function startNewConversation(
   });
   if (harness) {
     await summonFirstMessageHarness({ env: input.env, channelId: input.channelId, messageId: input.messageId, actorUserId: input.actorUserId, harness, ...(declaration ? { declaration } : {}), ...(input.scheduleBackground ? { scheduleBackground: input.scheduleBackground } : {}) });
-  } else if (input.senderKind === "user" && (refused === "registration_not_found" || refused === undefined)) {
-    await guide(input.env, input);
+  } else if (
+    input.senderKind === "user"
+    && (refused === "registration_not_found" || refused === undefined)
+    && shouldAutoAssistOrdinaryFlowMessage(input.body)
+  ) {
+    await guide(input.env, { ...input, allowStaticFallback: refused === "registration_not_found" });
   }
 }
 
@@ -212,12 +217,22 @@ export async function dispatchProductMessageLaunches(
         await (dispatch.newConversation ?? startNewConversation)(input);
       } else if (
         input.senderKind === "user"
+        && !input.skipFirstMessageAutoStart
         && !connectorForCommand(input.body)
         && (input.workTarget?.mode ?? "none") === "none"
         && isAutoSummonCandidateBody(input.body)
+        && shouldAutoAssistOrdinaryFlowMessage(input.body)
       ) {
-        // Front-desk guidance in zero-Worker Flows stays available past the sequence <= 5 auto-summon window.
-        await (dispatch.agentless ?? guideAgentlessMessage)(input.env, { channelId: input.channelId, messageId: input.messageId, body: input.body, actorUserId: input.actorUserId });
+        // Front-desk guidance in zero-Worker Flows stays available past the sequence <= 5 auto-summon window,
+        // strictly for explicit help/setup requests (never plain notes or human chatter) and without
+        // injecting static onboarding notices into ordinary Flows when the commercial gateway is unconfigured.
+        await (dispatch.agentless ?? guideAgentlessMessage)(input.env, {
+          channelId: input.channelId,
+          messageId: input.messageId,
+          body: input.body,
+          actorUserId: input.actorUserId,
+          allowStaticFallback: false,
+        });
       }
     }
     if (!invokedXMatrixAi && fb.askAction) await messageAskAction(input);

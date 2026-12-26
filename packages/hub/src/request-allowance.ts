@@ -112,6 +112,8 @@ export class TokenBucket {
 
 export interface RequestAllowanceStub {
   take(rateClass: AllowanceClass): Promise<number>;
+  claimOnce?(claimKey: string, ttlMs?: number): Promise<boolean>;
+  releaseClaim?(claimKey: string): Promise<void>;
 }
 
 export interface RequestAllowanceNamespace {
@@ -160,5 +162,62 @@ export async function takeAllowance(
     return 0;
   } finally {
     if (timer) clearTimeout(timer);
+  }
+}
+
+function getClaimStub(
+  namespace: RequestAllowanceNamespace,
+  scope: string,
+  key: string,
+  options?: { locationHint?: DurableObjectLocationHint },
+): RequestAllowanceStub {
+  return getLocatedDurableObjectStub(
+    namespace as unknown as DurableNamespaceLike<unknown, RequestAllowanceStub>,
+    `claim:${scope}:${key}`,
+    options?.locationHint,
+    { includeHintInName: false },
+  );
+}
+
+/**
+ * Atomically claims `(scope, key)` once across Worker isolates using the
+ * single-threaded `RelayRequestAllowance` Durable Object.
+ */
+export async function claimAllowanceOnce(
+  namespace: RequestAllowanceNamespace,
+  scope: string,
+  key: string,
+  ttlMs = 24 * 60 * 60_000,
+  options?: { locationHint?: DurableObjectLocationHint },
+): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const stub = getClaimStub(namespace, scope, key, options);
+    if (typeof stub.claimOnce !== "function") return true;
+    const unanswered = new Promise<boolean>((resolve) => {
+      timer = setTimeout(() => resolve(true), ALLOWANCE_ANSWER_TIMEOUT_MS);
+    });
+    return await Promise.race([stub.claimOnce(key, ttlMs), unanswered]);
+  } catch (error) {
+    console.warn("xMatrix request claim unavailable", { scope, error: String(error) });
+    return true;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+export async function releaseAllowanceClaim(
+  namespace: RequestAllowanceNamespace,
+  scope: string,
+  key: string,
+  options?: { locationHint?: DurableObjectLocationHint },
+): Promise<void> {
+  try {
+    const stub = getClaimStub(namespace, scope, key, options);
+    if (typeof stub.releaseClaim === "function") {
+      await stub.releaseClaim(key);
+    }
+  } catch {
+    // Best-effort release; TTL bounds any leaked claim.
   }
 }

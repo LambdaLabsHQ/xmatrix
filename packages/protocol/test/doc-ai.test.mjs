@@ -13,6 +13,7 @@ import {
   parseDocAiGatewayCapabilities,
   parseDocAiGatewayEvent,
   parseDocAiTurnRequest,
+  shouldAutoAssistOrdinaryFlowMessage,
 } from "../dist/index.js";
 
 test("doc-ai routes expand cleanly on Hub and Web proxy", () => {
@@ -158,4 +159,30 @@ test("docAiGatewaySigningPayload formats canonical Ed25519 and HMAC strings", ()
   assert.equal(classifyXMatrixAiFlowMode("@xmatrix 帮我连接 Slack 顺便读一下定价文档"), "business");
   assert.equal(classifyXMatrixAiFlowMode("@xmatrix read LambdaLabsHQ/xmatrix README"), "business");
   assert.equal(classifyXMatrixAiFlowMode("@xmatrix 帮我写一封推广邮件"), "business");
+
+  // Unmentioned ordinary zero-Worker Flow auto-assist: quiet on plain notes/chat, active on explicit help.
+  for (const quiet of [
+    "今天例会改到三点。",
+    "谢谢，已收到。",
+    "Typed in xMatrix",
+    "Posted from ChatGPT",
+    "Alpha UNIFIED",
+    "昨天我们改了定价页面，明天再评审。",
+    "Got it, thanks!",
+  ]) {
+    assert.equal(shouldAutoAssistOrdinaryFlowMessage(quiet), false, `expected quiet for: ${quiet}`);
+  }
+  for (const active of [
+    "帮我连接 GitHub",
+    "连接 Slack",
+    "你能干什么？",
+    "怎么安装 Claude Code？",
+    "帮我查一下机器状态",
+    "帮我读一下公司定价页",
+    "帮我连接 GitHub 顺便读一下定价文档",
+    "安装 Claude Code 后帮我读仓",
+    "Please read the pricing page",
+  ]) {
+    assert.equal(shouldAutoAssistOrdinaryFlowMessage(active), true, `expected active for: ${active}`);
+  }
 });

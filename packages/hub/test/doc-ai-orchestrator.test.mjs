@@ -1137,6 +1137,92 @@ test("zero-Worker ordinary Flow past sequence 5 still routes to front-desk guida
   );
   assert.equal(guided.length, 2);
   assert.equal(guided[1].messageId, "m-seq-1");
+  assert.equal(guided[0].allowStaticFallback, false);
+  assert.equal(guided[1].allowStaticFallback, false);
+
+  // 1c. Plain human notes/chatter and skipFirstMessageAutoStart: true must stay completely quiet (0 AI calls, 0 credits).
+  for (const [body, skip] of [
+    ["今天例会改到三点。", false],
+    ["谢谢，已收到。", false],
+    ["帮我读一下定价页", true],
+  ]) {
+    await dispatchProductMessageLaunches(
+      {
+        env: {},
+        channelId: "ch-ordinary",
+        messageId: `m-quiet-${body.length}-${skip}`,
+        body,
+        actorUserId: "u-zero",
+        senderKind: "user",
+        senderId: "u-zero",
+        sequence: 1,
+        skipFirstMessageAutoStart: skip,
+        hasInvocationSelections: false,
+        workTarget: { mode: "none", targetInstanceId: null },
+      },
+      {
+        registration: async () => ({ selectionCount: 0, rejected: [] }),
+        welcome: async () => false,
+        newConversation: async (inp) => startNewConversation(inp, async (_e, v) => { guided.push(v); return true; }, async () => ({})),
+        agentless: async (_e, v) => { guided.push(v); return true; },
+      },
+    );
+  }
+  assert.equal(guided.length, 2);
+
+  // 1d. Ordinary Flow with allowStaticFallback: false stays quiet when gateway is disabled (no connect-agents notice).
+  let staticFallbackCount = 0;
+  const quietResult = await guideAgentlessMessage(
+    {},
+    { channelId: "ch-ordinary", messageId: "m-disabled-quiet", body: "帮我连接 GitHub", actorUserId: "u-zero", allowStaticFallback: false },
+    {
+      resolveSpaceId: async () => "sp-1",
+      listHandles: async () => [],
+      runAi: async () => ({ handled: false, reason: "disabled" }),
+      appendStep: async () => { staticFallbackCount += 1; },
+    },
+  );
+  assert.equal(quietResult, false);
+  assert.equal(staticFallbackCount, 0);
+
+  // 1e. Concurrent in-flight duplicate clientMessageId (same messageId while model step 1 is still pending)
+  // atomically claims once before consuming setup quota or calling the gateway.
+  let concurrentAdmits = 0;
+  let concurrentGatewayCalls = 0;
+  let releaseModel;
+  const modelGate = new Promise((resolve) => { releaseModel = resolve; });
+  const claimSet = new Set();
+  const concurrentDeps = {
+    createGateway: () => ({
+      enabled: true,
+      async capabilities() { return null; },
+      async *streamTurn() {
+        concurrentGatewayCalls += 1;
+        await modelGate;
+        yield { type: "delta", text: "Single in-flight setup reply." };
+        yield { type: "done", requestId: "r-conc", stopReason: "end_turn", finishReason: "stop", creditsCharged: 0, outcomeHint: "completed" };
+      },
+    }),
+    resolveSpace: async () => ({ spaceId: "sp-1", ownerUserId: "u-zero" }),
+    resolveLocale: async () => "zh",
+    admit: async () => { concurrentAdmits += 1; return true; },
+    replyExists: async () => false,
+    claimTurn: async (_env, key) => {
+      if (claimSet.has(key)) return false;
+      claimSet.add(key);
+      return true;
+    },
+    createToolExecutor: () => async () => ({ ok: true, content: "{}" }),
+    append: async () => new Response("{}", { status: 200 }),
+  };
+  const req = { env: {}, channelId: "ch-conc", messageId: "m-inflight-1", body: "@xmatrix 连接 GitHub", actorUserId: "u-zero", explicitMention: true };
+  const p1 = runXMatrixAiInFlow(req, concurrentDeps);
+  const p2 = runXMatrixAiInFlow(req, concurrentDeps);
+  releaseModel();
+  const [r1, r2] = await Promise.all([p1, p2]);
+  assert.deepEqual([r1, r2], [{ handled: true }, { handled: true }]);
+  assert.equal(concurrentAdmits, 1);
+  assert.equal(concurrentGatewayCalls, 1);
 
   // 2. Explicit @xmatrix message must not record an unaddressed `message_asks` witness row.
   let askInserts = 0;

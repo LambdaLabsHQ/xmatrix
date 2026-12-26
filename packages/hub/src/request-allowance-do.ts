@@ -9,14 +9,17 @@ import {
 import type { Env } from "./types";
 
 const QUOTA_STORAGE_KEY = "quota:timestamps";
+const CLAIM_STORAGE_PREFIX = "claim:";
+const MAX_CLAIM_TTL_MS = 7 * 24 * 60 * 60_000;
 
 /**
  * One counted key's allowance (request-allowance.ts). Per-minute buckets live in
  * memory; classes with `durableQuotas` (such as `doc_ai_setup` daily/weekly caps)
- * persist their rolling timestamps in Durable Object storage across evictions.
+ * and atomic once-per-message claims persist in Durable Object storage across evictions.
  */
 export class RelayRequestAllowance extends DurableObject<Env> {
   private bucket: TokenBucket | undefined;
+  private readonly claims = new Map<string, number>();
 
   async take(rateClass: AllowanceClass): Promise<number> {
     const now = Date.now();
@@ -32,5 +35,37 @@ export class RelayRequestAllowance extends DurableObject<Env> {
       return 0;
     }
     return this.bucket.take(now);
+  }
+
+  /**
+   * Atomically claims `claimKey` once for `ttlMs`.
+   * Reserves synchronously in memory before awaiting storage so concurrent RPCs
+   * for the same key cannot both succeed while storage I/O is in flight.
+   */
+  async claimOnce(claimKey: string, ttlMs = 24 * 60 * 60_000): Promise<boolean> {
+    const now = Date.now();
+    const memExpires = this.claims.get(claimKey);
+    if (memExpires !== undefined && memExpires > now) return false;
+    const boundedTtl = Math.max(1_000, Math.min(ttlMs, MAX_CLAIM_TTL_MS));
+    const expiresAt = now + boundedTtl;
+    this.claims.set(claimKey, expiresAt);
+    const storageKey = `${CLAIM_STORAGE_PREFIX}${claimKey}`;
+    try {
+      const stored = await this.ctx.storage.get<number>(storageKey);
+      if (typeof stored === "number" && stored > now) {
+        this.claims.set(claimKey, stored);
+        return false;
+      }
+      await this.ctx.storage.put(storageKey, expiresAt);
+      return true;
+    } catch (error) {
+      this.claims.delete(claimKey);
+      throw error;
+    }
+  }
+
+  async releaseClaim(claimKey: string): Promise<void> {
+    this.claims.delete(claimKey);
+    await this.ctx.storage.delete(`${CLAIM_STORAGE_PREFIX}${claimKey}`);
   }
 }

@@ -28,7 +28,7 @@ import type { DocAiToolContext, DocAiToolExecutor } from "./doc-ai-tools";
 import { postgresMessageExists, withPostgresMessageRequestScope } from "./postgres-message-authority";
 import { productAgentSystemNoticeSenderSnapshot } from "./product-agent-mention-authority-adapter";
 import { dispatchProductMessageAppend } from "./product-message-append";
-import { admitRequest } from "./request-rate-limit";
+import { admitRequest, claimRequestOnce, releaseRequestClaim } from "./request-rate-limit";
 import { channelSpaceId, getSpace } from "./space-reads";
 import type { Env } from "./types";
 import { recordDocAiUsage } from "./usage-cost-metering";
@@ -82,7 +82,21 @@ interface XMatrixAiFlowDeps {
   }) => DocAiToolExecutor;
   readonly append?: typeof dispatchProductMessageAppend;
   readonly replyExists?: (env: Env, channelId: string, replyMessageId: string, actorUserId: string) => Promise<boolean>;
+  readonly claimTurn?: (env: Env, claimKey: string) => Promise<boolean>;
+  readonly releaseTurn?: (env: Env, claimKey: string) => Promise<void>;
   readonly resolveLocale?: (env: Env, spaceId: string, actorUserId: string, body: string) => Promise<"en" | "zh">;
+}
+
+const inFlightFlowMessages = new Set<string>();
+const XMATRIX_AI_TURN_CLAIM_SCOPE = "xmatrix_ai_turn";
+const XMATRIX_AI_TURN_CLAIM_TTL_MS = 24 * 60 * 60_000;
+
+function defaultClaimTurn(env: Env, claimKey: string): Promise<boolean> {
+  return claimRequestOnce(env, XMATRIX_AI_TURN_CLAIM_SCOPE, claimKey, XMATRIX_AI_TURN_CLAIM_TTL_MS);
+}
+
+function defaultReleaseTurn(env: Env, claimKey: string): Promise<void> {
+  return releaseRequestClaim(env, XMATRIX_AI_TURN_CLAIM_SCOPE, claimKey);
 }
 
 async function defaultReplyExists(
@@ -233,152 +247,173 @@ export async function runXMatrixAiInFlow(
 ): Promise<XMatrixAiFlowResult> {
   const mode = input.mode ?? classifyXMatrixAiFlowMode(input.body);
   const append = deps.append ?? dispatchProductMessageAppend;
-  const replyMessageId = `xmatrix-ai:${input.messageId}`.slice(0, 200);
-  if (await (deps.replyExists ?? defaultReplyExists)(input.env, input.channelId, replyMessageId, input.actorUserId)) {
-    return { handled: true };
-  }
-  const fallbackLocale: "en" | "zh" = /\p{Script=Han}/u.test(input.body) ? "zh" : "en";
-  const replyUnavailable = async (
-    reason: "disabled" | "rate_limited" | "error",
-    locale: "en" | "zh" = fallbackLocale,
-  ): Promise<XMatrixAiFlowResult> => {
-    if (!input.explicitMention) return { handled: false, reason };
-    await appendFlowReply({
-      env: input.env,
-      channelId: input.channelId,
-      messageId: input.messageId,
-      actorUserId: input.actorUserId,
-      body: unavailableFeedbackMessage(locale, reason),
-      mode,
-      append,
-    });
-    return { handled: true, reason };
-  };
-
   const gateway = (deps.createGateway ?? createDocAiGateway)(input.env);
-  if (!gateway.enabled) return replyUnavailable("disabled");
+  if (!gateway.enabled && !input.explicitMention) return { handled: false, reason: "disabled" };
 
-  const { spaceId, ownerUserId } = await (deps.resolveSpace ?? defaultResolveSpace)(
-    input.env,
-    input.channelId,
-    input.actorUserId,
-  );
-  const locale = await (deps.resolveLocale ?? defaultResolveLocale)(
-    input.env,
-    spaceId,
-    input.actorUserId,
-    input.body,
-  );
-  const admit = deps.admit ?? admitRequest;
-  const isSetup = mode === "setup_guide";
-  const admitted = isSetup
-    ? await admit(input.env, "doc_ai_setup", input.actorUserId, { spaceId })
-    : (await admit(input.env, "doc_ai", input.actorUserId, { spaceId }))
-      && (await admit(input.env, "doc_ai", `space:${spaceId}`, { spaceId }));
-  if (!admitted) return replyUnavailable("rate_limited", locale);
-
-  const ledger = (deps.createLedger ?? ((env) => createDefaultDocAiLedger(env, aiCreditLedger)))(input.env);
-  const history = isSetup
-    ? []
-    : await (deps.readHistory ?? defaultReadHistory)(input.env, input.channelId, input.actorUserId);
-  const authUser: AuthUser = {
-    id: input.actorUserId,
-    email: `${input.actorUserId.replace(/[^a-zA-Z0-9._-]/gu, "_")}@unknown.invalid`,
-    name: "Space member",
-  };
-  const allowedToolNames = isSetup ? DOC_AI_SETUP_TOOL_NAMES : DOC_AI_TOOL_NAMES;
-  const toolFactory = deps.createToolExecutor ?? registeredToolExecutorFactory;
-  if (!toolFactory) return replyUnavailable("disabled", locale);
-  const executeTool = toolFactory({
-    env: input.env,
-    spaceId,
-    authUser,
-    activeChannelId: input.channelId,
-    allowedToolNames,
-  });
+  const claimKey = `${input.channelId}:${input.messageId}`;
+  if (inFlightFlowMessages.has(claimKey)) return { handled: true };
+  inFlightFlowMessages.add(claimKey);
+  let acquiredDurableClaim = false;
+  let keepDurableClaim = false;
 
   try {
-    const requestId = `flow-ai:${input.messageId}`;
-    const prepared = await prepareDocAiTurn({
-      requestId,
-      commandId: `flow-ai-cmd:${input.messageId}`,
+    const replyMessageId = `xmatrix-ai:${input.messageId}`.slice(0, 200);
+    if (await (deps.replyExists ?? defaultReplyExists)(input.env, input.channelId, replyMessageId, input.actorUserId)) {
+      return { handled: true };
+    }
+    const claimed = await (deps.claimTurn ?? defaultClaimTurn)(input.env, claimKey);
+    if (!claimed) return { handled: true };
+    acquiredDurableClaim = true;
+
+    const fallbackLocale: "en" | "zh" = /\p{Script=Han}/u.test(input.body) ? "zh" : "en";
+    const replyUnavailable = async (
+      reason: "disabled" | "rate_limited" | "error",
+      locale: "en" | "zh" = fallbackLocale,
+    ): Promise<XMatrixAiFlowResult> => {
+      if (!input.explicitMention) return { handled: false, reason };
+      await appendFlowReply({
+        env: input.env,
+        channelId: input.channelId,
+        messageId: input.messageId,
+        actorUserId: input.actorUserId,
+        body: unavailableFeedbackMessage(locale, reason),
+        mode,
+        append,
+      });
+      keepDurableClaim = true;
+      return { handled: true, reason };
+    };
+
+    if (!gateway.enabled) return replyUnavailable("disabled");
+
+    const { spaceId, ownerUserId } = await (deps.resolveSpace ?? defaultResolveSpace)(
+      input.env,
+      input.channelId,
+      input.actorUserId,
+    );
+    const locale = await (deps.resolveLocale ?? defaultResolveLocale)(
+      input.env,
       spaceId,
-      ownerUserId,
-      actorUserId: input.actorUserId,
-      request: {
-        prompt: input.body,
-        tier: "auto",
-        taskKind: isSetup ? "setup_guide" : "doc_chat",
-        ...(isSetup ? {} : { containerKind: "channel", channelId: input.channelId }),
-        locale,
-        history,
-      },
-      gateway,
-      ledger,
-      executeTool,
-      maxToolSteps: isSetup ? 4 : 6,
-      onTelemetry: (point) => {
-        recordDocAiUsage(input.env, {
-          spaceId,
-          tier: "auto",
-          taskKind: isSetup ? "setup_guide" : "doc_chat",
-          ...point,
-        });
-      },
+      input.actorUserId,
+      input.body,
+    );
+    const admit = deps.admit ?? admitRequest;
+    const isSetup = mode === "setup_guide";
+    const admitted = isSetup
+      ? await admit(input.env, "doc_ai_setup", input.actorUserId, { spaceId })
+      : (await admit(input.env, "doc_ai", input.actorUserId, { spaceId }))
+        && (await admit(input.env, "doc_ai", `space:${spaceId}`, { spaceId }));
+    if (!admitted) return replyUnavailable("rate_limited", locale);
+    keepDurableClaim = true;
+
+    const ledger = (deps.createLedger ?? ((env) => createDefaultDocAiLedger(env, aiCreditLedger)))(input.env);
+    const history = isSetup
+      ? []
+      : await (deps.readHistory ?? defaultReadHistory)(input.env, input.channelId, input.actorUserId);
+    const authUser: AuthUser = {
+      id: input.actorUserId,
+      email: `${input.actorUserId.replace(/[^a-zA-Z0-9._-]/gu, "_")}@unknown.invalid`,
+      name: "Space member",
+    };
+    const allowedToolNames = isSetup ? DOC_AI_SETUP_TOOL_NAMES : DOC_AI_TOOL_NAMES;
+    const toolFactory = deps.createToolExecutor ?? registeredToolExecutorFactory;
+    if (!toolFactory) return replyUnavailable("disabled", locale);
+    const executeTool = toolFactory({
+      env: input.env,
+      spaceId,
+      authUser,
+      activeChannelId: input.channelId,
+      allowedToolNames,
     });
 
-    let replyText = "";
-    let toolCallsCount = 0;
-    let streamError = false;
-    for await (const event of prepared.stream()) {
-      if (event.type === "delta") replyText += event.text;
-      else if (event.type === "tool_result" && event.ok) toolCallsCount += 1;
-      else if (event.type === "error") streamError = true;
-    }
+    try {
+      const requestId = `flow-ai:${input.messageId}`;
+      const prepared = await prepareDocAiTurn({
+        requestId,
+        commandId: `flow-ai-cmd:${input.messageId}`,
+        spaceId,
+        ownerUserId,
+        actorUserId: input.actorUserId,
+        request: {
+          prompt: input.body,
+          tier: "auto",
+          taskKind: isSetup ? "setup_guide" : "doc_chat",
+          ...(isSetup ? {} : { containerKind: "channel", channelId: input.channelId }),
+          locale,
+          history,
+        },
+        gateway,
+        ledger,
+        executeTool,
+        maxToolSteps: isSetup ? 4 : 6,
+        onTelemetry: (point) => {
+          recordDocAiUsage(input.env, {
+            spaceId,
+            tier: "auto",
+            taskKind: isSetup ? "setup_guide" : "doc_chat",
+            ...point,
+          });
+        },
+      });
 
-    if (streamError) {
+      let replyText = "";
+      let toolCallsCount = 0;
+      let streamError = false;
+      for await (const event of prepared.stream()) {
+        if (event.type === "delta") replyText += event.text;
+        else if (event.type === "tool_result" && event.ok) toolCallsCount += 1;
+        else if (event.type === "error") streamError = true;
+      }
+
+      if (streamError) {
+        return replyUnavailable("error", locale);
+      }
+      const trimmed = replyText.trim();
+      if (trimmed) {
+        await appendFlowReply({
+          env: input.env,
+          channelId: input.channelId,
+          messageId: input.messageId,
+          actorUserId: input.actorUserId,
+          body: trimmed,
+          mode,
+          append,
+        });
+        return { handled: true };
+      }
+      if (toolCallsCount > 0) {
+        await appendFlowReply({
+          env: input.env,
+          channelId: input.channelId,
+          messageId: input.messageId,
+          actorUserId: input.actorUserId,
+          body: locale === "zh" ? "已完成当前配置引导操作。" : "Completed the requested setup action.",
+          mode,
+          append,
+        });
+        return { handled: true };
+      }
+      return replyUnavailable("error", locale);
+    } catch (error) {
+      if (!isSetup && error instanceof ControlError && (error.status === 402 || CREDIT_ERROR_CODES.has(error.code))) {
+        await appendFlowReply({
+          env: input.env,
+          channelId: input.channelId,
+          messageId: input.messageId,
+          actorUserId: input.actorUserId,
+          body: creditBlockedMessage(locale, error.code),
+          mode,
+          blockedByCredits: true,
+          append,
+        });
+        return { handled: true, blockedByCredits: true };
+      }
       return replyUnavailable("error", locale);
     }
-    const trimmed = replyText.trim();
-    if (trimmed) {
-      await appendFlowReply({
-        env: input.env,
-        channelId: input.channelId,
-        messageId: input.messageId,
-        actorUserId: input.actorUserId,
-        body: trimmed,
-        mode,
-        append,
-      });
-      return { handled: true };
+  } finally {
+    inFlightFlowMessages.delete(claimKey);
+    if (acquiredDurableClaim && !keepDurableClaim) {
+      await (deps.releaseTurn ?? defaultReleaseTurn)(input.env, claimKey).catch(() => undefined);
     }
-    if (toolCallsCount > 0) {
-      await appendFlowReply({
-        env: input.env,
-        channelId: input.channelId,
-        messageId: input.messageId,
-        actorUserId: input.actorUserId,
-        body: locale === "zh" ? "已完成当前配置引导操作。" : "Completed the requested setup action.",
-        mode,
-        append,
-      });
-      return { handled: true };
-    }
-    return replyUnavailable("error", locale);
-  } catch (error) {
-    if (!isSetup && error instanceof ControlError && (error.status === 402 || CREDIT_ERROR_CODES.has(error.code))) {
-      await appendFlowReply({
-        env: input.env,
-        channelId: input.channelId,
-        messageId: input.messageId,
-        actorUserId: input.actorUserId,
-        body: creditBlockedMessage(locale, error.code),
-        mode,
-        blockedByCredits: true,
-        append,
-      });
-      return { handled: true, blockedByCredits: true };
-    }
-    return replyUnavailable("error", locale);
   }
 }
