@@ -12,12 +12,12 @@ import type { SpaceFirstTaskState } from "./space-first-task";
 import { siteHref } from "@/lib/site-url";
 
 /* The step after an agent is bound: give it somewhere to work, then send it
-   something. The channel is a side effect of the message, not a prerequisite the
+   something. The channel is a side effect of the first block, not a prerequisite the
    human has to understand first — the one line about what a channel is sits
    here, where it is about to become true, and is confirmed a moment later by
    watching the agent answer in it. */
 
-/* A fresh folder has no project to read, so the example message produces something
+/* A fresh folder has no project to read, so the example task produces something
    instead: a file the human can open. It names the canonical runbook on
    purpose — an agent asked to explain xMatrix from memory invents an answer. */
 const DEFAULT_FIRST_MESSAGE =
@@ -52,7 +52,7 @@ export function SpaceFirstTaskCard({
       <SetupCardHeader
         icon={Sparkles}
         title="Start the first Flow"
-        body="It answers in a new conversation — the room you and an agent share, where whoever you @ gets to work."
+        body="Write a task and the Agent will work with you in the same document."
       />
 
       <div className="mt-4 rounded-md border border-border bg-background p-4">
@@ -108,8 +108,8 @@ export function SpaceFirstTaskCard({
       </div>
 
       <p className="mt-3 text-xs text-muted-foreground">
-        This starts a conversation with your message, addressed @auto. It names itself from what you asked; you can
-        rename it from its header at any time.
+        Your task becomes the first block in a new Channel document and mentions @auto. You can
+        rename the Channel from its header at any time.
       </p>
 
       {error && (

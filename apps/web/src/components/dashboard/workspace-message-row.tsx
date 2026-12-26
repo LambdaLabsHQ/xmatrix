@@ -715,8 +715,9 @@ function canRenderFastRestingProseRow(
 ): boolean {
   const m = props.message;
   const displayBody = normalizeMessageBodyForDisplay(m.body, m.senderKind);
+  const { hasPageEdits: _ignoredPageEdits, ...proseSharedFlags } = sharedFastRowFlags(props, blockStreamEntry, cursorAssignment);
   return wvm.wvmCanRenderFastRestingProseRow({
-    ...sharedFastRowFlags(props, blockStreamEntry, cursorAssignment),
+    ...proseSharedFlags,
     isJoined: Boolean(props.isJoined),
     liveEditActive: Boolean(props.liveEditActive),
     liveEditFocused: Boolean(props.liveEditFocused),
@@ -1142,6 +1143,9 @@ function FastRestingProseMessageRow({
                 </div>
             </div>
           </div>
+          {props.pageEdits?.length && props.channel ? (
+            <PageEditCards edits={props.pageEdits} channelId={props.channel.id} messageId={messageId} />
+          ) : null}
           {message.ownedConnectorGroups?.length && props.renderConnectorGroup ? (
             <FlowUnplacedEmbeddedCards
               connectorGroups={message.ownedConnectorGroups}
@@ -2480,7 +2484,6 @@ function FullMessageRow({
       onCancelLiveEdit?.(message.messageId);
     }
   }, [editing, isActivelyStreaming, liveEditActive, message.messageId, onCancelLiveEdit]);
-  const canEditMessage = rowCaps.canEditMessage;
   const canRecallMessage = rowCaps.canRecallMessage;
 
   const viewBodyRef = useRef<HTMLDivElement | null>(null);
@@ -3135,7 +3138,7 @@ function FullMessageRow({
           onCopy={() => void copyMessage()}
           onWriteAtBlock={onWriteAtBlock ? () => onWriteAtBlock(message) : undefined}
           onRerunCommand={onRerunCommand ? () => onRerunCommand(message) : undefined}
-          onReact={(emoji) => onReact(message, emoji)} onEdit={canEditMessage && (!editing || isAlwaysLiveSurface) ? requestEdit : undefined}
+          onReact={(emoji) => onReact(message, emoji)}
           blockFolded={isMetadataFoldedBlock}
           onToggleFold={canToggleDefaultBlockFold ? handleToggleDefaultBlockFold : undefined}
           onDismiss={canDismissProblemNotice ? handleDismissProblem : undefined}

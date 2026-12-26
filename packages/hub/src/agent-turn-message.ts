@@ -75,16 +75,16 @@ export function renderAgentTurnMessage(message: ChannelMessage, reader: AgentTur
   const ids = [
     ...(typeof message.sequence === "number" && Number.isSafeInteger(message.sequence) && message.sequence > 0
       ? [`#${message.sequence}`] : []),
-    `messageId=${message.messageId}`,
-    ...(message.replyToMessageId ? [`replyToMessageId=${message.replyToMessageId}`] : []),
-    ...(message.afterMessageId ? [`afterMessageId=${message.afterMessageId}`] : []),
-    ...(message.parentMessageId ? [`parentMessageId=${message.parentMessageId}`] : []),
+    `blockId=${message.messageId}`,
+    ...(message.replyToMessageId ? [`replyToBlockId=${message.replyToMessageId}`] : []),
+    ...(message.afterMessageId ? [`afterBlockId=${message.afterMessageId}`] : []),
+    ...(message.parentMessageId ? [`parentBlockId=${message.parentMessageId}`] : []),
   ].join(" ");
   const relayed = crossChannelReplyRelay(message.metadata);
   const where = relayed
     ? ` replying in Channel ${relayed.sourceChannelId} to a cross-Channel request from this Channel` +
       (relayed.sourceMessageId
-        ? ` (answer there in Channel ${relayed.sourceChannelId}, replying to messageId=${relayed.sourceMessageId})` : "")
+        ? ` (answer there in Channel ${relayed.sourceChannelId}, replying to blockId=${relayed.sourceMessageId})` : "")
     : message.from.originChannelId?.trim() ? ` via Channel ${message.from.originChannelId.trim()}` : "";
   const editedByTag = message.editedAt && message.editedBy
     ? ` editedBy=${message.editedBy.label} [${message.editedBy.kind}]`

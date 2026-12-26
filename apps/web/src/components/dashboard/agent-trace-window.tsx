@@ -290,7 +290,7 @@ export const AgentInstanceDetailWindow = memo(function AgentInstanceDetailWindow
           <div className="min-w-0">
             <p className="font-bold">{trace.headerStatus.title}</p>
             {trace.headerStatus.detail && <p className="text-xs [overflow-wrap:anywhere]">{trace.headerStatus.detail}</p>}
-            {trace.headerStatus.tone === "error" && !trace.headerStatus.detail.toLowerCase().includes("resend") && <p className="text-xs">Resend the last message to retry.</p>}
+            {trace.headerStatus.tone === "error" && !/resend|retry/i.test(trace.headerStatus.detail) && <p className="text-xs">Mention the Agent again in a new block to retry.</p>}
           </div>
         </div>
       )}

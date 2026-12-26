@@ -68,7 +68,7 @@ fn codex_start_and_resume_install_trusted_instructions_outside_user_input() {
                     assert!(instructions.contains(
                         "Agent instructions (trusted xMatrix run configuration):\nReview changes carefully."
                     ));
-                    assert!(instructions.contains("xmatrix send channel-instructions"));
+                    assert!(instructions.contains("xmatrix channel doc patch channel-instructions"));
                     assert!(instructions.to_lowercase().contains("output is local"));
                     assert!(!instructions.contains(input));
                     assert!(!instructions.contains("xMatrix channel contract:"));

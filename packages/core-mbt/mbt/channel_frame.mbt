@@ -299,3 +299,23 @@ pub fn opening_shared_read_continue(
     0
   }
 }
+
+///|
+/// Proves whether an opening Flow with older history still needs a pre-paint
+/// synchronous viewport measurement before publishing Frame 0.
+/// When `guaranteed_filled` already establishes via conservative lower-bound
+/// row heights that the selected opening rows cover the viewport, Frame 0 can
+/// publish on the first commit without forcing a hidden pre-paint Layout pass
+/// or a second React commit.
+#export_name("opening_viewport_measure_needed")
+pub fn opening_viewport_measure_needed(
+  can_fill_older : Bool,
+  has_measured_px : Bool,
+  guaranteed_filled : Bool,
+) -> Bool where {
+  proof_ensure: res => res == (can_fill_older && !has_measured_px && !guaranteed_filled),
+  proof_ensure: res => if guaranteed_filled { !res } else { true },
+  proof_ensure: res => if !can_fill_older || has_measured_px { !res } else { true },
+} {
+  can_fill_older && !has_measured_px && !guaranteed_filled
+}

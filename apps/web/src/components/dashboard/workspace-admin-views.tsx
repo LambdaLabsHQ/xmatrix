@@ -1246,6 +1246,6 @@ export async function fetchWorkingSpace(token: string, signal?: AbortSignal): Pr
 async function requireMessageResponse(response: Response): Promise<ChannelMessage> {
   if (!response.ok) throw await errorFromResponse(response);
   const payload = (await response.json().catch(() => ({}))) as { message?: ChannelMessage };
-  if (!payload.message) throw unexpectedResponse("The message");
+  if (!payload.message) throw unexpectedResponse("The block");
   return payload.message;
 }

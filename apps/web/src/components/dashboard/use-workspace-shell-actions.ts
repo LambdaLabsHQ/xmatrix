@@ -1567,7 +1567,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       if (start.clientMessageId && isPermanentOutboxRefusal(err)) announceEmbedOutboxAck(start.clientMessageId);
       announceEmbedClearPageThread({
         draft: start.rawQuestion || start.body,
-        error: userErrorMessage(err, "Couldn't start the conversation") ?? undefined,
+        error: userErrorMessage(err, "Couldn't create the Channel") ?? undefined,
       });
     };
     try {

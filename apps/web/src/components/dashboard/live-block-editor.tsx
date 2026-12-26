@@ -563,7 +563,11 @@ function useLiveBlockBindings(props: LiveBlockEditorProps) {
     };
   }, [attachMenuOpen]);
 
-  const referenceTargets = useLiveBlockReferenceTargets(props.mode, editorActive || /(?:page|channel):/iu.test(draftText));
+  const referenceTargets = useLiveBlockReferenceTargets(
+    props.mode,
+    editorActive || /(?:page:|channel:|xmatrix:connector\/)/iu.test(draftText),
+    props.onOpenInternalAppLink,
+  );
   const referenceTargetsRef = useRef<PageReferenceTargets | undefined>(referenceTargets);
   referenceTargetsRef.current = referenceTargets;
 

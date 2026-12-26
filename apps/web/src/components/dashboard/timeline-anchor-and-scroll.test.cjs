@@ -11,8 +11,15 @@ installTypeScriptRequire();
 const {
   TIMELINE_HOST_REPARENTING_ATTR,
   adoptTimelineRowHost,
+  estimateOpeningRowsLowerBoundPx,
   estimateOpeningTailRowCount,
 } = require("./timeline-opening-tail.tsx");
+const { openingViewportMeasureNeeded } = require("@xmatrix/core-mbt");
+const {
+  cachedEditedMemorySlices,
+  cachedPageRichDiffBlocks,
+  prewarmOpenBundleDiffs,
+} = require("./page-diff-cache.ts");
 const {
   armJump,
   beginJumpSeek,
@@ -469,6 +476,52 @@ test("adoptTimelineRowHost preserves media controls, focus/IME, and selections; 
     ...longRows.slice(0, 10),
   ];
   assert.ok(estimateOpeningTailRowCount(withZero, 800, 1280, 12, 32, 2) >= 6);
+
+  // 4. Counterexample: 13 wrapped prose rows (no explicit \n) on a 44-row hasOlderMessages Flow
+  // must prove guaranteedViewportFilled >= 800px so Frame 0 skips hidden pre-paint Layout measurement,
+  // while short 1-line rows still require measurement.
+  const wrappedTail = Array.from({ length: 13 }, (_, i) => ({
+    body: "Review note. ".repeat(18).slice(0, 140 + (i % 4) * 55),
+    isCompactRow: false,
+  }));
+  const wrappedLowerPx = estimateOpeningRowsLowerBoundPx(wrappedTail, 1280);
+  assert.ok(wrappedLowerPx >= 800, `expected wrapped lower bound >= 800, got ${wrappedLowerPx}`);
+  assert.equal(
+    openingViewportMeasureNeeded({ canFillOlder: true, hasMeasuredPx: false, guaranteedFilled: wrappedLowerPx >= 800 }),
+    false,
+  );
+  const sparseTail = Array.from({ length: 5 }, () => ({ body: "Short", isCompactRow: false }));
+  const sparseLowerPx = estimateOpeningRowsLowerBoundPx(sparseTail, 1280);
+  assert.ok(sparseLowerPx < 800);
+  assert.equal(
+    openingViewportMeasureNeeded({ canFillOlder: true, hasMeasuredPx: false, guaranteedFilled: sparseLowerPx >= 800 }),
+    true,
+  );
+
+  // 5. Counterexample: prewarmOpenBundleDiffs populates shared diff & slice caches scoped to QueryClient
+  // so both PageEditCard and MemoryLiveBlockWindow hit identical immutable references on Frame 0.
+  const beforeBody = "# Spec\n\n## Status\n\nEarlier baseline.\n";
+  const afterBody = "# Spec\n\n## Status\n\nUpdated fast frame.\n";
+  const fakeClient = {};
+  prewarmOpenBundleDiffs(fakeClient, {
+    channelId: "ch-1",
+    spaceId: "sp-1",
+    pageDocuments: { "pg-1": { pageId: "pg-1", headRevision: 2, body: afterBody } },
+    pageRevisions: {
+      "pg-1:1": { pageId: "pg-1", headRevision: 2, body: beforeBody },
+      "pg-1:2": { pageId: "pg-1", headRevision: 2, body: afterBody },
+    },
+    pageEdits: {
+      spaceId: "sp-1",
+      messageIds: ["m-2"],
+      edits: [{ messageId: "m-2", pageId: "pg-1", title: "Spec", revisions: [{ revision: 2, basedOnRevision: 1 }] }],
+    },
+  });
+  const cached1 = cachedPageRichDiffBlocks(fakeClient, beforeBody, afterBody);
+  const cached2 = cachedPageRichDiffBlocks(fakeClient, beforeBody, afterBody);
+  assert.equal(cached1, cached2);
+  assert.ok(cached1.length > 0);
+  assert.equal(cachedEditedMemorySlices(cached1), cachedEditedMemorySlices(cached2));
 });
 
 // ============================================================================

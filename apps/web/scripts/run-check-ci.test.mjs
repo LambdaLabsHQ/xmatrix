@@ -1107,3 +1107,47 @@ test("evaluateIfcPassCache scopes packages/core-mbt/dist changes per watched sym
   fs.writeFileSync(coreUnused, "export type Leak = HistorySnapshot;\n");
   assert.equal(await evalCurrentIfcCache(warm, ctx), null);
 });
+
+test("runIncrementalTypecheck shares its ts.Program via onProgramReady on build/error runs and skips it on 0-change fast-path", async (t) => {
+  const { webDir, srcDir, tsBuildInfoPath } = makeTsFixtureRepo(t, { isolatedModules: true });
+  const aPath = path.join(srcDir, "a.ts");
+  fs.writeFileSync(aPath, "export const x: number = 1;\n");
+
+  let receivedPrograms = [];
+  const cold = await runIncrementalTypecheck({
+    webDir,
+    tsBuildInfoPath,
+    onProgramReady: (program) => {
+      receivedPrograms.push(program);
+    },
+  });
+  assert.equal(cold.ok, true, cold.formatted);
+  assert.equal(receivedPrograms.length, 1);
+  assert.equal(typeof receivedPrograms[0]?.getTypeChecker, "function");
+
+  // 0-change fast-path avoids ts.createProgram and does not fire onProgramReady.
+  receivedPrograms = [];
+  const fast = await runIncrementalTypecheck({
+    webDir,
+    tsBuildInfoPath,
+    onProgramReady: (program) => {
+      receivedPrograms.push(program);
+    },
+  });
+  assert.equal(fast.ok, true, fast.formatted);
+  assert.equal(fast.stats.fastPath, true);
+  assert.equal(receivedPrograms.length, 0);
+
+  // Even when typecheck fails, onProgramReady still receives the built program so IFC still runs.
+  fs.writeFileSync(aPath, 'export const x: number = "broken";\n');
+  receivedPrograms = [];
+  const failed = await runIncrementalTypecheck({
+    webDir,
+    tsBuildInfoPath,
+    onProgramReady: (program) => {
+      receivedPrograms.push(program);
+    },
+  });
+  assert.equal(failed.ok, false);
+  assert.equal(receivedPrograms.length, 1);
+});

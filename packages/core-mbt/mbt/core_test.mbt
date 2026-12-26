@@ -3479,3 +3479,11 @@ test "ai_dual_pool_finalize_plan covers every settlement, refund, and rollover b
   assert_eq(failed_trial.refund_to_trial, 20)
   assert_eq(failed_trial.refunded_credits, 20)
 }
+
+///|
+test "opening_viewport_measure_needed witnesses" {
+  assert_eq(@core.opening_viewport_measure_needed(true, false, false), true)
+  assert_eq(@core.opening_viewport_measure_needed(true, false, true), false)
+  assert_eq(@core.opening_viewport_measure_needed(true, true, false), false)
+  assert_eq(@core.opening_viewport_measure_needed(false, false, false), false)
+}

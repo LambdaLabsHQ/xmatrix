@@ -175,6 +175,34 @@ export interface OpeningRowHeightHint {
   readonly minAttachmentPx?: number;
 }
 
+function countVisualLines(
+  body: string,
+  charsPerLine: number,
+  maxLines: number,
+  emptyLineWeight: number,
+): { readonly visualLines: number; readonly explicitLines: number } {
+  let visualLines = 0;
+  let explicitLines = 0;
+  let start = 0;
+  while (start <= body.length && visualLines < maxLines) {
+    const nl = body.indexOf("\n", start);
+    const end = nl < 0 ? body.length : nl;
+    explicitLines += 1;
+    if (end === start) {
+      visualLines += emptyLineWeight;
+    } else {
+      let cols = 0;
+      for (let k = start; k < end; k += 1) {
+        cols += body.charCodeAt(k) > 0x2e7f ? 1.8 : 1;
+      }
+      visualLines += 1 + Math.floor(Math.max(0, cols - 1) / charsPerLine);
+    }
+    if (nl < 0) break;
+    start = nl + 1;
+  }
+  return { visualLines: Math.min(visualLines, maxLines), explicitLines };
+}
+
 /**
  * Conservative lower-bound row count for initial tail opening when no exact
  * measured `openingScreenRows` cache entry exists yet. Short 1-line rows keep
@@ -208,27 +236,8 @@ export function estimateOpeningTailRowCount(
     if (row.isCompactRow) {
       accumulatedPx += minRowPx;
     } else {
-      const body = row.body;
-      let visualLines = 0;
-      let lineCount = 0;
-      let start = 0;
-      while (start <= body.length) {
-        const nl = body.indexOf("\n", start);
-        const end = nl < 0 ? body.length : nl;
-        lineCount += 1;
-        if (end === start) {
-          visualLines += 0.35;
-        } else {
-          let cols = 0;
-          for (let k = start; k < end; k += 1) {
-            cols += body.charCodeAt(k) > 0x2e7f ? 1.8 : 1;
-          }
-          visualLines += 1 + Math.floor(Math.max(0, cols - 1) / charsPerLine);
-        }
-        if (nl < 0) break;
-        start = nl + 1;
-      }
-      const linePx = lineCount > 1 || visualLines > 1 ? 22 : 15;
+      const { visualLines, explicitLines } = countVisualLines(row.body, charsPerLine, 32, 0.35);
+      const linePx = explicitLines > 1 || visualLines > 1 ? 22 : 15;
       const conservativePx = Math.min(320, Math.max(minRowPx, Math.floor(visualLines * linePx) + 14));
       accumulatedPx += conservativePx + (row.minAttachmentPx ?? 0);
     }
@@ -247,35 +256,31 @@ export function estimateOpeningTailRowCount(
 
 /**
  * Conservative lower bound for the combined painted height of already-selected
- * opening rows. Counts explicit non-empty newline breaks (at least 16 px each,
+ * opening rows. Counts explicit non-empty breaks plus conservative wrapped
+ * visual lines (strictly below actual `leading-[1.6]` + row padding height, and
  * capped so collapsed/long code blocks can never over-estimate) so multi-line
- * rich messages with `hasOlderMessages` do not force a synchronous pre-paint
- * `getBoundingClientRect()` layout reflow on Frame 0.
+ * rich messages with `hasOlderMessages` do not force a hidden pre-paint pass
+ * or synchronous `getBoundingClientRect()` layout reflow on Frame 0.
  */
 export function estimateOpeningRowsLowerBoundPx(
   rows: readonly {
     readonly body?: string;
     readonly isCompactRow: boolean;
+    readonly isZeroHeightRow?: boolean;
     readonly minAttachmentPx?: number;
   }[],
+  viewportWidthPx = 1280,
 ): number {
+  const charsPerLine = viewportWidthPx >= 1024 ? 96 : viewportWidthPx >= 768 ? 80 : 48;
   let total = 0;
   for (const row of rows) {
+    if (row.isZeroHeightRow) continue;
     if (row.isCompactRow) {
       total += 28;
       continue;
     }
-    const body = row.body ?? "";
-    let nonEmptyLines = 0;
-    let start = 0;
-    while (start <= body.length && nonEmptyLines < 8) {
-      const nl = body.indexOf("\n", start);
-      const end = nl < 0 ? body.length : nl;
-      if (end > start) nonEmptyLines += 1;
-      if (nl < 0) break;
-      start = nl + 1;
-    }
-    const proseMinPx = Math.max(31, Math.min(160, nonEmptyLines * 16 + 14));
+    const { visualLines } = countVisualLines(row.body ?? "", charsPerLine, 10, 0);
+    const proseMinPx = visualLines > 1 ? Math.min(220, visualLines * 20 + 12) : 31;
     total += proseMinPx + (row.minAttachmentPx ?? 0);
   }
   return total;

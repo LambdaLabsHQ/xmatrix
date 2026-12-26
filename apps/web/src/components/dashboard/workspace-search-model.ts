@@ -104,7 +104,7 @@ export function rememberRecentSearch(scope: UserSpaceLocalScope, request: Search
  */
 export const SEARCH_DESTINATIONS: ReadonlyArray<{ view: AppView; label: string; keywords: string }> = [
   { view: "pages", label: "Memory", keywords: "memory pages docs documents" },
-  { view: "messages", label: "Flow", keywords: "flow channels conversations messages" },
+  { view: "messages", label: "Flow", keywords: "flow channels documents blocks" },
   { view: "status", label: "Agents", keywords: "agents machines status overview harness runtime computers daemons" },
   { view: "apps", label: "Apps", keywords: "apps connectors integrations github" },
   { view: "import", label: "Import", keywords: "import migrate notion obsidian evernote slack raft multica t3 orca docs markdown" },

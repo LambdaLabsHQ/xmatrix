@@ -104,7 +104,7 @@ export class ProductMessageAttachmentMediaClient {
       typeof att?.mimeType === "string",
       typeof att?.size === "number" ? att.size : -1,
     );
-    if (!valid.valid || !att) throw new Error("Message attachment stream ticket response is incomplete");
+    if (!valid.valid || !att) throw new Error("Block attachment stream ticket response is incomplete");
     const bridge = getDesktopBridge();
     const url = rlm.atResolveStreamUrl(
       Boolean(directOrigin), directOrigin ?? "",
@@ -123,7 +123,7 @@ export class ProductMessageAttachmentMediaClient {
       input.chunkBytes ?? PRODUCT_MEDIA_PARALLEL_RANGE_BYTES,
       input.concurrency ?? PRODUCT_MEDIA_PARALLEL_CONCURRENCY,
     );
-    if (!plan.valid) throw new Error("Message attachment size is invalid for ranged download");
+    if (!plan.valid) throw new Error("Block attachment size is invalid for ranged download");
     const results = Array.from<Uint8Array<ArrayBuffer>>({ length: plan.ranges.length });
     const inFlightLoaded = new Map<number, number>();
     let completedBytes = 0;
@@ -216,7 +216,7 @@ export class ProductMessageAttachmentMediaClient {
 
 async function errorFromProductMediaResponse(response: Response): Promise<Error & { code?: string; status?: number }> {
   const detail = (await response.json().catch(() => ({}))) as { error?: string; code?: string };
-  const error = new Error(typeof detail.error === "string" ? detail.error : "Message attachment media is unavailable") as Error & { code?: string; status?: number };
+  const error = new Error(typeof detail.error === "string" ? detail.error : "Block attachment media is unavailable") as Error & { code?: string; status?: number };
   if (typeof detail.code === "string") error.code = detail.code;
   error.status = response.status;
   return error;
@@ -309,7 +309,7 @@ async function resultFromProductMediaResponse(
   onProgress?: ProductMessageAttachmentProgress,
 ): Promise<ProductMessageAttachmentResult> {
   const body = await readProductMediaBlob(response, onProgress);
-  if (body.size < 1) throw new Error("Message attachment product media body is empty");
+  if (body.size < 1) throw new Error("Block attachment product media body is empty");
   const parsed = rlm.atParseProductMediaHeaders(
     response.headers.get("x-xmatrix-attachment-id") ?? "", response.headers.get("x-xmatrix-attachment-name") ?? "",
     response.headers.get("content-type") ?? "", Number(response.headers.get("x-xmatrix-attachment-version")),

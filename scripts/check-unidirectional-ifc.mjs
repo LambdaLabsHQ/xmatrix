@@ -56,6 +56,21 @@ const STATIC_WRITE_CAP_TEXT_RE = /\b(?:commitBlock|editMessage|updateMessageBody
 const OUTSIDE_EDITOR_SEED_RE = /\/\/\s*@xmatrix-pure\b|\bdeclare\s+(?:global|module)\b|\bimport\s*\(|\brequire\s*\(|__ifcLevel|channel-history-(?:book|input)|channel-block-stream-store|product-tail-cache/u;
 const PASS_THROUGH_CALL_RE = /^(?:JSON\.stringify|JSON\.parse|Promise\.resolve|Object\.values|Object\.entries|Array\.from)$/u;
 const PASS_THROUGH_ID_RE = /^(?:String|Number|Boolean)$/u;
+const SAFE_NON_DOWNSTREAM_TYPE_NAMES = new Set([
+  "Array", "ReadonlyArray", "Set", "ReadonlySet", "Map", "ReadonlyMap",
+  "WeakSet", "WeakMap", "Promise", "RegExp", "Date", "URL", "URLSearchParams",
+  "Error", "TypeError", "RangeError", "AbortController", "AbortSignal",
+  "Headers", "Request", "Response", "FormData", "Blob", "File",
+  "HTMLElement", "HTMLDivElement", "HTMLInputElement", "HTMLTextAreaElement",
+  "HTMLButtonElement", "HTMLSpanElement", "HTMLAnchorElement", "HTMLImageElement",
+  "Element", "Node", "Event", "MouseEvent", "KeyboardEvent", "ClipboardEvent",
+  "FocusEvent", "PointerEvent", "InputEvent", "TouchEvent", "WheelEvent",
+  "RefObject", "MutableRefObject", "CSSProperties", "ReactElement", "ReactNode",
+]);
+const NON_NARROWABLE_UNSAFE_TYPE_FLAGS =
+  ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.TypeParameter |
+  ts.TypeFlags.NonPrimitive | ts.TypeFlags.Index | ts.TypeFlags.IndexedAccess |
+  ts.TypeFlags.Conditional | ts.TypeFlags.Substitution;
 const STRICT_PRIMITIVE_TYPE_FLAGS =
   ts.TypeFlags.StringLike | ts.TypeFlags.NumberLike | ts.TypeFlags.BooleanLike |
   ts.TypeFlags.Undefined | ts.TypeFlags.Null | ts.TypeFlags.Void |
@@ -323,7 +338,9 @@ export function analyzeUnidirectionalIfc(
   depsCollector,
   importRootsCollector,
   importRootExportsCollector,
+  options = {},
 ) {
+  const excludeTestFiles = Boolean(options?.excludeTestFiles);
   const checker = program.getTypeChecker();
   const targetSet = new Set(targetFilePaths.map((p) => path.resolve(p)));
   const allSourceFiles = program.getSourceFiles().filter((sf) => !sf.isDeclarationFile && targetSet.has(path.resolve(sf.fileName)));
@@ -333,6 +350,7 @@ export function analyzeUnidirectionalIfc(
   const nodeTypeCache = new WeakMap();
   const typeDownstreamCache = new WeakMap();
   const nodeDownstreamCache = new WeakMap();
+  const typeSafeNonDownstreamCache = new WeakMap();
   const symSafeNonDownstreamCache = new WeakMap();
   const receiverMatchCaches = new Map([[WRITE_CAPABILITY_TYPE_RE, new WeakMap()], [PROSEMIRROR_TX_TYPE_RE, new WeakMap()], [YJS_DOC_TYPE_RE, new WeakMap()]]);
   const exportedSymNamesCache = new WeakMap();
@@ -409,6 +427,41 @@ export function analyzeUnidirectionalIfc(
     return res;
   };
 
+  function isTypeDefinitelyNonDownstream(t, depth = 0) {
+    if (!t || depth > 4) return false;
+    if (isStrictlyPrimitiveType(t)) return true;
+    if (typeSafeNonDownstreamCache.has(t)) return typeSafeNonDownstreamCache.get(t);
+    let safe = false;
+    if (t.flags & NON_NARROWABLE_UNSAFE_TYPE_FLAGS) {
+      safe = false;
+    } else if (t.isUnion?.()) {
+      safe = t.types.length > 0 && t.types.every((m) => isTypeDefinitelyNonDownstream(m, depth + 1));
+    } else if (t.isIntersection?.()) {
+      safe = false;
+    } else if (!classifyDownstreamType(t)) {
+      if (t.getCallSignatures?.().length > 0 && (t.getProperties?.().length ?? 0) === 0) {
+        safe = true;
+      } else {
+        const symName = t.getSymbol?.()?.getName?.() ?? t.aliasSymbol?.getName?.();
+        if (symName && SAFE_NON_DOWNSTREAM_TYPE_NAMES.has(symName)) {
+          safe = true;
+          if (t.aliasTypeArguments?.length) {
+            for (const a of t.aliasTypeArguments) {
+              if (!isTypeDefinitelyNonDownstream(a, depth + 1)) { safe = false; break; }
+            }
+          }
+          if (safe && (t.flags & ts.TypeFlags.Object) && (t.objectFlags & ts.ObjectFlags.Reference)) {
+            for (const a of checker.getTypeArguments(t)) {
+              if (!isTypeDefinitelyNonDownstream(a, depth + 1)) { safe = false; break; }
+            }
+          }
+        }
+      }
+    }
+    typeSafeNonDownstreamCache.set(t, safe);
+    return safe;
+  }
+
   function isSymbolDefinitelyNonDownstream(sym) {
     if (!sym) return false;
     if (symSafeNonDownstreamCache.has(sym)) return symSafeNonDownstreamCache.get(sym);
@@ -418,11 +471,19 @@ export function analyzeUnidirectionalIfc(
       else {
         const decl = sym.valueDeclaration ?? sym.declarations?.[0];
         if (decl) {
+          const declSf = decl.getSourceFile?.();
           const t = checker.getTypeOfSymbolAtLocation(sym, decl);
-          safe = isStrictlyPrimitiveType(t) || Boolean(
-            t && !(t.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) && !t.isUnionOrIntersection?.() &&
-            t.getCallSignatures?.().length > 0 && (t.getProperties?.().length ?? 0) === 0 && !classifyDownstreamType(t),
-          );
+          if (
+            declSf
+            && program.isSourceFileDefaultLibrary(declSf)
+            && t
+            && !(t.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown))
+            && !classifyDownstreamType(t)
+          ) {
+            safe = true;
+          } else {
+            safe = isTypeDefinitelyNonDownstream(t);
+          }
         }
       }
     } catch { safe = false; }
@@ -434,6 +495,8 @@ export function analyzeUnidirectionalIfc(
     const cache = receiverMatchCaches.get(re);
     let cur = node;
     while (cur) {
+      if (isAlwaysPrimitiveTypeExpr(cur)) return false;
+      if (ts.isIdentifier(cur) && isSymbolDefinitelyNonDownstream(resolveSym(cur))) return false;
       const t = getNodeType(cur);
       if (t && !(t.flags & SIMPLE_TYPE_FLAGS)) {
         let matched = cache.get(t);
@@ -563,6 +626,14 @@ export function analyzeUnidirectionalIfc(
   const functionsMeta = [];
   const fileExportedSyms = {};
   const summarizedFiles = new Set();
+  const summarizedFns = new Set();
+  const fileHasStaticWcCache = new WeakMap();
+  const getFileHasStaticWc = (sf) => {
+    if (fileHasStaticWcCache.has(sf)) return fileHasStaticWcCache.get(sf);
+    const hit = STATIC_WRITE_CAP_TEXT_RE.test(sf.text);
+    fileHasStaticWcCache.set(sf, hit);
+    return hit;
+  };
 
   function classifyPropWriteCap(expr, propName, isBracket) {
     if (!uifcCheckIsStaticWriteMethod(propName)) return "";
@@ -578,7 +649,9 @@ export function analyzeUnidirectionalIfc(
   function ensureSymFnSummarized(sym) {
     const fn = getFnDecl(sym);
     const csf = fn?.getSourceFile?.();
-    if (csf && !csf.isDeclarationFile && targetSet.has(path.resolve(csf.fileName))) summarizeFile(csf);
+    if (csf && !csf.isDeclarationFile && targetSet.has(path.resolve(csf.fileName))) {
+      summarizeFunction(fn, csf);
+    }
   }
 
   function lowerExpr(rawNode, sf) {
@@ -644,7 +717,15 @@ export function analyzeUnidirectionalIfc(
       const isPassThrough =
         (ts.isPropertyAccessExpression(node.expression) && ts.isIdentifier(node.expression.expression) && PASS_THROUGH_CALL_RE.test(`${node.expression.expression.text}.${node.expression.name.text}`)) ||
         (ts.isIdentifier(node.expression) && PASS_THROUGH_ID_RE.test(node.expression.text));
-      const dt = isDownstreamType(node) ?? "";
+      const isAlwaysPrimitiveCall =
+        (ts.isIdentifier(node.expression) && PASS_THROUGH_ID_RE.test(node.expression.text))
+        || (ts.isPropertyAccessExpression(node.expression) && ts.isIdentifier(node.expression.expression) && (
+          node.expression.expression.text === "Math"
+          || (node.expression.expression.text === "JSON" && node.expression.name.text === "stringify")
+          || (node.expression.expression.text === "Date" && node.expression.name.text === "now")
+          || (node.expression.expression.text === "Array" && node.expression.name.text === "isArray")
+        ));
+      const dt = isAlwaysPrimitiveCall ? "" : (isDownstreamType(node) ?? "");
       return {
         k: "call",
         callee: lowerExpr(node.expression, sf),
@@ -793,95 +874,102 @@ export function analyzeUnidirectionalIfc(
     return id;
   }
 
+  function summarizeFunction(node, sf) {
+    if (!node || !node.body || summarizedFns.has(node)) return;
+    summarizedFns.add(node);
+    if (depsCollector) depsCollector.add(sf.fileName);
+    const hasStaticWc = getFileHasStaticWc(sf);
+    const fnId = getFnId(node);
+    const localParamDeps = new Map();
+    const localParamNames = new Set();
+    const bind = (nameNode, idx, depsSet) => {
+      if (ts.isIdentifier(nameNode)) {
+        const sym = resolveSym(nameNode);
+        if (sym) { localParamDeps.set(sym, depsSet ?? new Set([idx])); localParamNames.add(nameNode.text); }
+      } else if (ts.isObjectBindingPattern(nameNode) || ts.isArrayBindingPattern(nameNode)) {
+        for (const el of nameNode.elements) if (ts.isBindingElement(el)) bind(el.name, idx, depsSet);
+      }
+    };
+    node.parameters.forEach((p, idx) => bind(p.name, idx, null));
+    const hasParams = localParamDeps.size > 0;
+    if (hasParams || hasStaticWc) {
+      const exprDeps = (e) => {
+        const d = new Set();
+        if (!e || !hasParams) return d;
+        const walk = (n) => {
+          if (ts.isIdentifier(n)) {
+            if (localParamNames.has(n.text)) {
+              const s = resolveSym(n);
+              if (s && localParamDeps.has(s)) for (const i of localParamDeps.get(s)) d.add(i);
+            }
+            return;
+          }
+          if (ts.isFunctionLike(n)) return;
+          ts.forEachChild(n, walk);
+        };
+        walk(e);
+        return d;
+      };
+      const staticWcOf = (expr) => {
+        const u = unwrapExpr(expr);
+        if (!u) return "";
+        if (ts.isIdentifier(u)) return uifcCheckIsWriteCapFn(u.text) ? `${u.text}()` : "";
+        if (ts.isPropertyAccessExpression(u)) {
+          const m = u.name.text;
+          return (m === "bind" || m === "call" || m === "apply") ? staticWcOf(u.expression) : classifyPropWriteCap(u.expression, m, false);
+        }
+        if (ts.isElementAccessExpression(u) && ts.isStringLiteral(u.argumentExpression)) {
+          return classifyPropWriteCap(u.expression, u.argumentExpression.text, true);
+        }
+        return "";
+      };
+      const retSet = new Set();
+      const sinkMap = new Map();
+      const checkNode = (n) => {
+        if (hasParams && ts.isVariableDeclaration(n) && n.initializer) {
+          const d = exprDeps(n.initializer);
+          if (d.size > 0) bind(n.name, -1, d);
+        }
+        if (ts.isReturnStatement(n) && n.expression) {
+          if (hasParams) for (const i of exprDeps(n.expression)) retSet.add(i);
+          if (hasStaticWc) { const cap = staticWcOf(n.expression); if (cap) seedWriteCapReturns.push([fnId, cap]); }
+        }
+        if (hasStaticWc && ts.isCallExpression(n)) {
+          const cap = staticWcOf(n.expression);
+          if (cap) {
+            seedFnInvokesWriteCap.push([fnId, cap]);
+            if (hasParams) for (const a of n.arguments) for (const i of exprDeps(a)) sinkMap.set(i, cap);
+          }
+        }
+        if (n !== node && ts.isFunctionLike(n)) return;
+        ts.forEachChild(n, checkNode);
+      };
+      if (ts.isArrowFunction(node) && !ts.isBlock(node.body)) {
+        if (hasParams) for (const i of exprDeps(node.body)) retSet.add(i);
+        if (hasStaticWc) {
+          const cap = staticWcOf(node.body);
+          if (cap) seedWriteCapReturns.push([fnId, cap]);
+          if (ts.isCallExpression(node.body)) {
+            const c = staticWcOf(node.body.expression);
+            if (c) {
+              seedFnInvokesWriteCap.push([fnId, c]);
+              if (hasParams) for (const a of node.body.arguments) for (const i of exprDeps(a)) sinkMap.set(i, c);
+            }
+          }
+        }
+      } else checkNode(node.body);
+      if (retSet.size > 0) fnParamToReturn.push({ fnId, params: [...retSet] });
+      if (sinkMap.size > 0) fnParamToSink.push({ fnId, sinks: [...sinkMap.entries()] });
+    }
+  }
+
   function summarizeFile(sf) {
     if (!sf || summarizedFiles.has(sf)) return;
     summarizedFiles.add(sf);
     if (depsCollector) depsCollector.add(sf.fileName);
-    const hasStaticWc = STATIC_WRITE_CAP_TEXT_RE.test(sf.text);
     const scanFn = (node) => {
       if (isFnNode(node) && node.body) {
-        const fnId = getFnId(node);
-        const localParamDeps = new Map();
-        const localParamNames = new Set();
-        const bind = (nameNode, idx, depsSet) => {
-          if (ts.isIdentifier(nameNode)) {
-            const sym = resolveSym(nameNode);
-            if (sym) { localParamDeps.set(sym, depsSet ?? new Set([idx])); localParamNames.add(nameNode.text); }
-          } else if (ts.isObjectBindingPattern(nameNode) || ts.isArrayBindingPattern(nameNode)) {
-            for (const el of nameNode.elements) if (ts.isBindingElement(el)) bind(el.name, idx, depsSet);
-          }
-        };
-        node.parameters.forEach((p, idx) => bind(p.name, idx, null));
-        const hasParams = localParamDeps.size > 0;
-        if (hasParams || hasStaticWc) {
-          const exprDeps = (e) => {
-            const d = new Set();
-            if (!e || !hasParams) return d;
-            const walk = (n) => {
-              if (ts.isIdentifier(n)) {
-                if (localParamNames.has(n.text)) {
-                  const s = resolveSym(n);
-                  if (s && localParamDeps.has(s)) for (const i of localParamDeps.get(s)) d.add(i);
-                }
-                return;
-              }
-              if (ts.isFunctionLike(n)) return;
-              ts.forEachChild(n, walk);
-            };
-            walk(e);
-            return d;
-          };
-          const staticWcOf = (expr) => {
-            const u = unwrapExpr(expr);
-            if (!u) return "";
-            if (ts.isIdentifier(u)) return uifcCheckIsWriteCapFn(u.text) ? `${u.text}()` : "";
-            if (ts.isPropertyAccessExpression(u)) {
-              const m = u.name.text;
-              return (m === "bind" || m === "call" || m === "apply") ? staticWcOf(u.expression) : classifyPropWriteCap(u.expression, m, false);
-            }
-            if (ts.isElementAccessExpression(u) && ts.isStringLiteral(u.argumentExpression)) {
-              return classifyPropWriteCap(u.expression, u.argumentExpression.text, true);
-            }
-            return "";
-          };
-          const retSet = new Set();
-          const sinkMap = new Map();
-          const checkNode = (n) => {
-            if (hasParams && ts.isVariableDeclaration(n) && n.initializer) {
-              const d = exprDeps(n.initializer);
-              if (d.size > 0) bind(n.name, -1, d);
-            }
-            if (ts.isReturnStatement(n) && n.expression) {
-              if (hasParams) for (const i of exprDeps(n.expression)) retSet.add(i);
-              if (hasStaticWc) { const cap = staticWcOf(n.expression); if (cap) seedWriteCapReturns.push([fnId, cap]); }
-            }
-            if (hasStaticWc && ts.isCallExpression(n)) {
-              const cap = staticWcOf(n.expression);
-              if (cap) {
-                seedFnInvokesWriteCap.push([fnId, cap]);
-                if (hasParams) for (const a of n.arguments) for (const i of exprDeps(a)) sinkMap.set(i, cap);
-              }
-            }
-            if (n !== node && ts.isFunctionLike(n)) return;
-            ts.forEachChild(n, checkNode);
-          };
-          if (ts.isArrowFunction(node) && !ts.isBlock(node.body)) {
-            if (hasParams) for (const i of exprDeps(node.body)) retSet.add(i);
-            if (hasStaticWc) {
-              const cap = staticWcOf(node.body);
-              if (cap) seedWriteCapReturns.push([fnId, cap]);
-              if (ts.isCallExpression(node.body)) {
-                const c = staticWcOf(node.body.expression);
-                if (c) {
-                  seedFnInvokesWriteCap.push([fnId, c]);
-                  if (hasParams) for (const a of node.body.arguments) for (const i of exprDeps(a)) sinkMap.set(i, c);
-                }
-              }
-            }
-          } else checkNode(node.body);
-          if (retSet.size > 0) fnParamToReturn.push({ fnId, params: [...retSet] });
-          if (sinkMap.size > 0) fnParamToSink.push({ fnId, sinks: [...sinkMap.entries()] });
-        }
+        summarizeFunction(node, sf);
       }
       ts.forEachChild(node, scanFn);
     };
@@ -899,7 +987,7 @@ export function analyzeUnidirectionalIfc(
       }
       if (ts.isParameter(node) || ts.isVariableDeclaration(node)) {
         const skip = isPrimitiveTypeNode(node.type) || (ts.isVariableDeclaration(node) && !node.type && ts.isIdentifier(node.name) && Boolean(node.initializer) && (isAlwaysPrimitiveTypeExpr(node.initializer) || ts.isArrowFunction(node.initializer) || ts.isFunctionExpression(node.initializer)));
-        let dt = skip ? null : isDownstreamType(node.name);
+        let dt = skip ? null : (ts.isIdentifier(node.name) && isSymbolDefinitelyNonDownstream(resolveSym(node.name)) ? null : isDownstreamType(node.name));
         if (!dt && node.initializer && (!ts.isIdentifier(node.name) || node.type)) dt = isDownstreamType(node.initializer);
         if (dt) {
           for (const sym of getBindingSymbols(node.name)) {
@@ -949,6 +1037,7 @@ export function analyzeUnidirectionalIfc(
     let hasGlobalAug = false;
     for (const sf of program.getSourceFiles()) {
       if (sf.fileName.includes("/node_modules/")) continue;
+      if (excludeTestFiles && /\.test\./u.test(path.basename(sf.fileName))) continue;
       if (((sf.moduleAugmentations?.length ?? 0) > 0 || sf.text.includes("declare global")) && (DOWNSTREAM_TYPE_RE.test(sf.text) || sf.text.includes("__ifcLevel"))) {
         hasGlobalAug = true;
         break;
@@ -1053,9 +1142,10 @@ export function analyzeUnidirectionalIfc(
 
   const portDeps = depsCollector ? new Set() : null;
   const portRoots = (importRootsCollector || importRootExportsCollector) ? new Set() : null;
+  const portOptions = excludeTestFiles ? { excludeTestFiles: true } : undefined;
   const violations = [
-    ...checkHistoryBookPorts(program, portDeps, portRoots),
-    ...checkStreamStorePorts(program, portDeps, portRoots),
+    ...checkHistoryBookPorts(program, portDeps, portRoots, portOptions),
+    ...checkStreamStorePorts(program, portDeps, portRoots, portOptions),
     ...(solverResult.violations || []),
   ];
   if (portDeps) for (const f of portDeps) depsCollector.add(f);
@@ -1389,7 +1479,12 @@ function selectWebIfcProgramFiles(webDir, allWebFiles, productionFiles, ownerAnd
   return uifcSelectWebProgramFiles(JSON.stringify({ initialFiles, edges }));
 }
 
-export function runRepoCheck({ depsOutPath = null } = {}) {
+export function runRepoCheck({
+  depsOutPath = null,
+  program: sharedProgram = null,
+  exitOnFailure = true,
+  quiet = false,
+} = {}) {
   const webDir = path.join(rootDir, "apps/web");
   const productionFiles = [];
   for (const sub of ["dashboard", "document", "pages"]) walkTsFiles(path.join(webDir, "src/components", sub), productionFiles);
@@ -1400,13 +1495,19 @@ export function runRepoCheck({ depsOutPath = null } = {}) {
     path.join(webDir, "src/components/dashboard/channel-history-input.ts"),
     path.join(webDir, "src/lib/relay-v2/product-tail-cache.ts"),
   ];
-  const webTsConfigPath = path.join(webDir, "tsconfig.json");
-  const parsed = ts.parseJsonConfigFileContent(ts.readConfigFile(webTsConfigPath, ts.sys.readFile).config, ts.sys, path.dirname(webTsConfigPath));
-  const allWebFiles = [];
-  walkTsFiles(path.join(webDir, "src"), allWebFiles);
-  const webFiles = selectWebIfcProgramFiles(webDir, allWebFiles, productionFiles, ownerAndReceiptFiles);
-  const program = ts.createProgram(webFiles, { ...parsed.options, noEmit: true, skipLibCheck: true });
-  if (!webFiles.some((f) => f.replaceAll("\\", "/").endsWith("/dashboard/channel-history-book.ts"))) {
+  let program = sharedProgram;
+  const excludeTestFiles = Boolean(sharedProgram);
+  if (!program) {
+    const webTsConfigPath = path.join(webDir, "tsconfig.json");
+    const parsed = ts.parseJsonConfigFileContent(ts.readConfigFile(webTsConfigPath, ts.sys.readFile).config, ts.sys, path.dirname(webTsConfigPath));
+    const allWebFiles = [];
+    walkTsFiles(path.join(webDir, "src"), allWebFiles);
+    const webFiles = selectWebIfcProgramFiles(webDir, allWebFiles, productionFiles, ownerAndReceiptFiles);
+    program = ts.createProgram(webFiles, { ...parsed.options, noEmit: true, skipLibCheck: true });
+    if (!webFiles.some((f) => f.replaceAll("\\", "/").endsWith("/dashboard/channel-history-book.ts"))) {
+      throw new Error("HistoryBook owner missing from web check");
+    }
+  } else if (!program.getSourceFile(path.join(webDir, "src/components/dashboard/channel-history-book.ts"))) {
     throw new Error("HistoryBook owner missing from web check");
   }
   const hubBoundaryFiles = [
@@ -1426,14 +1527,26 @@ export function runRepoCheck({ depsOutPath = null } = {}) {
   }
   const all = [
     ...analyzePurity(program, pureFiles, depsCollector),
-    ...analyzeUnidirectionalIfc(program, productionFiles, depsCollector, importRootsCollector, importRootExportsCollector),
+    ...analyzeUnidirectionalIfc(
+      program,
+      productionFiles,
+      depsCollector,
+      importRootsCollector,
+      importRootExportsCollector,
+      excludeTestFiles ? { excludeTestFiles: true } : undefined,
+    ),
     ...analyzeUnidirectionalEditorHubBoundaries(program, productionFiles),
     ...analyzeUnidirectionalEditorHubBoundaries({ getSourceFile: (p) => hubSfs.get(p) }, hubBoundaryFiles),
   ];
   if (all.length > 0) {
-    console.error(`Unidirectional IFC / Purity gate failed (${all.length} violation(s)):`);
-    for (const v of all) console.error(`  [${v.code}] ${path.relative(rootDir, v.file)}:${v.line} — ${v.message}`);
-    process.exit(1);
+    const lines = [
+      `Unidirectional IFC / Purity gate failed (${all.length} violation(s)):`,
+      ...all.map((v) => `  [${v.code}] ${path.relative(rootDir, v.file)}:${v.line} — ${v.message}`),
+    ];
+    const errorText = `${lines.join("\n")}\n`;
+    if (!quiet) process.stderr.write(errorText);
+    if (exitOnFailure) process.exit(1);
+    return { ok: false, violations: all, stdout: "", stderr: errorText };
   }
   if (depsOutPath && depsCollector && importRootsCollector && importRootExportsCollector) {
     const toSafeRel = (f) => { const r = path.relative(rootDir, path.resolve(f)).replaceAll("\\", "/"); return !r.startsWith("..") && !r.includes("node_modules/") ? r : null; };
@@ -1452,7 +1565,9 @@ export function runRepoCheck({ depsOutPath = null } = {}) {
     fs.mkdirSync(path.dirname(depsOutPath), { recursive: true });
     fs.writeFileSync(depsOutPath, `${JSON.stringify({ watchedFiles, importRoots, importRootExports }, null, 2)}\n`);
   }
-  console.log(`OK: Default-Deny Unidirectional IFC + Purity gate passed (${pureFiles.length} @xmatrix-pure module(s), ${productionFiles.length} production Web dashboard/document/pages module(s) + ${hubBoundaryFiles.length} Hub boundary module(s) scanned).`);
+  const summary = `OK: Default-Deny Unidirectional IFC + Purity gate passed (${pureFiles.length} @xmatrix-pure module(s), ${productionFiles.length} production Web dashboard/document/pages module(s) + ${hubBoundaryFiles.length} Hub boundary module(s) scanned).`;
+  if (!quiet) console.log(summary);
+  return { ok: true, violations: [], stdout: `${summary}\n`, stderr: "" };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

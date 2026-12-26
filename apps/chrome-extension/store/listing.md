@@ -43,9 +43,9 @@ Help people work with their team and AI agents on passages from the web in one l
 | `activeTab` | Gives temporary access to the tab the user invokes xMatrix on so the extension can identify the page, read a selection and answer page requests in that conversation. |
 | `scripting` | Runs packaged code to capture a selection, show the inline document and read the accessible content of pages connected to the conversation or approved for an agent. Registers the selection shortcut when enabled. |
 | `contextMenus` | Lets the user ask about selected text or the current page from Chrome’s right-click menu. |
-| `storage` | Keeps the sign-in session, settings, tab associations and pending selections on this device. The local outbox removes sent messages on delivery and expires unsent messages after 10 minutes. A brief failure notice stays for up to 24 hours unless dismissed. |
-| `alarms` | Wakes the extension’s service worker to retry pending messages and expire undelivered items in the local outbox if the page closes or the network is slow. |
-| Required host `https://xmatrix-hub.xmatrix.sh/*` | Connects to the xMatrix Hub to authenticate, synchronize documents and deliver messages, including retries after a tab closes. |
+| `storage` | Keeps the sign-in session, settings, tab associations and pending selections on this device. The local outbox removes saved blocks on confirmation and expires pending writes after 10 minutes. A brief failure notice stays for up to 24 hours unless dismissed. |
+| `alarms` | Wakes the extension’s service worker to retry pending writes and expire undelivered items in the local outbox if the page closes or the network is slow. |
+| Required host `https://xmatrix-hub.xmatrix.sh/*` | Connects to the xMatrix Hub to authenticate, synchronize documents and save new blocks, including retries after a tab closes. |
 | Optional hosts `https://*/*`, `http://*/*` | Allows the optional inline card to appear on selection across websites. Selecting text alone keeps it local. Access also lets the extension read accessible content when an agent requests a page connected to its conversation or the user approves a different tab. |
 
 ### Remote code
@@ -56,6 +56,6 @@ No. The package includes the document UI and all executable code. The content se
 
 - **Personally identifiable information** includes the account name and email for the signed-in user.
 - **Authentication information** includes the user's session credentials.
-- **Website content** includes passages saved with questions, source links, and the title and address attached by default to messages. An agent can request accessible content from a connected page, including visible form values. Reading another open tab requires approval in the side panel. The page snapshot goes to the requesting agent. xMatrix does not store the snapshot. Saved quotations remain part of the document.
+- **Website content** includes passages saved with questions, source links, and the title and address attached by default to new blocks. An agent can request accessible content from a connected page, including visible form values. Reading another open tab requires approval in the side panel. The page snapshot goes to the requesting agent. xMatrix does not store the snapshot. Saved quotations remain part of the document.
 
 Confirm the certifications against the privacy policy. Data is never sold, used or transferred for unrelated purposes, or used for creditworthiness or lending decisions.
