@@ -10,6 +10,7 @@ import {
 import type { Hono } from "hono";
 import { listAgentRegistrations } from "./agent-registrations";
 import { deterministicConversationId } from "./deterministic-id";
+import { createDocAiGateway } from "./doc-ai-gateway";
 import { listOwnerMachineDaemons, machineRepository } from "./machines";
 import { postgresMessageExists, withPostgresMessageRequestScope } from "./postgres-message-authority";
 import { productAgentSystemNoticeSenderSnapshot } from "./product-agent-mention-authority-adapter";
@@ -18,6 +19,7 @@ import { hubRouter, PRIVATE_NO_STORE as NO_STORE, readJsonObjectOrNull } from ".
 import { channelSpaceId, createChannel, getSpace, personalSpaceId } from "./spaces";
 import type { Env } from "./types";
 import { readLocalePreference } from "./user-preference-postgres-authority";
+import { runXMatrixAiInFlow } from "./xmatrix-ai-flow";
 import { XMATRIX_SYSTEM_AVATAR_URL, XMATRIX_SYSTEM_LABEL } from "./xmatrix-system-identity";
 
 const WELCOME: Record<OnboardingLocale, {
@@ -81,16 +83,48 @@ export async function isOwnWelcomeConversation(channelId: string, userId: string
   return channelId === await welcomeConversationId(await personalSpaceId(userId));
 }
 
-export async function guideAgentlessMessage(env: Env, input: {
-  channelId: string; messageId: string; body: string; actorUserId: string; summon?: boolean;
-}): Promise<boolean> {
-  const spaceId = await channelSpaceId(env, input.channelId);
-  if ((await enabledAgentHandles(env, input.actorUserId, spaceId)).length > 0) return false;
-  const saved = await readLocalePreference(env, { spaceId, userId: input.actorUserId })
+export async function guideAgentlessMessage(
+  env: Env,
+  input: {
+    channelId: string;
+    messageId: string;
+    body: string;
+    actorUserId: string;
+    summon?: boolean;
+    /** When `false`, ordinary non-welcome Flows stay quiet instead of posting static `connect-agents` when AI is disabled. */
+    allowStaticFallback?: boolean;
+  },
+  deps: {
+    resolveSpaceId?: typeof channelSpaceId;
+    listHandles?: typeof enabledAgentHandles;
+    runAi?: typeof runXMatrixAiInFlow;
+    readLocale?: typeof readLocalePreference;
+    appendStep?: typeof appendOnboardingStep;
+  } = {},
+): Promise<boolean> {
+  if (!input.summon && input.allowStaticFallback === false && !deps.runAi && !createDocAiGateway(env).enabled) {
+    return false;
+  }
+  const spaceId = await (deps.resolveSpaceId ?? channelSpaceId)(env, input.channelId);
+  if ((await (deps.listHandles ?? enabledAgentHandles)(env, input.actorUserId, spaceId)).length > 0) return false;
+  // An explicit BYO agent summon (e.g. `@codex read pricing page`) that failed with
+  // `registration_not_found` must never invoke commercial AI or reserve AI Credits.
+  if (!input.summon) {
+    const aiResult = await (deps.runAi ?? runXMatrixAiInFlow)({
+      env,
+      channelId: input.channelId,
+      messageId: input.messageId,
+      body: input.body,
+      actorUserId: input.actorUserId,
+    }).catch(() => ({ handled: false as const }));
+    if (aiResult.handled) return true;
+  }
+  if (input.allowStaticFallback === false) return false;
+  const saved = await (deps.readLocale ?? readLocalePreference)(env, { spaceId, userId: input.actorUserId })
     .then((preference) => preference.displayLocale, () => null);
   const words = WELCOME[saved ? onboardingLocale(saved) : /\p{Script=Han}/u.test(input.body) ? "zh" : "en"];
   const key = input.summon ? `${input.channelId}:${input.messageId}` : input.channelId;
-  await appendOnboardingStep(env, {
+  await (deps.appendStep ?? appendOnboardingStep)(env, {
     ownerUserId: input.actorUserId, channelId: input.channelId, stage: "connect-agents",
     body: words.connectAgents, replyToMessageId: input.messageId,
     messageId: `system:connect-agents:${key}`, commandId: `product:connect-agents:${key}`,
