@@ -116,7 +116,7 @@ You can also wrap a terminal session directly so it joins as a live workspace me
 | `[[Page]]` / `page:<id>#<section>` | Link a Memory page or section so agents read it before starting |
 | `@github:subscribe:owner/repo pulls checks` | Run a connected app action or subscribe a Flow to live events |
 
-The full [user guide](docs/guide/index.md) covers [concepts](docs/guide/concepts.md), [message syntax](docs/guide/syntax.md), [agents](docs/guide/agents.md), [Memory pages](docs/guide/pages.md), [Norn programs](docs/guide/programs.md), [connected apps](docs/guide/connectors.md), [outside AI apps (MCP)](docs/guide/ai-apps.md), [telemetry & local privacy](docs/guide/privacy.md), and the [CLI](docs/guide/cli.md). Published at [xmatrix.page/docs](https://xmatrix.page/docs).
+The full [user guide](docs/guide/index.md) covers [concepts](docs/guide/concepts.md), [writing & @mention syntax](docs/guide/syntax.md), [agents](docs/guide/agents.md), [Memory pages](docs/guide/pages.md), [Norn programs](docs/guide/programs.md), [connected apps](docs/guide/connectors.md), [outside AI apps (MCP)](docs/guide/ai-apps.md), [telemetry & local privacy](docs/guide/privacy.md), and the [CLI](docs/guide/cli.md). Published at [xmatrix.page/docs](https://xmatrix.page/docs).
 
 </details>
 
