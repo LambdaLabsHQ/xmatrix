@@ -472,6 +472,35 @@ test("a press joins a pending edit base as a preload without rereading the windo
   expect(await fixtureRequests(page, "held-pages")).toHaveLength(0);
 });
 
+test("an inline edit-linked Memory window warms its missing head-1 diff baseline before the press", async ({ page }) => {
+  const { id, text, history, pane, row } = await prepareOffscreenChannel(page);
+  const full = buildSwitchBundle(id);
+  const { pageRevisions, ...rest } = full;
+  const base = Object.values(pageRevisions).find(doc => doc.revision === 1)!;
+  // Simulate an older edit-linked section outside the 40-message pageEdits tail where
+  // openBundle returns headRevision=2 without pageRevisions: MemoryLiveBlockWindow still
+  // requires revision 1 for auto-diff before clearing data-flow-layout-pending.
+  const bundleWithoutDiffBaseline = {
+    ...rest,
+    pageEdits: { spaceId: E2E_SPACE.id, messageIds: [`${id}-m2`], edits: [] },
+  };
+  await fixtureRule(page, {
+    id: "inline-diff-open", pattern: "**/api/xmatrix/channels/open",
+    responder: { kind: "static", forChannelId: id, json: { history, openBundle: bundleWithoutDiffBaseline } },
+  });
+  await fixtureRule(page, {
+    id: "inline-diff-base", pattern: `**/api/xmatrix/spaces/*/pages/${base.pageId}?revision=1`,
+    responder: { kind: "static", json: { page: base } },
+  });
+  await pane.evaluate(el => { el.scrollTop = el.scrollHeight; });
+  await expect(row).toBeInViewport();
+  await expect.poll(() => fixtureRequests(page, "inline-diff-open")).toHaveLength(1);
+  await expect.poll(() => fixtureRequests(page, "inline-diff-base"), { timeout: 3000 }).toHaveLength(1);
+  await deferAllChannelReads(page, id);
+  await clickAndVerifyWarmFrame(page, id, text);
+  expect(await fixtureRequests(page, "held-pages")).toHaveLength(0);
+});
+
 test("scrolling to a message-only tail prepares its Memory before a sidebar click", async ({ page }) => {
   const { id, text, batches, pane, row } = await prepareOffscreenChannel(page);
   await pane.evaluate(el => { el.scrollTop = el.scrollHeight; });

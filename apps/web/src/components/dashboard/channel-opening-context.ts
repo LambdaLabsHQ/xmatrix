@@ -6,14 +6,16 @@ import {
   pageReferenceSpans,
   type ChannelOpenBundlePageSummary,
   type ChannelSnapshot,
+  type PageCursorTrailEntry,
   type PageLink,
 } from "@xmatrix/protocol";
 import type { PageDocument } from "@/lib/pages/page-client";
-import { olderPageHead, pageReferenceSummaryQueryKey } from "@/lib/pages/page-document-query";
+import { olderPageHead, pageReferenceSummaryQueryKey, pageRevisionBodyQueryKey } from "@/lib/pages/page-document-query";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import type { HistoryWindow } from "./channel-history-book";
 import { verifiedOpeningPageEdits } from "./channel-open-bundle-cache";
 import {
+  isLatestRevisionAuthoredInFlow,
   linkNeedsInlinePageDocument,
   MAX_CONVERSATION_LINKED_PAGES,
   selectPreferredConversationPageLinks,
@@ -98,20 +100,83 @@ export function openingTailEdits(
   return edits.filter(edit => tail.has(edit.messageId));
 }
 
-/** Linked Memory page IDs whose full current `PageDocument` `useConversationPages`
- * requires before Frame 0 layout can settle (edit, manual, or open quote links). */
+interface InlineOpeningPageRequirement {
+  readonly pageId: string;
+  readonly hasSectionBlock: boolean;
+  readonly alwaysAutoDiff: boolean;
+}
+
+function openingInlineMemoryRequirements(
+  client: QueryClient, userId: string, spaceId: string, channelId: string,
+  held: Pick<HistoryWindow, "messages">, context?: OpeningChannelContext,
+): InlineOpeningPageRequirement[] {
+  if (!spaceId || isLiveOverviewOpening(held.messages, context)) return [];
+  const byPageId = new Map<string, { hasSectionBlock: boolean; alwaysAutoDiff: boolean }>();
+  const add = (pageId: string, hasSectionBlock: boolean, alwaysAutoDiff: boolean) => {
+    if (!pageId || pageId === channelId) return;
+    const prev = byPageId.get(pageId);
+    if (prev) {
+      prev.hasSectionBlock ||= hasSectionBlock;
+      prev.alwaysAutoDiff ||= alwaysAutoDiff;
+      return;
+    }
+    if (byPageId.size >= MAX_CONVERSATION_LINKED_PAGES) return;
+    byPageId.set(pageId, { hasSectionBlock, alwaysAutoDiff });
+  };
+  const links = client.getQueryData<PageLink[]>(
+    xmatrixQueryKeys.domain({ userId }, "conversation-page-links", [spaceId, channelId]),
+  );
+  if (Array.isArray(links) && links.length > 0) {
+    for (const [pageId, link] of selectPreferredConversationPageLinks(links, null, MAX_CONVERSATION_LINKED_PAGES)) {
+      if (!linkNeedsInlinePageDocument(link)) continue;
+      const hasSectionBlock = typeof link.blockId === "string" && link.blockId.trim().length > 0;
+      add(pageId, hasSectionBlock, hasSectionBlock && link.source === "edit");
+    }
+  }
+  const trail = client.getQueryData<{ spaceId: string; entries: readonly PageCursorTrailEntry[] }>(
+    xmatrixQueryKeys.domain({ userId }, "conversation-memory-cursor-trail", [channelId]),
+  );
+  if (trail?.spaceId === spaceId && Array.isArray(trail.entries)) {
+    for (const entry of trail.entries) {
+      if (entry.verb !== "editing" || !entry.blockId?.trim()) continue;
+      add(entry.pageId, true, true);
+    }
+  }
+  return [...byPageId.entries()].map(([pageId, flags]) => ({ pageId, ...flags }));
+}
+
+/** Linked & editing cursor-trail Memory page IDs whose full current `PageDocument`
+ * `useConversationPages` or inline `MemoryLiveBlockWindow` requires before Frame 0 can settle. */
 export function openingInlineLinkedPageIds(
   client: QueryClient, userId: string, spaceId: string, channelId: string,
   held: Pick<HistoryWindow, "messages">, context?: OpeningChannelContext,
 ): string[] {
-  if (!spaceId || isLiveOverviewOpening(held.messages, context)) return EMPTY_EDIT_IDS;
-  const links = client.getQueryData<PageLink[]>(
-    xmatrixQueryKeys.domain({ userId }, "conversation-page-links", [spaceId, channelId]),
-  );
-  if (!Array.isArray(links) || links.length === 0) return EMPTY_EDIT_IDS;
-  return selectPreferredConversationPageLinks(links, null, MAX_CONVERSATION_LINKED_PAGES)
-    .filter(([, link]) => linkNeedsInlinePageDocument(link))
-    .map(([pageId]) => pageId);
+  const reqs = openingInlineMemoryRequirements(client, userId, spaceId, channelId, held, context);
+  return reqs.length > 0 ? reqs.map((req) => req.pageId) : EMPTY_EDIT_IDS;
+}
+
+/** Historical `headRevision - 1` diff baselines required by inline `MemoryLiveBlockWindow`
+ * auto-diff (`activity === "updated"` or latest revision authored in this Flow) before Frame 0 settles. */
+export function openingInlineDiffBaselines(
+  client: QueryClient, userId: string, spaceId: string, channelId: string,
+  held: Pick<HistoryWindow, "messages">, context?: OpeningChannelContext,
+): Array<{ readonly pageId: string; readonly revision: number }> {
+  const reqs = openingInlineMemoryRequirements(client, userId, spaceId, channelId, held, context);
+  if (reqs.length === 0) return [];
+  const baselines: Array<{ readonly pageId: string; readonly revision: number }> = [];
+  for (const req of reqs) {
+    if (!req.hasSectionBlock) continue;
+    const summary = client.getQueryData<ChannelOpenBundlePageSummary>(
+      pageReferenceSummaryQueryKey(userId, spaceId, req.pageId),
+    );
+    const doc = client.getQueryData<PageDocument>(
+      xmatrixQueryKeys.domain({ userId }, "page-document", [spaceId, req.pageId]),
+    );
+    if (!doc || olderPageHead(summary, doc) || doc.headRevision <= 1) continue;
+    if (!req.alwaysAutoDiff && !isLatestRevisionAuthoredInFlow(doc.revisionInfo, channelId)) continue;
+    baselines.push({ pageId: req.pageId, revision: doc.headRevision - 1 });
+  }
+  return baselines;
 }
 
 /** Shared by warmup, press classification, the preview and the entry read.
@@ -123,8 +188,8 @@ export function openingContextStatus(
   if (!held || !hasOpeningMemory(client, userId, spaceId, channelId, held, context)) return "missing";
   const edits = openingTailEdits(client, userId, channelId, held, context);
   if (!edits) return "missing";
-  // An in-flight linked page document or revision can be joined seamlessly,
-  // but cannot supply the Frame-0 preview until the current document arrives.
+  // An in-flight linked page document, inline diff baseline, or edit revision can
+  // be joined seamlessly, but cannot supply the Frame-0 preview until it arrives.
   let pending = false;
   for (const pageId of openingInlineLinkedPageIds(client, userId, spaceId, channelId, held, context)) {
     const summary = client.getQueryData<ChannelOpenBundlePageSummary>(
@@ -139,6 +204,21 @@ export function openingContextStatus(
     }
     // A settled error (e.g. deleted/restricted page) does not hold Frame 0 in useConversationPages.
     if (state?.status === "error") continue;
+    return "missing";
+  }
+  for (const { pageId, revision } of openingInlineDiffBaselines(client, userId, spaceId, channelId, held, context)) {
+    const bodyState = client.getQueryState<string>(pageRevisionBodyQueryKey(userId, spaceId, pageId, revision));
+    if (bodyState?.data !== undefined) continue;
+    const revState = client.getQueryState<PageDocument>(
+      xmatrixQueryKeys.domain({ userId }, "page-document-revision", [spaceId, pageId, revision]),
+    );
+    if (revState?.data !== undefined) continue;
+    if (bodyState?.fetchStatus === "fetching" || revState?.fetchStatus === "fetching") {
+      pending = true;
+      continue;
+    }
+    // A settled error on previousPageQuery releases data-flow-layout-pending in MemoryLiveBlockWindow.
+    if (bodyState?.status === "error") continue;
     return "missing";
   }
   for (const edit of edits) {
