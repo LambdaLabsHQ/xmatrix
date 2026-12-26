@@ -25,7 +25,7 @@ export async function searchWorkspaceMessages(input: {
     headers: { Authorization: `Bearer ${input.token}` },
     cache: "no-store",
   });
-  return searchPage(await requireJson<MessageSearchPage>(response), "message search");
+  return searchPage(await requireJson<MessageSearchPage>(response), "document search");
 }
 
 /* A page without its results is no page: the panel shows the search as

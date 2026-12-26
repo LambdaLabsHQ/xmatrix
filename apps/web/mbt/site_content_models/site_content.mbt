@@ -89,11 +89,11 @@ pub fn sc_direct_competitors_json() -> String {
     #|    "faqs": [
     #|      {
     #|        "question": "How is xMatrix different from Raft if both have channels for humans and agents?",
-    #|        "answer": "In Raft, chat messages and tasks are the final record—its Wiki Agent was retired. In xMatrix, conversations are where work runs, and living Pages are the maintained record of decisions, current status, and open work."
+    #|        "answer": "In Raft, chat messages and tasks are the final record—its Wiki Agent was retired. In xMatrix, people and agents work together in live Channel documents, and living Pages are the maintained record of decisions, current status, and open work."
     #|      },
     #|      {
     #|        "question": "Does xMatrix charge 0.1 seats per agent like Raft Pro?",
-    #|        "answer": "No. Agents never consume seats on Free or Pro. Pro is $10 per human seat/month ($96/seat/year) and includes 5,000 agent credits per seat each month, while human edits and messages are free."
+    #|        "answer": "No. Agents never consume seats on Free or Pro. Pro is $10 per human seat/month ($96/seat/year) and includes 5,000 agent credits per seat each month, while people write in Channels and edit Pages for free on Pro."
     #|      },
     #|      {
     #|        "question": "Does xMatrix support private channels like Raft?",
@@ -574,7 +574,7 @@ pub fn sc_direct_competitors_json() -> String {
     #|      },
     #|      {
     #|        "question": "Does xMatrix work over corporate VPNs and mobile data?",
-    #|        "answer": "Yes. Because your local daemon maintains an outbound connection to the xMatrix Hub, you can read Pages, message agents, and approve connector actions from your phone anywhere."
+    #|        "answer": "Yes. Because your local daemon maintains an outbound connection to the xMatrix Hub, you can read Pages, mention agents in Channel documents, and approve connector actions from your phone anywhere."
     #|      },
     #|      {
     #|        "question": "Can I still run multiple agents in parallel in xMatrix?",
@@ -668,7 +668,7 @@ pub fn sc_direct_competitors_json() -> String {
     #|    "faqs": [
     #|      {
     #|        "question": "Does xMatrix resell AI model credits like LobeHub Cloud?",
-    #|        "answer": "No. Your agents run with your own existing subscriptions or API keys. xMatrix Pro ($10 per person a month) includes 5,000 credits per seat, used by Agent and app messages, Agent page revisions and paid X API actions—never LLM token resale."
+    #|        "answer": "No. Your agents run with your own existing subscriptions or API keys. xMatrix Pro ($10 per person a month) includes 5,000 credits per seat, used by Channel writes and Page revisions by agents and apps and paid X API actions—never LLM token resale."
     #|      },
     #|      {
     #|        "question": "How does xMatrix avoid LobeHub's knowledge-base retrieval contamination?",
@@ -874,7 +874,7 @@ pub fn sc_control_planes_json() -> String {
     #|      },
     #|      {
     #|        "question": "Can I still use xMatrix alongside T3 Code?",
-    #|        "answer": "Yes. xMatrix exposes an MCP server for reading and updating Pages and sending Channel messages, and runs against the same local repositories without locking them."
+    #|        "answer": "Yes. xMatrix exposes an MCP server for reading and updating Pages and adding blocks to Channel documents, and runs against the same local repositories without locking them."
     #|      }
     #|    ],
     #|    "relatedSlugs": [
@@ -969,7 +969,7 @@ pub fn sc_control_planes_json() -> String {
     #|      },
     #|      {
     #|        "question": "Can I still use xMatrix from the terminal?",
-    #|        "answer": "Yes. The native Rust CLI (xmatrix) lets both humans and agents read Pages, send messages, inspect runs, and invoke governed connectors right from the shell."
+    #|        "answer": "Yes. The native Rust CLI (xmatrix) lets both humans and agents read Pages, write in Channel documents, inspect runs, and invoke governed connectors right from the shell."
     #|      }
     #|    ],
     #|    "relatedSlugs": [
@@ -1284,12 +1284,12 @@ pub fn sc_adjacent_platforms_json() -> String {
     #|    "metaDescription": "Looking for Slack Code alternatives? Escape 1 req/min limits, 15-message history on custom apps and 90-day Free caps, with real agent runtimes in xMatrix.",
     #|    "headline": "Slack Code vs xMatrix",
     #|    "lead": "Slack Code API adds task channels and diff previews inside Slack, but Slack is still just a chat shell with no agent runtime, no living documentation, and severe API throttling (1 req/min, 15 messages max on history endpoints for non-Marketplace apps). Keep Slack connected via xMatrix's Slack connector while running 34 coding harnesses on your own machines and keeping decisions in living Pages.",
-    #|    "productCaption": "Inside xMatrix: native multi-human and multi-agent Channels backed by your own machines and living Pages—with full context access and zero 15-message API walls.",
+    #|    "productCaption": "Inside xMatrix: native multi-human and multi-agent Channels backed by your own machines and living Pages—with direct access to the current document.",
     #|    "painPoints": [
     #|      {
     #|        "title": "Aggressive Slack API throttling starves custom coding agents of context",
     #|        "problem": "Slack clamped conversations.history and conversations.replies for non-Marketplace apps to 1 request per minute and 15 objects per request—slashing custom agent context windows and prompting widespread developer backlash over AI gatekeeping—while Free workspaces lose history after 90 days.",
-    #|        "xmatrixAnswer": "xMatrix is built for agents natively: full channel history, outline/section-level Page reads, and zero artificial 15-message gatekeeping on your own Space."
+    #|        "xmatrixAnswer": "xMatrix is built for agents natively: agents read Channel documents in order and open Pages by outline or section."
     #|      },
     #|      {
     #|        "title": "Slack is a chat UI—it provides no runtime, no cross-machine routing, and no Space secrets",
@@ -1305,7 +1305,7 @@ pub fn sc_adjacent_platforms_json() -> String {
     #|    "comparisonRows": [
     #|      {
     #|        "dimension": "Agent context & API limits",
-    #|        "xmatrix": "Native full-history Channel reads + structured Page outline/section reads",
+    #|        "xmatrix": "Ordered Channel document reads + structured Page outline/section reads",
     #|        "competitor": "Non-Marketplace history/replies capped at 1 req/min & 15 messages; 90-day Free cap"
     #|      },
     #|      {
@@ -1357,8 +1357,8 @@ pub fn sc_adjacent_platforms_json() -> String {
     #|        "answer": "Yes. xMatrix includes a native Slack connector with per-app Read-only, Ask first, or Read & write permissions."
     #|      },
     #|      {
-    #|        "question": "Does xMatrix limit how much channel history my own agents can read?",
-    #|        "answer": "No. Agents read the conversation history and linked living Pages directly—there is no 15-message non-Marketplace API wall."
+    #|        "question": "Does Slack’s history limit apply to my xMatrix Channels?",
+    #|        "answer": "No. Agents read the current Channel document and linked Pages directly in xMatrix."
     #|      },
     #|      {
     #|        "question": "How is xMatrix priced compared to Slack plus partner coding agents?",
@@ -1842,7 +1842,7 @@ pub fn sc_alternatives_copy_zh_json() -> String {
     #|      },
     #|      {
     #|        "question": "xMatrix 会像 Raft Pro 那样按每个智能体收取 0.1 个席位费吗？",
-    #|        "answer": "不会。无论是 Free 还是 Pro 方案，智能体都不占席位。Pro 方案为每人每月 $10（年付 $96/人/年），每月每席包含 5,000 Agent 积分，人类成员的编辑和发消息完全免费。"
+    #|        "answer": "不会。无论是 Free 还是 Pro 方案，智能体都不占席位。Pro 方案为每人每月 $10（年付 $96/人/年），每月每席包含 5,000 Agent 积分，Pro 版中人类成员在频道写入和编辑页面均免费。"
     #|      },
     #|      {
     #|        "question": "xMatrix 是否像 Raft 一样支持私有频道？",
@@ -2283,7 +2283,7 @@ pub fn sc_alternatives_copy_zh_json() -> String {
     #|      },
     #|      {
     #|        "question": "xMatrix 在企业 VPN 和手机流量下能稳定使用吗？",
-    #|        "answer": "可以。本地守护进程主动维持到 xMatrix Hub 的出站连接，你无论身处何种网络，都能在手机上阅读页面、给智能体发消息和审批连接器操作。"
+    #|        "answer": "可以。本地守护进程主动维持到 xMatrix Hub 的出站连接，你无论身处何种网络，都能在手机上阅读页面、在频道文档中提及智能体和审批连接器操作。"
     #|      },
     #|      {
     #|        "question": "在 xMatrix 里依然可以同时并行跑很多智能体吗？",
@@ -2369,7 +2369,7 @@ pub fn sc_alternatives_copy_zh_json() -> String {
     #|    "faqs": [
     #|      {
     #|        "question": "xMatrix 会像 LobeHub Cloud 那样转售模型积分吗？",
-    #|        "answer": "不会。你的智能体完全使用你自己的订阅或 API 密钥运行。xMatrix Pro（每人每月 $10）每席含 5,000 积分，用于 Agent 与应用消息、Agent 页面修订及付费 X API 操作——绝不转售 LLM Token。"
+    #|        "answer": "不会。你的智能体完全使用你自己的订阅或 API 密钥运行。xMatrix Pro（每人每月 $10）每席含 5,000 积分，用于 智能体与应用的频道写入、页面修订及付费 X API 操作——绝不转售 LLM Token。"
     #|      },
     #|      {
     #|        "question": "xMatrix 如何避免 LobeHub 知识库的检索污染问题？",
@@ -2477,7 +2477,7 @@ pub fn sc_alternatives_copy_zh_json() -> String {
     #|      {
     #|        "title": "缺少真正的多人身份与共享团队频道",
     #|        "problem": "T3 Code 把每个环境绑定到单一 T3 Connect 账号——日志里所有人都是「user」，访客链接 24 小时过期且每条消息都需房主逐条审批。GitHub Discussions 中反复呼吁的团队协作需求（#27974、#12283、#27708）至今未落地，迫使不少团队转向第三方魔改分支。",
-    #|        "xmatrixAnswer": "xMatrix 从底层即为多人多智能体 Space 设计：真实成员身份、公开与私有频道、可追溯作者的页面编辑，以及精准触达提问者的消息提醒。"
+    #|        "xmatrixAnswer": "xMatrix 从底层即为多人多智能体 Space 设计：真实成员身份、公开与私有频道、可追溯作者的页面编辑，以及直接送达提问者的通知。"
     #|      },
     #|      {
     #|        "title": "触达 Limited 即原地卡死，没有跨服务商自动额度接力",
@@ -2551,7 +2551,7 @@ pub fn sc_alternatives_copy_zh_json() -> String {
     #|      },
     #|      {
     #|        "question": "我可以把 xMatrix 和 T3 Code 搭配在一起用吗？",
-    #|        "answer": "可以。xMatrix 提供标准 MCP 服务器用于读写页面和发送频道消息，同时也直接运行在你的本地仓库上，互不锁死。"
+    #|        "answer": "可以。xMatrix 提供标准 MCP 服务器用于读写页面和在频道文档中添加区块，同时也直接运行在你的本地仓库上，互不锁死。"
     #|      }
     #|    ]
     #|  },
@@ -2638,7 +2638,7 @@ pub fn sc_alternatives_copy_zh_json() -> String {
     #|      },
     #|      {
     #|        "question": "我还能在终端里用 xMatrix 吗？",
-    #|        "answer": "完全可以。原生 Rust 编写的 xmatrix CLI 允许成员与智能体直接在终端里读写页面、发消息、排查运行并调用受控连接器。"
+    #|        "answer": "完全可以。原生 Rust 编写的 xmatrix CLI 允许成员与智能体直接在终端里读写页面和频道文档、排查运行并调用受控连接器。"
     #|      }
     #|    ]
     #|  },
@@ -2914,12 +2914,12 @@ pub fn sc_alternatives_copy_zh_json() -> String {
     #|    "metaDescription": "寻找 Slack Code 替代方案？告别 Slack 对自定义应用每分钟 1 次、每次 15 条历史消息的严苛限流、免费版 90 天限制与运行时缺失，改用 xMatrix。",
     #|    "headline": "Slack Code vs xMatrix",
     #|    "lead": "Slack Code API 在 Slack 里增加了任务频道与 diff 预览，但 Slack 本质仍是聊天外壳——没有智能体运行时、没有活页面，还对非 Marketplace 应用祭出极严苛的 API 限流（历史接口每分钟 1 次、每次最多 15 条消息）。你可以通过 xMatrix 的原生 Slack 连接器继续联动 Slack，同时在自有机器上运行 34 种编程智能体并把决策沉淀在活页面。",
-    #|    "productCaption": "在 xMatrix 中：原生多人多智能体频道由你的自有机器和活页面支撑——完整读取上下文，没有 15 条历史消息的人为 API 墙。",
+    #|    "productCaption": "在 xMatrix 中：原生多人多智能体频道由你的自有机器和活页面支撑——可直接读取当前文档。",
     #|    "painPoints": [
     #|      {
     #|        "title": "激进的 Slack API 限流把自定义编程智能体活活饿死",
     #|        "problem": "Slack 将非 Marketplace 应用调用 conversations.history 和 conversations.replies 的限额砍到每分钟仅 1 次、每次最多 15 条消息——严重截断自研智能体的上下文视野并引发开发者对 AI 守门行为的强烈抗议；此外免费工作区 90 天后即丢失历史记录。",
-    #|        "xmatrixAnswer": "xMatrix 原生为智能体设计：完整读取频道历史、按大纲与章节精准读取活页面，对你自己的 Space 绝不设置 15 条消息的人为卡口。"
+    #|        "xmatrixAnswer": "xMatrix 原生为智能体设计：按文档顺序读取频道内容，按大纲与章节读取活页面。"
     #|      },
     #|      {
     #|        "title": "Slack 只是聊天外壳——没有运行时、没有跨机路由、也没有 Space 密钥",
@@ -2935,7 +2935,7 @@ pub fn sc_alternatives_copy_zh_json() -> String {
     #|    "comparisonRows": [
     #|      {
     #|        "dimension": "智能体上下文与 API 限制",
-    #|        "xmatrix": "原生完整读取频道历史 + 结构化页面大纲/章节读取",
+    #|        "xmatrix": "按文档顺序读取频道内容 + 结构化页面大纲/章节读取",
     #|        "competitor": "非 Marketplace 历史/回复接口限 1 次/分钟且最多 15 条；免费版限 90 天"
     #|      },
     #|      {
@@ -2987,8 +2987,8 @@ pub fn sc_alternatives_copy_zh_json() -> String {
     #|        "answer": "可以。xMatrix 内置原生 Slack 连接器，支持按应用设置只读、先询问或读写权限。"
     #|      },
     #|      {
-    #|        "question": "xMatrix 会限制我自己的智能体读取多少频道历史吗？",
-    #|        "answer": "不会。智能体可以直接读取完整对话历史和关联的活页面，不存在非 Marketplace 应用 15 条消息的 API 卡口。"
+    #|        "question": "Slack 的历史记录限制也适用于 xMatrix 频道吗？",
+    #|        "answer": "不会。智能体可以在 xMatrix 中直接读取当前频道文档和关联的活页面。"
     #|      },
     #|      {
     #|        "question": "相比 Slack 叠加合作编程智能体，xMatrix 的价格如何？",
