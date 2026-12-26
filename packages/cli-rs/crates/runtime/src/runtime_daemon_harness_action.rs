@@ -21,7 +21,7 @@ use crate::runtime_daemon_harness_inventory::{
     read_latest_version, resolve_launcher, resolve_recipe_program, resolve_recipe_program_checked,
 };
 use crate::runtime_daemon_harness_policy::{
-    HarnessPolicy, daemon_runs_updates, schedules_updates, set_json_control,
+    HarnessPolicy, daemon_runs_updates, policy_switch, set_json_control,
 };
 
 /// Mirrors `HARNESS_ACTION_TIMEOUT_MS` in the protocol package.
@@ -486,8 +486,9 @@ async fn set_auto_update(preset: &AgentPreset, enabled: bool) -> HarnessActionRe
     else {
         return result(&preset.id, action, HarnessActionStatus::Unsupported);
     };
-    // The daemon's own schedule is a mechanism; so are launch-time switches.
-    let mut applied = schedules_updates(management);
+    // The daemon's own schedule is a mechanism; so is an update recipe with no
+    // native control, and so are launch-time switches.
+    let mut applied = policy_switch(management);
     let mut notes = Vec::new();
     let mut failed = false;
     let mut exit_code = None;
@@ -1349,7 +1350,7 @@ async fn apply_release(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use xmatrix_test_support::TempDir;
+    use xmatrix_test_support::{EnvGuard, TempDir};
 
     #[test]
     fn quota_grants_tail_buffer_locks_fences_and_platform_contracts() {
@@ -1619,8 +1620,17 @@ mod tests {
             assert_eq!(r.status, HarnessActionStatus::Unsupported, "{preset}");
             assert!(r.exit_code.is_none() && r.output_tail.is_none());
         }
+        let policy_dir = TempDir::new("cursor-auto-update-policy");
+        let _env = EnvGuard::new().set("XMATRIX_CONFIG_DIR", policy_dir.path());
         assert_eq!(
             set_auto_update(agent_preset_by_id("cursor").unwrap(), false)
+                .await
+                .status,
+            HarnessActionStatus::Succeeded
+        );
+        assert_eq!(HarnessPolicy::load().auto_update("cursor"), Some(false));
+        assert_eq!(
+            set_auto_update(agent_preset_by_id("amp").unwrap(), true)
                 .await
                 .status,
             HarnessActionStatus::Unsupported
