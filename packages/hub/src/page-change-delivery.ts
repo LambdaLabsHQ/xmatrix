@@ -403,13 +403,25 @@ export async function deliverPageEditToLinkedAgents(
   const wokenInstanceIds = new Set<string>();
   let notifiedConversations = 0;
 
-  await withPostgresMessageRequestScope(env, async (scope) => {
-    await Promise.all(activeConversationIds.map(async (conversationId) => {
+  const conversationAudience = await withPostgresMessageRequestScope(env, async (scope) => {
+    const entries = await Promise.all(activeConversationIds.map(async (conversationId) => {
       const [presence, audience] = await Promise.all([
         postgresMessageLiveAgentPresence(env, conversationId, scope).catch(() => undefined),
         postgresMessageLiveAudience(env, conversationId, scope).catch(() => undefined),
       ]);
-      if (!presence) return;
+      return [conversationId, { presence, audience }] as const;
+    }));
+    return new Map(entries);
+  }).catch(() => new Map<string, {
+    presence: Awaited<ReturnType<typeof postgresMessageLiveAgentPresence>> | undefined;
+    audience: Awaited<ReturnType<typeof postgresMessageLiveAudience>> | undefined;
+  }>());
+
+  await Promise.all(activeConversationIds.map(async (conversationId) => {
+    const loaded = conversationAudience.get(conversationId);
+    const presence = loaded?.presence;
+    const audience = loaded?.audience;
+    if (!presence) return;
 
       // Fail-closed: if this conversation came from `sourceConversationIds` rather than
       // an already-authorized `page_links` entry, verify the actor can read the conversation.
@@ -500,8 +512,6 @@ export async function deliverPageEditToLinkedAgents(
               recipientNotifications: [],
               instanceOwnerUserIds: audience.instanceOwnerUserIds,
             },
-            undefined,
-            { scope },
           ).catch(() => undefined);
 
           if (!delivery) return [];
@@ -540,8 +550,7 @@ export async function deliverPageEditToLinkedAgents(
       if (convNotified) {
         notifiedConversations += 1;
       }
-    }));
-  }).catch(() => undefined);
+    })).catch(() => undefined);
 
   const dispatchedSummons: string[] = [];
   if (input.principal.kind === "user" && analysis.addedSummons.length > 0) {
