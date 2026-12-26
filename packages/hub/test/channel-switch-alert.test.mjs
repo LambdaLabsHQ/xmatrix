@@ -317,3 +317,41 @@ test("coalesces out-of-order waiting arriving after visible from one switch with
   assert.equal(lateDuringIncident.alert, undefined);
   assert.equal(lateDuringIncident.state.incident?.slowCount, 4);
 });
+
+test("coalesces out-of-order waiting stamped earlier than visible across Workers and skewed in-order visible", () => {
+  // Reproduces the 2026-12-26 08:50:47 + 08:55:33 desktop_app/preload false stall_burst:
+  // Switch #1 stamped waiting(1002) at Worker A (T) and visible(1864) at Worker B (T+862),
+  // but visible(1864) won the RPC race to the DO before waiting(1002) arrived (nowMs - prev.atMs = -862).
+  let state = createChannelSwitchAlertState("desktop_app", "preload");
+  const observe = (nowMs, elapsedMs, waiting) => {
+    const step = recordChannelSwitchAlertSample(state, baseSample({
+      device: "desktop_app", cache: "preload", appVersion: "5.1.61-beta.2", hubVersion: "5.1.61-beta.3",
+      nowMs, elapsedMs, waiting, userHash: "u-desktop",
+    }));
+    state = step.state;
+    return step;
+  };
+
+  assert.equal(observe(100_862, 1_864, false).alert, undefined);
+  const earlierStampedWaiting = observe(100_000, 1_002, true);
+  assert.equal(earlierStampedWaiting.alert, undefined);
+  assert.equal(earlierStampedWaiting.state.samples.length, 1);
+
+  // Switch #2 arrives 4m46s later: only 2 distinct slow switches in 15m -> must NOT open stall_burst.
+  const secondWaiting = observe(386_000, 1_001, true);
+  assert.equal(secondWaiting.alert, undefined);
+  assert.equal(secondWaiting.state.incident, null);
+  assert.equal(secondWaiting.state.samples.length, 2);
+
+  // Cross-isolate clock skew where in-order visible arrives with a slightly earlier Worker clock than waiting.
+  const skewedVisible = observe(385_950, 1_592, false);
+  assert.equal(skewedVisible.alert, undefined);
+  assert.equal(skewedVisible.state.incident, null);
+  assert.equal(skewedVisible.state.samples.length, 2);
+
+  // A genuine third distinct slow switch in the same 15m window MUST still open stall_burst.
+  const thirdSlow = observe(400_000, 1_650, false);
+  assert.equal(thirdSlow.alert?.kind, "opened");
+  assert.equal(thirdSlow.alert?.reason, "stall_burst");
+  assert.equal(thirdSlow.alert?.slowCount, 3);
+});

@@ -20,6 +20,7 @@ import {
   applyChannelOpenBundleToCaches,
   hydrateMissingWindowLayoutDeps,
   needsMoreOpeningRows,
+  prefetchMissingLinkedPageDocuments,
   prefetchMissingPageEditSnapshots,
   seedEmptyConversationMemory,
   seedBundledPageEdits,
@@ -30,7 +31,7 @@ import {
   canPrefetchInBackground,
   resolveChannelWarmupBudget,
 } from "./mobile-dock-policy";
-import { hasOpeningContext, openingTailEdits } from "./channel-opening-context";
+import { hasOpeningContext, openingInlineLinkedPageIds, openingTailEdits } from "./channel-opening-context";
 import {
   fetchChannelHistory,
   fetchChannelHistoryTailsBatch,
@@ -303,15 +304,27 @@ export function useChannelHistoryWarmup(input: Pick<ChannelHistoryReadContext, "
               // index. Complete missing bases in this same lane, never by
               // fetching the entire opening window again.
               const held = historyBook.get(task.id);
-              if (held && !held.provisional && held.contentRevision !== undefined && held.contentRevision === bundlePage.contentRevision
-                && bundlePage.openBundle?.pageEdits?.spaceId === task.spaceId) {
-                await prefetchMissingPageEditSnapshots(
-                  queryClient, userId, task.spaceId, queue.token,
-                  openingTailEdits(queryClient, userId, task.id, held, openingContext), signal,
-                  () => canPrefetchInBackground() && navigator.onLine !== false && isListed(task.id, task.spaceId)
-                    && selectedChannelIdRef.current !== task.id && historyBook.get(task.id) === held
-                    && !historyBook.hasLocalChanges(task.id) && !isCachedHistoryStaleForChannel(held, getCatalogChannel(task.id)),
+              const keepWarmingHeld = () =>
+                canPrefetchInBackground() && navigator.onLine !== false && isListed(task.id, task.spaceId)
+                && selectedChannelIdRef.current !== task.id && historyBook.get(task.id) === held
+                && !historyBook.hasLocalChanges(task.id) && !isCachedHistoryStaleForChannel(held, getCatalogChannel(task.id));
+              if (held && !held.provisional && held.contentRevision !== undefined && held.contentRevision === bundlePage.contentRevision) {
+                const linkedPageIds = openingInlineLinkedPageIds(
+                  queryClient, userId, bundlePage.openBundle?.spaceId ?? task.spaceId, task.id, held, openingContext,
                 );
+                if (linkedPageIds.length > 0) {
+                  await prefetchMissingLinkedPageDocuments(
+                    queryClient, userId, bundlePage.openBundle?.spaceId ?? task.spaceId, queue.token,
+                    linkedPageIds, signal, keepWarmingHeld,
+                  );
+                }
+                if (bundlePage.openBundle?.pageEdits?.spaceId === task.spaceId) {
+                  await prefetchMissingPageEditSnapshots(
+                    queryClient, userId, task.spaceId, queue.token,
+                    openingTailEdits(queryClient, userId, task.id, held, openingContext), signal,
+                    keepWarmingHeld,
+                  );
+                }
               }
               if (signal.aborted) return;
             }
