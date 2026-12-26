@@ -596,6 +596,7 @@ export async function updateCrossSourceDocumentComment(
       const publish = await db.transaction(
         { requestId, operation: "document.comment.delete", placement },
         async tx => {
+          await requireDocumentMutationInTx(tx, spaceId, channelId, actor.principal);
           const locked = await readChannelDocumentCommentInTx(tx, {
             spaceId, channelId, commentId, forUpdate: true,
           });

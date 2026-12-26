@@ -5,6 +5,7 @@ import {
   parseChannelDocumentCommentPayload, createCommentTransform,
 } from "@xmatrix/protocol";
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
+import { lockChannelLifecycle } from "./channel-capability-policy.js";
 import { databaseRequestContext } from "./context.js";
 import type { PreparedPostgresMessageRecord } from "./message-control.js";
 import { MessageAuthorityError } from "./message-authority-error.js";
@@ -125,6 +126,7 @@ export async function updateInlineCommentAnchorMessage(
     "message.comment_reanchor_update",
     input.spaceId,
     async (tx) => {
+    await lockChannelLifecycle(tx, { channelId: input.channelId, capability: "message_active_command" });
     const locked = (await tx.query<QueryResultRow & {
       entity_version: string | number;
       timeline_sequence: string | number;

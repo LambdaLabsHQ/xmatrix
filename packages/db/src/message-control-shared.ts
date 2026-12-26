@@ -816,10 +816,13 @@ export async function requireBlockHomeWriteCapability(
   return homeContainerId;
 }
 
+export type MutableChannelLockCapability = "message_active_command" | "runtime_new_work";
+
 async function requireMutableChannelGrant(
   transaction: DatabaseTransaction,
   input: { spaceId: string; channelId: string; principal: MessagePrincipal },
   lock: boolean,
+  channelCapability: MutableChannelLockCapability = "message_active_command",
 ): Promise<ChannelCapabilityGrant> {
   // Admission at the HTTP boundary precedes content preparation and may be
   // stale by the time a writer acquires its locks. Fence the exact execution
@@ -830,7 +833,8 @@ async function requireMutableChannelGrant(
       agentId: input.principal.id, runProof: input.principal.writeProof, capability: "message_active_command" });
   }
   return messageChannelCapability(transaction, input,
-    lock ? "message_active_command" : "message_active_command_preflight");
+    !lock ? "message_active_command_preflight"
+      : input.principal.kind === "user" ? channelCapability : "message_active_command");
 }
 
 function makeSpaceAdminChecker(
@@ -875,8 +879,9 @@ export async function mutableMessage(
   access: MessageMutationAccess,
   includeDeleted = false,
   loadDocument = false,
+  channelCapability?: MutableChannelLockCapability,
 ): Promise<MutableMessageRow> {
-  const channel = await requireMutableChannelGrant(transaction, input, lock);
+  const channel = await requireMutableChannelGrant(transaction, input, lock, channelCapability);
   const stored = await queryOne<MutableMessageRow>(
     transaction,
     lock ? "message_mutation_candidate_lock_v1" : loadDocument ? "message_mutation_document_read_v1" : includeDeleted
@@ -909,10 +914,11 @@ export async function mutableMessagesBatch(
     principal: MessagePrincipal;
   },
   lock: boolean,
+  channelCapability?: MutableChannelLockCapability,
 ): Promise<Map<string, MutableMessageRow>> {
   const out = new Map<string, MutableMessageRow>();
   if (input.entries.length === 0) return out;
-  const channel = await requireMutableChannelGrant(transaction, input, lock);
+  const channel = await requireMutableChannelGrant(transaction, input, lock, channelCapability);
   const sortedIds = [...new Set(input.entries.map((entry) => entry.messageId))]
     .sort((left, right) => left.localeCompare(right));
   const rows = await queryRows<MutableMessageRow>(
@@ -1474,12 +1480,15 @@ export class PostgresMessageRepositoryCore {
   protected mutateMessage(mutation: MessageMutation, operation: string, commandKind: string,
     access: MessageMutationAccess,
     apply: (transaction: DatabaseTransaction, candidate: MutableMessageRow) => Promise<Record<string, unknown>>,
+    channelCapability?: MutableChannelLockCapability,
   ): Promise<Record<string, unknown>> {
     const { requestId, spaceId, channelId, messageId, principal, commandId, requestDigest } = mutation;
     return this.retryInSpace(requestId, operation, spaceId, async (transaction) => {
       const replay = await mutationReplay(transaction, { spaceId, commandId, commandKind, requestDigest });
       if (replay) return replay;
-      const candidate = await mutableMessage(transaction, { spaceId, channelId, messageId, principal }, true, access);
+      const candidate = await mutableMessage(
+        transaction, { spaceId, channelId, messageId, principal }, true, access, false, false, channelCapability,
+      );
       if (Number(candidate.entity_version) !== mutation.expectedVersion) throw msgErr(
         "message_version_conflict", 409, "Block version changed",
       );
