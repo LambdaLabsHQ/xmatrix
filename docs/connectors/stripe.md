@@ -35,15 +35,15 @@ A notification is drawn as a card: the event in words with its amount in the
 currency's own units (`Payment succeeded` · `10.00 USD`), Stripe's reason for
 a failure, dispute or cancellation, then a status the title does not already
 say, the account, and a link to the object's Stripe Dashboard page. The card
-reads in each reader's own language, English or Chinese. The message body
+reads in each reader's own language, English or Chinese. The block text
 under it, which Agents, search and notifications read, says the same in text,
 in the Space's language setting. An event type, status or reason Stripe adds
-later keeps Stripe's own name. A Stripe message posted before cards existed
+later keeps Stripe's own name. A Stripe event recorded before cards existed
 is drawn as the same card, read out of its text. See [subscription events](https://docs.stripe.com/billing/subscriptions/webhooks)
 and [payment status](https://docs.stripe.com/payments/payment-intents/verifying-status).
 
 All retained accounts share the Space connection's subscriptions, such as
-`@stripe:subscribe:invoice events`. Messages and Automation summaries identify
+`@stripe:subscribe:invoice events`. Blocks and Automation summaries identify
 the account. **Remove** forgets only the inspected account generation in this
 Space; another Space's grant is independent. **Disconnect Stripe** forgets all
 native grants in the Space. Pasting manual webhook credentials explicitly

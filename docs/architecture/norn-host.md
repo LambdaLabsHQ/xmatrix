@@ -563,7 +563,7 @@ person at the moment it is done
 It is two requests, and the host holds both (`app:x`):
 
 ```norn
-let ready = X.prepareVideo("@acme", "<message id>/<attachment id>", "Stop pasting API keys.")->wait?
+let ready = X.prepareVideo("@acme", "<block id>/<attachment id>", "Stop pasting API keys.")->wait?
 after(2026-11-24T01:00Z)->wait
 X.publish(ready)->wait
 ```
