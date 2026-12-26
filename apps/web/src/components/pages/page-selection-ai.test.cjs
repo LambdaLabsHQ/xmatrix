@@ -17,10 +17,13 @@ const {
   applySelectionAiResult,
   buildPageSelectionAiTurnRequest,
   captureSelectionAiDraft,
+  completionStateForDoneStopReason,
+  computeSelectionAiPopoverPlacement,
   defaultTranslateTarget,
+  isSelectionAiWritable,
   resolveSelectionAiTargetRange,
 } = require("./page-selection-ai-model");
-const { DocAiClientError, parseDocAiTurnSseChunk } = require("../../lib/doc-ai/doc-ai-sse");
+const { consumeDocAiTurnResponse, DocAiClientError, parseDocAiTurnSseChunk } = require("../../lib/doc-ai/doc-ai-sse");
 const { SelectionToolbarPopover } = require("../ui/selection-toolbar-popover");
 
 const ANCHOR = { left: 20, top: 40, bottom: 60, viewportTop: 120 };
@@ -229,7 +232,7 @@ test("buildPageSelectionAiTurnRequest sets billed doc_edit contract and auto-sel
   });
 });
 
-test("DocAiClientError and SSE parser handle chunked frames and 402 upgrade signaling", () => {
+test("DocAiClientError, SSE completeness gate, and writable predicate block partial/stopped/truncated writes", async () => {
   const err = new DocAiClientError("ai_credits_exhausted", 402, "No credits", false);
   assert.equal(err.requiresBusinessUpgrade, true);
   assert.equal(new DocAiClientError("rate_limited", 429, "Slow down", true).requiresBusinessUpgrade, false);
@@ -244,6 +247,33 @@ test("DocAiClientError and SSE parser handle chunked frames and 402 upgrade sign
     { type: "delta", text: "Hello" },
     { type: "done", requestId: "r1" },
   ]);
+
+  // Premature EOF after start + delta with NO done event must throw stream_incomplete.
+  const truncatedStream = new Response(
+    new ReadableStream({
+      start(controller) {
+        const enc = new TextEncoder();
+        controller.enqueue(enc.encode('event: start\ndata: {"type":"start","requestId":"r1"}\n\n'));
+        controller.enqueue(enc.encode('event: delta\ndata: {"type":"delta","text":"Half sentence"}\n\n'));
+        controller.close();
+      },
+    }),
+    { status: 200, headers: { "content-type": "text/event-stream" } },
+  );
+  await assert.rejects(
+    () => consumeDocAiTurnResponse(truncatedStream, () => {}),
+    (caught) => caught instanceof DocAiClientError && caught.code === "stream_incomplete",
+  );
+
+  // Only done + stopReason === "end_turn" with intact anchor allows writing to the Page.
+  assert.equal(completionStateForDoneStopReason("end_turn"), "completed");
+  assert.equal(completionStateForDoneStopReason("max_tokens"), "truncated_max_tokens");
+  assert.equal(completionStateForDoneStopReason("budget_cap"), "truncated_budget_cap");
+  assert.equal(isSelectionAiWritable({ completion: "completed", output: "Full rewrite.", selectionChanged: false }), true);
+  for (const blocked of ["idle", "streaming", "stopped", "truncated_max_tokens", "truncated_budget_cap", "incomplete_stream", "error"]) {
+    assert.equal(isSelectionAiWritable({ completion: blocked, output: "Partial text", selectionChanged: false }), false);
+  }
+  assert.equal(isSelectionAiWritable({ completion: "completed", output: "Full rewrite.", selectionChanged: true }), false);
 });
 
 test("SelectionToolbarPopover renders secondary AI action alongside Comment on desktop and mobile", () => {
@@ -259,5 +289,43 @@ test("SelectionToolbarPopover renders secondary AI action alongside Comment on d
     assert.match(html, /data-action="page-selection-ai"/u);
     assert.match(html, />AI</u);
     assert.match(html, />Comment</u);
+  }
+});
+
+test("computeSelectionAiPopoverPlacement keeps Close and action buttons inside visible viewport for short/long results on desktop and mobile", () => {
+  // Desktop: 2nd paragraph near top of page (selection at y=150..174), short AND long results place BELOW top header (never negative).
+  for (const height of [240, 440, 900]) {
+    const pos = computeSelectionAiPopoverPlacement({
+      selection: { left: 180, top: 150, bottom: 174 },
+      popoverWidth: 448,
+      popoverHeight: height,
+      viewportWidth: 1280,
+      viewportHeight: 800,
+      safeTop: 72,
+      safeBottom: 788,
+    });
+    assert.ok(pos.top >= 72, `expected desktop top >= 72 for height=${height}, got ${pos.top}`);
+    assert.ok(pos.top + Math.min(height, pos.maxHeight) <= 788);
+    assert.ok(pos.left >= 8 && pos.left + 448 <= 1272);
+  }
+
+  // Mobile (390x667): top-of-doc selection, long preview, AND scrolled selection off top -> strictly inside [safeTop, safeBottom].
+  for (const selection of [
+    { left: 260, top: 120, bottom: 144 },
+    { left: 20, top: -120, bottom: -96 },
+    { left: 20, top: 580, bottom: 604 },
+  ]) {
+    const pos = computeSelectionAiPopoverPlacement({
+      selection,
+      popoverWidth: 374,
+      popoverHeight: 520,
+      viewportWidth: 390,
+      viewportHeight: 667,
+      safeTop: 72,
+      safeBottom: 655,
+    });
+    assert.ok(pos.top >= 72, `expected mobile top >= 72, got ${pos.top}`);
+    assert.ok(pos.top + Math.min(520, pos.maxHeight) <= 655);
+    assert.ok(pos.left >= 8 && pos.left + 374 <= 382);
   }
 });

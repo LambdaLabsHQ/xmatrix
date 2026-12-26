@@ -140,6 +140,7 @@ import {
 import {
   applySelectionAiResult,
   captureSelectionAiDraft,
+  resolveSelectionAiTargetRange,
   type PageSelectionAiDraft,
 } from "./page-selection-ai-model";
 import { PageSelectionAiPopover } from "./page-selection-ai-popover";
@@ -1667,7 +1668,20 @@ export function PageEditor(props: PageEditorProps) {
       {selectionAiDraft && canEdit && effectiveDocAiSpaceId && effectiveDocAiToken && (
         <PageSelectionAiPopover
           draft={selectionAiDraft}
-          containerWidth={frame.current?.clientWidth ?? 0}
+          editorFrameRef={frame}
+          readSelectionViewportRect={() => {
+            const editor = view.current;
+            if (!editor || editor.isDestroyed) return null;
+            const resolved = resolveSelectionAiTargetRange(editor.state, selectionAiDraft, session.fragment);
+            const from = resolved?.from ?? Math.min(selectionAiDraft.from, editor.state.doc.content.size);
+            const to = resolved?.to ?? Math.min(selectionAiDraft.to, editor.state.doc.content.size);
+            const start = readEditorSelectionViewportCoords(editor, from);
+            const end = readEditorSelectionViewportCoords(editor, to);
+            if (!start && !end) return null;
+            const top = start && end ? Math.min(start.top, end.top) : (start ?? end)!.top;
+            const bottom = start && end ? Math.max(start.bottom, end.bottom) : (start ?? end)!.bottom;
+            return { left: (start ?? end)!.left, top, bottom };
+          }}
           spaceId={effectiveDocAiSpaceId}
           pageId={session.pageId ?? null}
           token={effectiveDocAiToken}

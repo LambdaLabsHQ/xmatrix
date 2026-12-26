@@ -43,6 +43,98 @@ export const PAGE_SELECTION_AI_PRESETS: readonly PageSelectionAiPreset[] = [
 
 export type PageSelectionAiApplyMode = "replace" | "insert_below";
 
+export type PageSelectionAiCompletionState =
+  | "idle"
+  | "streaming"
+  | "completed"
+  | "stopped"
+  | "truncated_max_tokens"
+  | "truncated_budget_cap"
+  | "incomplete_stream"
+  | "error";
+
+export function completionStateForDoneStopReason(stopReason: string): PageSelectionAiCompletionState {
+  if (stopReason === "end_turn") return "completed";
+  if (stopReason === "max_tokens") return "truncated_max_tokens";
+  if (stopReason === "budget_cap") return "truncated_budget_cap";
+  return "incomplete_stream";
+}
+
+/**
+ * Only a verified `done` event with `stopReason === "end_turn"`, non-empty
+ * output, and an intact selection anchor may mutate the Page document.
+ */
+export interface SelectionAiViewportRect {
+  readonly left: number;
+  readonly top: number;
+  readonly bottom: number;
+}
+
+export interface SelectionAiPopoverPlacement {
+  readonly left: number;
+  readonly top: number;
+  readonly maxHeight: number;
+  readonly placement: "below" | "above" | "clamped";
+}
+
+/**
+ * Pure viewport placement for the inline selection AI preview card.
+ * Prefers placing below the highlighted passage (so growing previews never
+ * expand upward behind the sticky Page header), flips above only when it fits
+ * completely below `safeTop`, and clamps strictly inside `[safeTop, safeBottom]`
+ * with a bounded `maxHeight` so Close and action buttons always remain visible.
+ */
+export function computeSelectionAiPopoverPlacement(input: {
+  readonly selection: SelectionAiViewportRect;
+  readonly popoverWidth: number;
+  readonly popoverHeight: number;
+  readonly viewportWidth: number;
+  readonly viewportHeight: number;
+  readonly safeTop?: number;
+  readonly safeBottom?: number;
+  readonly margin?: number;
+  readonly gap?: number;
+}): SelectionAiPopoverPlacement {
+  const margin = input.margin ?? 8;
+  const gap = input.gap ?? 8;
+  const safeTop = Math.max(margin, input.safeTop ?? 64);
+  const safeBottom = Math.max(safeTop + 160, input.safeBottom ?? (input.viewportHeight - margin));
+  const availableHeight = Math.max(160, safeBottom - safeTop);
+  const effectiveHeight = Math.min(Math.max(1, input.popoverHeight), availableHeight);
+  const effectiveWidth = Math.min(Math.max(1, input.popoverWidth), Math.max(1, input.viewportWidth - margin * 2));
+
+  const left = Math.max(margin, Math.min(input.selection.left, input.viewportWidth - effectiveWidth - margin));
+
+  const belowTop = input.selection.bottom + gap;
+  if (belowTop >= safeTop && belowTop + effectiveHeight <= safeBottom) {
+    return { left, top: belowTop, maxHeight: availableHeight, placement: "below" };
+  }
+
+  const aboveTop = input.selection.top - gap - effectiveHeight;
+  if (aboveTop >= safeTop && aboveTop + effectiveHeight <= safeBottom) {
+    return { left, top: aboveTop, maxHeight: availableHeight, placement: "above" };
+  }
+
+  // Neither side fits cleanly at its natural anchor: clamp strictly within [safeTop, safeBottom - effectiveHeight].
+  const spaceBelow = safeBottom - Math.max(safeTop, input.selection.bottom + gap);
+  const spaceAbove = Math.min(safeBottom, input.selection.top - gap) - safeTop;
+  const preferredTop = spaceBelow >= spaceAbove ? belowTop : aboveTop;
+  const clampedTop = Math.max(safeTop, Math.min(preferredTop, safeBottom - effectiveHeight));
+  return { left, top: clampedTop, maxHeight: availableHeight, placement: "clamped" };
+}
+
+export function isSelectionAiWritable(input: {
+  readonly completion: PageSelectionAiCompletionState;
+  readonly output: string;
+  readonly selectionChanged: boolean;
+}): boolean {
+  return (
+    input.completion === "completed"
+    && input.output.trim().length > 0
+    && !input.selectionChanged
+  );
+}
+
 export type PageSelectionAiApplyResult =
   | { readonly ok: true; readonly tr: Transaction }
   | { readonly ok: false; readonly reason: "empty_result" | "selection_changed" };

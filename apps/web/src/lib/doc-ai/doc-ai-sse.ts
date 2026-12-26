@@ -89,17 +89,32 @@ export async function consumeDocAiTurnResponse(
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
+  let sawTerminalEvent = false;
+  const emit = (event: DocAiTurnEvent) => {
+    if (event.type === "done" || event.type === "error") {
+      sawTerminalEvent = true;
+    }
+    onEvent(event);
+  };
   try {
     while (true) {
       const { value, done } = await reader.read();
       if (done) break;
       buffer += decoder.decode(value, { stream: true }).replace(/\r\n/gu, "\n");
-      buffer = parseDocAiTurnSseChunk(buffer, onEvent);
+      buffer = parseDocAiTurnSseChunk(buffer, emit);
     }
     if (buffer.trim()) {
-      parseDocAiTurnSseChunk(`${buffer}\n\n`, onEvent);
+      parseDocAiTurnSseChunk(`${buffer}\n\n`, emit);
     }
   } finally {
     reader.releaseLock();
+  }
+  if (!sawTerminalEvent) {
+    throw new DocAiClientError(
+      "stream_incomplete",
+      502,
+      "Document AI stream ended unexpectedly before completion",
+      true,
+    );
   }
 }
