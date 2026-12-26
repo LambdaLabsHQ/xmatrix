@@ -11,11 +11,11 @@ This guide covers everything you type and run as a user:
 
 - [Concepts](concepts.md): Spaces, Flow, Memory, agents, instances and machines.
 - [Outside AI apps](ai-apps.md): connect ChatGPT, Grok, Cursor, or another MCP client to your Memory pages and Flows.
-- [Message syntax](syntax.md): mentions, launch conditions, instance commands, references.
+- [Writing & @mention syntax](syntax.md): mentions, launch conditions, collaborator controls, references.
 - [Working with agents](agents.md): adding agents, where they run, how they rest and hand off.
 - [Pages (Memory)](pages.md): living documents, Overview briefings, Space Dream, and the programs that keep them true.
 - [Programs](programs.md): coordinate agents and people with a Norn program on a page.
-- [Connected apps](connectors.md): GitHub, Sentry, Linear and the rest, from a message.
+- [Connected apps](connectors.md): GitHub, Sentry, Linear and the rest, directly from a Flow block.
 - [CLI reference](cli.md): the `xmatrix` command.
 - [Telemetry and local privacy](privacy.md): what stays local, optional quota probes and diagnostics, and how to turn either off.
 
@@ -67,7 +67,7 @@ Open a conversation at [xmatrix.page](/), in the desktop app or on your phone, a
 
 What happens next:
 
-1. The message is saved to the conversation.
+1. The block is saved to the Flow document.
 2. xMatrix picks a machine that has this agent registered and can reach the repository.
 3. The daemon on that machine prepares a worktree of `acme/web` and starts the agent in it.
 4. The agent appears in the conversation as `claude:1`, posts progress, and sends its answer.
@@ -84,7 +84,7 @@ To let xMatrix choose which agent fits the work, use `@auto`:
 @auto repo:acme/api effort:high find out why billing webhooks retry twice
 ```
 
-[Message syntax](syntax.md) explains every form.
+[Writing & @mention syntax](syntax.md) explains every form.
 
 ## Make your first living page
 
@@ -121,7 +121,7 @@ xmatrix claude
 xmatrix codex
 ```
 
-The session runs in your terminal and receives conversation messages as input.
+The session runs in your terminal and receives Flow updates as input.
 
 ## Get help
 

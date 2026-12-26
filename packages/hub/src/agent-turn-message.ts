@@ -220,8 +220,8 @@ function formatInlineCommentPlacement(
     : `a reply in inline comment ${commentHandle}`;
   const historyHint = comment.targetBlock
     ? ""
-    : ` Check \`xmatrix channel history ${message.channelId} --order position\` if you need surrounding context.`;
-  return `[xMatrix document placement] This message${version} is ${kind} on block ${targetHandle}${quotePart}. ` +
+    : ` Check \`xmatrix channel doc read ${message.channelId}\` (or \`xmatrix channel history ${message.channelId} --order position\`) if you need surrounding context.`;
+  return `[xMatrix document placement] This block${version} is ${kind} on block ${targetHandle}${quotePart}. ` +
     `ALWAYS reply inside the original comment thread using \`⟦doc comment reply:${comment.commentId}⟧\`, even when you also edit the main body or resolve it. ` +
     "Never leave an inline comment unanswered or dump its answer into an unrelated passage or the Channel tail (`⟦doc append⟧`):\n" +
     `- Comment reply (required): \`⟦doc comment reply:${comment.commentId}⟧\` — answer directly, or briefly state what changed when you edited the body. If you changed the body, include a link to the changed location such as \`[label](#doc:${comment.targetMessageId})\` (or \`#doc:<newBlockId>\` for a newly inserted block, \`#section:<slug>\`, or \`page:<id>#<section>\`); omit the link when only answering inside the comment.\n` +
@@ -250,7 +250,7 @@ function documentPlacement(message: ChannelMessage, reader: AgentTurnReader): st
     : message.messageId;
   const place = `For new material here use \`⟦doc ${anchor}:${anchorTarget}⟧\`. Use \`append\` only for independent new material.`;
   if (!edited) {
-    return `\n\n[xMatrix document placement] ${place} Keep responses to new turns at this frontier (or \`append\` at the tail if newer messages already follow it); do not back-patch new progress into an older block above newer turns. If this turn invalidates or supersedes your own earlier conclusion block, rewrite that block in place (\`patch:<id>\`/\`edit:<id>\`) or delete it (\`delete:<id>\`) so readers never see conflicting conclusions.`;
+    return `\n\n[xMatrix document placement] ${place} Keep responses to new turns at this frontier (or \`append\` at the tail if newer blocks already follow it); do not back-patch new progress into an older block above newer turns. If this turn invalidates or supersedes your own earlier conclusion block, rewrite that block in place (\`patch:<id>\`/\`edit:<id>\`) or delete it (\`delete:<id>\`) so readers never see conflicting conclusions.`;
   }
   const lines: string[] = [];
   let downstreamCount = 0;
@@ -317,7 +317,7 @@ function documentPlacement(message: ChannelMessage, reader: AgentTurnReader): st
     "Use `patch:<id>` or `edit:<id>` on affected passages only. Preserve the author's wording unless asked to revise it. " +
     "Skip content already covered, including writes awaiting receipts. " +
     "Keep unrelated blocks intact. Rewrite outdated passages in place to reflect current facts, or delete blocks that are completely obsolete. " +
-    `${place} ${check} \`xmatrix channel history ${message.channelId} --order position\`.`);
+    `${place} ${check} \`xmatrix channel doc read ${message.channelId}\` (or \`xmatrix channel history ${message.channelId} --order position\`).`);
   return "\n\n" + lines.join("\n");
 }
 

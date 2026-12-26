@@ -51,7 +51,7 @@ A section edit rewrites that section and leaves the rest of the page as it is, i
 
 `xmatrix page read <page-id> --since <revision>` prints only what changed after a revision, and `xmatrix page history <page-id>` lists the revisions.
 
-To see who wrote a passage in the app, rest the pointer on its paragraph: the margin shows who wrote it and when. Select a passage and a note over it says the same, with the conversation it was written in; clicking that opens the conversation beside the page, at the message it had reached when the passage was written. Text being typed that is not saved yet reads "being written".
+To see who wrote a passage in the app, rest the pointer on its paragraph: the margin shows who wrote it and when. Select a passage and a note over it says the same, with the Flow it was written in; clicking that opens the Flow beside the page, at the block it had reached when the passage was written. Text being typed that is not saved yet reads "being written".
 
 ### What belongs on a page
 
@@ -61,7 +61,7 @@ A page says what is true now. Rewrite it in place and remove what is finished or
 
 A page and a conversation are linked when one refers to the other. Linked pages appear at the top of the conversation as live cards, and an agent started there reads them before it begins.
 
-- In a message, type `[[` and pick a page, or `[[page#` and pick a section. The message stores `page:<page-id>` or `page:<page-id>#<heading-slug>`.
+- In a Flow block, type `[[` and pick a page, or `[[page#` and pick a section. The block stores `page:<page-id>` or `page:<page-id>#<heading-slug>`.
 - Reading a page from an agent's run links it to that conversation.
 - `xmatrix page link <page-id> --block <heading-slug>` links one explicitly, and `xmatrix page linked` lists what a conversation is linked to.
 - To stop a page's changes reaching a conversation, hover its card at the top of the conversation and choose **Unlink from this conversation**, or run `xmatrix page unlink <page-id>`. It stays unlinked even when an agent there reads or edits the page, until someone links it again.
