@@ -277,6 +277,10 @@ async function assertNoReplacementOpen(page: Page, id: string) {
 async function assertBundleRenderedWithoutFallbackReads(page: Page, id: string, text: string) {
   await assertSwitchVisible(page, id, text);
   await assertNoReplacementOpen(page, id);
+  await assertNoStandaloneReads(page);
+}
+
+async function assertNoStandaloneReads(page: Page) {
   const reads = await Promise.all(["held-links", "held-trail", "held-edits", "held-pages"].map(key => fixtureRequests(page, key)));
   expect(reads.flat()).toEqual([]);
 }
@@ -512,6 +516,35 @@ async function prepareOffscreenChannel(page: Page, options: { inlinePageRef?: bo
   expect(await fixtureRequests(page, "below-fold-context")).toHaveLength(0);
   return { id, text, batches, pane, row, history };
 }
+
+test("a press joins the hover /open when the warmed bundle omitted the edit index", async ({ page }) => {
+  const { id, text, history, pane, row } = await prepareOffscreenChannel(page);
+  // The Hub may omit pageEdits when the edit query cannot verify the history
+  // revision. All other dependencies are present, including both snapshots.
+  const bundle = buildSwitchBundle(id);
+  await stubChannelOpen(page, "missing-index", id, { history, openBundle: { ...bundle, pageEdits: undefined } });
+  await pane.evaluate(el => { el.scrollTop = el.scrollHeight; });
+  await expect(row).toBeInViewport();
+  await expect.poll(() => fixtureRequests(page, "missing-index")).toHaveLength(1);
+
+  await deferAllChannelReads(page, id, { allowOpen: true });
+  await fixtureRule(page, {
+    id: "repair-index", pattern: "**/api/xmatrix/channels/open",
+    responder: { kind: "deferred", forChannelId: id, json: { history, openBundle: bundle } },
+  });
+  const initialReads = async () => (await fixtureRequestBodies(page, "repair-index"))
+    .filter(body => body.afterSequence === undefined);
+  expect(await initialReads()).toHaveLength(0);
+  await row.hover();
+  await expect.poll(initialReads).toHaveLength(1);
+  await releaseFixture(page, "repair-index", "pointerup");
+  await row.click();
+  await assertSwitchVisible(page, id, text);
+  const { timing } = await completedSwitchTiming(page);
+  expect(timing).toMatchObject({ cache: "preload", messagesMs: 0 });
+  expect(await initialReads()).toHaveLength(1);
+  await assertNoStandaloneReads(page);
+});
 
 async function prepareCappedBundle(page: Page, missing: "edit base" | "manual link document", pending: boolean) {
   const { id, text, history, pane, row } = await prepareOffscreenChannel(page);
@@ -852,13 +885,11 @@ test("an uncached miss whose bare WS messages arrive before /open settles does n
   await expect.poll(() => fixtureRequests(page, "miss-target-open"), { timeout: 3000 }).toHaveLength(1);
   // Wait long enough for bare WS messages to commit while staying well inside client_bundle_grace (1,200 ms).
   await page.waitForTimeout(250);
-  const standaloneBeforeSettle = await Promise.all(["held-links", "held-trail", "held-edits", "held-pages"].map(key => fixtureRequests(page, key)));
-  expect(standaloneBeforeSettle.flat()).toEqual([]);
+  await assertNoStandaloneReads(page);
 
   await releaseFixture(page, "miss-target-open");
   await assertSwitchVisible(page, id, text);
-  const standaloneAfterSettle = await Promise.all(["held-links", "held-trail", "held-edits", "held-pages"].map(key => fixtureRequests(page, key)));
-  expect(standaloneAfterSettle.flat()).toEqual([]);
+  await assertNoStandaloneReads(page);
   const targetOpens = await fixtureRequestBodies(page, "miss-target-open");
   expect(targetOpens.filter(body => body.channelId === id && body.afterSequence === undefined)).toHaveLength(1);
 });
@@ -985,8 +1016,7 @@ test("clicking a channel whose bundled edits were invalidated by a live agent pu
   await deferAllChannelReads(page, id, { allowOpen: true });
   await page.locator(`[data-channel-row-id="${id}"]`).click();
   await assertSwitchVisible(page, id, updatedText);
-  const standalone = await Promise.all(["held-links", "held-trail", "held-edits", "held-pages"].map(key => fixtureRequests(page, key)));
-  expect(standalone.flat()).toEqual([]);
+  await assertNoStandaloneReads(page);
   const rev6Opens = await fixtureRequestBodies(page, "ws-inv-open-rev6");
   expect(rev6Opens.filter(body => body.channelId === id && body.afterSequence === undefined)).toHaveLength(1);
 });
