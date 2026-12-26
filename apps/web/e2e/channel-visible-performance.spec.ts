@@ -274,6 +274,13 @@ async function assertNoReplacementOpen(page: Page, id: string) {
   expect(reads.filter(body => body.channelId === id && body.afterSequence === undefined)).toHaveLength(0);
 }
 
+async function assertBundleRenderedWithoutFallbackReads(page: Page, id: string, text: string) {
+  await assertSwitchVisible(page, id, text);
+  await assertNoReplacementOpen(page, id);
+  const reads = await Promise.all(["held-links", "held-trail", "held-edits", "held-pages"].map(key => fixtureRequests(page, key)));
+  expect(reads.flat()).toEqual([]);
+}
+
 test("a click during Memory warmup paints the original bundle without a replacement read", async ({ page }) => {
   const { id, text } = await openWithPendingMemory(page);
   // Only the request already in flight at pointer-down may finish. A replacement
@@ -284,12 +291,53 @@ test("a click during Memory warmup paints the original bundle without a replacem
   await releaseFixture(page, "open-bundle-b", "pointerup");
   const elapsed = await switchTime(page, id, `${id}-m2`, text);
   await expect(row).toHaveClass(/app-channel-row-active/);
-  await assertSwitchVisible(page, id, text);
-  await assertNoReplacementOpen(page, id);
-  const reads = await Promise.all(["held-links", "held-trail", "held-edits", "held-pages"].map(key => fixtureRequests(page, key)));
-  expect(reads.flat()).toEqual([]);
+  await assertBundleRenderedWithoutFallbackReads(page, id, text);
   console.log("[channel-visible-ms]", JSON.stringify({ kind: "pending-memory", elapsed }));
   expect(elapsed).toBeLessThan(250);
+});
+
+test("an opening bundle that advances contentRevision keeps its bundled edits without standalone re-reads", async ({ page }) => {
+  await routeHumanSocket(page);
+  const current = buildChannelRow(E2E_CHANNEL.id, "general", 0, 0, 1);
+  const id = "channel-rev-advance-open";
+  const text = "Revision-advanced opening bundle update.";
+  const target = buildChannelRow(id, "rev-advance", 30_000, 2, 5);
+  const rev5History = {
+    channelId: id,
+    hasMore: false,
+    historyHeadSequence: 2,
+    contentAuthority: { protocolVersion: 1, contentRevision: 5 },
+    messages: buildSwitchMessages(id, "Earlier message text at rev 5."),
+  };
+  const rev6History = {
+    channelId: id,
+    hasMore: false,
+    historyHeadSequence: 2,
+    contentAuthority: { protocolVersion: 1, contentRevision: 6 },
+    messages: buildSwitchMessages(id, text),
+  };
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [current, target] });
+  await fixtureRule(page, {
+    id: "rev-advance-tails", pattern: "**/api/xmatrix/channels/tails",
+    responder: { kind: "static", json: { tails: [rev5History] } },
+  });
+  await fixtureRule(page, {
+    id: "rev-advance-open-a", pattern: "**/api/xmatrix/channels/open",
+    responder: { kind: "static", forChannelId: current.id,
+      json: { history: { messages: [], hasMore: false, historyHeadSequence: 0, contentAuthority: current.contentAuthority } } },
+  });
+  await fixtureRule(page, {
+    id: "rev-advance-open-b", pattern: "**/api/xmatrix/channels/open",
+    responder: { kind: "deferred", forChannelId: id, json: { history: rev6History, openBundle: buildSwitchBundle(id) } },
+  });
+  await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
+  await expect(page.getByText("No messages yet.", { exact: true })).toBeVisible();
+  await expect.poll(async () => (await fixtureRequestBodies(page, "rev-advance-open-b")).map(body => body.channelId)).toEqual([id]);
+  await deferAllChannelReads(page, id);
+  const row = page.locator(`[data-channel-row-id="${id}"]`);
+  await releaseFixture(page, "rev-advance-open-b", "pointerup");
+  await row.click();
+  await assertBundleRenderedWithoutFallbackReads(page, id, text);
 });
 
 test("a stalled Memory bundle does not hold back independent reads or lose its claim", async ({ page }) => {

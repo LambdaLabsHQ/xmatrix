@@ -335,8 +335,9 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
               })));
               if (plan.invalidateAgentTrace) invalidateAgentTraceChannels([frame.channel.id], "reload");
               if (plan.clearHistory) clearChannelHistory(frame.channel.id);
-              if (plan.sidecarAction === "purge_page_edits") purgeStaleChannelPageEdits(queryClient, userId, upd.id);
-              else if (plan.sidecarAction === "invalidate_sidecars") invalidateChannelOpenBundleSidecars(queryClient, userId, upd.id);
+              const nextRev = channelCatalogContentRevision(upd);
+              if (plan.sidecarAction === "purge_page_edits") purgeStaleChannelPageEdits(queryClient, userId, upd.id, nextRev);
+              else if (plan.sidecarAction === "invalidate_sidecars") invalidateChannelOpenBundleSidecars(queryClient, userId, upd.id, nextRev);
             });
             placeUnplaced(false);
             if (plan.flushCatalog) flushState("catalog");

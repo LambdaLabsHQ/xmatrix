@@ -599,6 +599,19 @@ test("ChannelHistoryPreload shares in-flight reads, protects opening claims from
   await flushMicrotasks(10);
   assert.equal(bundle?.pending(), false, "openingBundle must release immediately upon settlement");
   assert.equal(lateBundle?.pending(), false, "late openingBundle must also release immediately upon settlement");
+
+  // holdOpening keeps openingBundle pending across the microtask gap between preload settlement
+  // and applyChannelHistory committing the revision-advanced window to historyBook.
+  let releaseHeld;
+  assert.equal(preload.start("tok:ch-held-apply", () => new Promise((r) => { releaseHeld = r; }), 31_000), true);
+  const heldBundle = preload.openingBundle("tok:ch-held-apply");
+  const releaseHold = preload.holdOpening("tok:ch-held-apply");
+  assert.equal(heldBundle?.pending(), true);
+  releaseHeld({ messages: [msg("ch-held-apply", 1)], historyHeadSequence: 1, contentRevision: 2 });
+  await flushMicrotasks(10);
+  assert.equal(heldBundle?.pending(), true, "openingBundle must stay pending while applyChannelHistory hold is active");
+  releaseHold();
+  assert.equal(heldBundle?.pending(), false, "openingBundle must release immediately when applyChannelHistory hold releases");
   preload.clear();
 });
 
