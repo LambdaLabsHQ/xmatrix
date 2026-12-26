@@ -413,6 +413,51 @@ test("lock-free name, tree, norn, workspace, and terminal-instance reads do not 
   assert.ok(db.sessionCloses >= 5);
 });
 
+test("linked Channel presence and audience reads share the caller's checkout and recover a lost statement", async () => {
+  const instances = { n: 0 };
+  const { database, pools } = placedReadWireDatabase((text) => {
+    if (text.includes("instance_owner_user_ids")) return placedSingleReadRow({
+      recipient_count: "1", recipient_user_ids: ["user-1"], instance_owner_user_ids: ["owner-1"],
+    });
+    if (text.includes("COUNT(*) OVER () AS recipient_count")) return placedSingleReadRow({ user_id: "user-1", recipient_count: "1" });
+    if (text.includes("FROM data.instances")) return failFirstCall(instances, () => EMPTY_PLACED_SINGLE_READ_ROW);
+  });
+  const session = database.openSession();
+  const messages = new PostgresMessageRepository(session, true);
+  const input = { requestId: "linked", spaceId: "space-1", channelId: "channel-1" };
+  try {
+    const [presence, audience] = await Promise.all([messages.liveAgentPresence(input), messages.liveAudience(input)]);
+    assert.deepEqual(presence, { recipientUserIds: ["user-1"], memberPresence: {}, instanceRecords: [] });
+    assert.deepEqual(audience, { recipientUserIds: ["user-1"], instanceOwnerUserIds: ["owner-1"] });
+    assert.equal(instances.n, 2);
+    assert.equal(pools.length, 1);
+    assert.deepEqual(pools[0].releases, [true], "only the lost connection was discarded");
+    assert.equal(pools[0].ended, false);
+  } finally {
+    await session.close();
+  }
+  assert.deepEqual(pools[0].releases, [true, false]);
+  assertLockFreeSingleReads(pools);
+});
+
+test("a Page edit keeps eligible sibling Channels when one exceeds the live Instance bound", async () => {
+  const ids = ["large", "small"];
+  const db = recordingDatabase(({ name, values }) => {
+    if (name === "channel_space_directory_resolve_many_v1") return ids.map((channel_id) =>
+      ({ ...activePlacementRow(), channel_id, entity_version: 1 }));
+    if (name === "space_placement_resolve_v1") return [activePlacementRow()];
+    if (name === "channel_agent_presence_window_v1") return [{
+      live_rows: values[1].includes("large") ? Array(513).fill({}) : [], resting_rows: [],
+    }];
+    if (name === "message_live_audience_v1") return [{
+      recipient_count: 1, recipient_user_ids: ["reader"], instance_owner_user_ids: ["owner"],
+    }];
+    throw new Error("unexpected read");
+  });
+  const targets = await new PostgresMessageRepository(db, true).pageEditTargets("page-edit", ids);
+  assert.deepEqual([...targets], [["small", { instanceRecords: [], recipientUserIds: ["reader"], instanceOwnerUserIds: ["owner"] }]]);
+});
+
 test("pure single_read recovery across message, channel-about, app-credentials, codex-voice, wake, and public_id.persist", async () => {
   // liveAudience + liveAgentPresence + listAnnotations (authorized & 404).
   const audCalls = { n: 0 };

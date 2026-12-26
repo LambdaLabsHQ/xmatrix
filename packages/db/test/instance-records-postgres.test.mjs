@@ -7,6 +7,7 @@ import { digestCanonicalCloneCborV1 } from "@xmatrix/protocol";
 import {
   PostgresChannelCatalogRepository,
   PostgresFirstMessageLaunchChoiceRepository,
+  PostgresMessageRepository,
   PostgresRuntimeRepository,
   PostgresSpaceControlRepository,
   createAuthorityDatabase,
@@ -105,6 +106,41 @@ async function withFirstLaunchFixture(fn) {
 }
 
 describe("instance records and first-message launch choice postgres", { concurrency: 4 }, () => {
+  integration("Page edits batch Instance windows per Space and keep each Channel's audience separate", async () => {
+    const observed = [];
+    const first = await spaceSecretFixture({ sessionObserver: (sample) => observed.push(sample) });
+    const second = await spaceSecretFixture();
+    const sibling = randomUUID();
+    const session = first.database.openSession();
+    try {
+      await first.client.query(`INSERT INTO data.channels
+        (channel_id,space_id,name,name_key,mode,search_rank_sequence,version,metadata_json,created_at,updated_at,activity_at)
+        VALUES ($1,$2,'Sibling',$1,'closed',$1,1,'{}',now(),now(),now())`, [sibling, first.ids.space]);
+      await first.client.query("INSERT INTO control.channel_space_directory (channel_id,space_id,updated_at) VALUES ($1,$2,now())",
+        [sibling, first.ids.space]);
+      const targets = await new PostgresMessageRepository(session, true).pageEditTargets(randomUUID(),
+        [first.ids.channel, second.ids.channel, sibling, randomUUID(), sibling]);
+      assert.equal(targets.size, 3);
+      for (const { ids } of [first, second]) {
+        const target = targets.get(ids.channel);
+        assert.deepEqual(target.instanceRecords.map((instance) => instance.id), [ids.instance]);
+        assert.deepEqual(target.instanceOwnerUserIds, [ids.owner]);
+        assert.deepEqual(target.recipientUserIds, [ids.admin, ids.owner]);
+      }
+      assert.deepEqual(targets.get(sibling), {
+        instanceRecords: [], instanceOwnerUserIds: [], recipientUserIds: [first.ids.admin],
+      });
+    } finally {
+      await session.close();
+      await first.client.query("DELETE FROM control.channel_space_directory WHERE channel_id=$1", [sibling]);
+      await first.client.query("DELETE FROM data.channels WHERE channel_id=$1", [sibling]);
+      await Promise.all([first.close(), second.close()]);
+    }
+    assert.equal(observed.length, 1);
+    // One directory read, one placement and one window per Space, one audience per Channel.
+    assert.ok(observed[0].queries <= 8);
+  });
+
   integration("visible presence retries fenced snapshot (HUB-HN), Channel windows are versioned, and catalogs ship once per read", async () => {
     const f = await spaceSecretFixture();
     const added = await addInstances(f);

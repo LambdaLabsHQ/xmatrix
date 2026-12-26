@@ -1,7 +1,7 @@
 import { normalizeMessageCreateEvent } from "./message-maintenance-sql.js";
 export { expireAppAuthoredMessages, normalizeMessageCreateEvent, normalizeMessageCreateEventsBatch } from "./message-maintenance-sql.js";
 import { retryTransactionBeforeCommit } from "./transaction-recovery.js";
-import { withSingleReadStatements } from "./single-read-statements.js";
+import { singleReadStatements, withSingleReadStatements } from "./single-read-statements.js";
 import { agentRunForbiddenReason, lockAgentRunChannels, requireAgentChannelAccess } from "./agent-channel-access.js";
 import type { QueryResultRow } from "pg";
 import { declaredWaitStandsSql } from "./message-attention-wait.js";
@@ -1447,11 +1447,10 @@ export class PostgresMessageRepositoryCore {
     work: (transaction: DatabaseTransaction) => Promise<T>,
     supplied?: PostgresMessagePlacement): Promise<T> {
     const { shardId, placementEpoch } = await this.placement(requestId, operation, spaceId, supplied);
-    return withSingleReadStatements(this.database, {
-      requestId,
-      operation,
-      placement: { spaceId, shardId, placementEpoch },
-    }, work);
+    const context = { requestId, operation, placement: { spaceId, shardId, placementEpoch } };
+    return this.ownsRequestSession
+      ? work(singleReadStatements(this.database, context))
+      : withSingleReadStatements(this.database, context, work);
   }
 
   /** Runs `work` in one database-only transaction on the Space's placement, replaying once before COMMIT. */
