@@ -5,31 +5,17 @@ import { useQuery, type QueryClient } from "@tanstack/react-query";
 import { ChevronDown, ChevronUp, X } from "lucide-react";
 import { actionClass } from "@/components/ui/action-tone";
 import { useAuth } from "@/lib/auth-context";
-import { pageApi } from "@/lib/pages/page-client";
+import { pageApi, type PageDocument } from "@/lib/pages/page-client";
+import { pageRevisionBodyQueryKey } from "@/lib/pages/page-document-query";
 import { readCachedPageRevisionBody, writeCachedPageRevisionBody } from "@/lib/pages/page-presentation-cache";
+import { flowLayoutRetention } from "@/lib/query/flow-layout-retention";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import { resolveRecentDiffBaselineRevision } from "./page-recent-changes-model";
 import type { RecentDiffReport } from "./page-recent-diff";
 
-/**
- * Shared query key for immutable page revision markdown bodies (shared across
- * `PageHistory`, `PageRecentChanges`, and `MemoryLiveBlockWindow`). Kept distinct
- * from `"page-document-revision"` which stores full `PageDocument` objects.
- */
-export function pageRevisionBodyQueryKey(
-  userId: string | null,
-  spaceId: string,
-  pageId: string,
-  revision: number,
-) {
-  return xmatrixQueryKeys.domain({ userId: userId ?? "anonymous" }, "page-document-revision-body", [
-    spaceId,
-    pageId,
-    revision,
-  ]);
-}
+export { pageRevisionBodyQueryKey };
 
-/** Prefetch & query options for an immutable baseline revision body with 0-RTT IndexedDB short-circuit. */
+/** Prefetch & query options for an immutable baseline revision body with 0-RTT memory & IndexedDB short-circuit. */
 export function pageRecentDiffBaselinePrefetchOptions(
   userId: string | null,
   spaceId: string,
@@ -38,10 +24,19 @@ export function pageRecentDiffBaselinePrefetchOptions(
   baselineRevision: number,
 ) {
   return {
+    ...flowLayoutRetention,
     queryKey: pageRevisionBodyQueryKey(userId, spaceId, pageId, baselineRevision),
     staleTime: Infinity,
     retry: false,
-    queryFn: async ({ signal }: { signal: AbortSignal }) => {
+    queryFn: async ({ client, signal }: { client?: QueryClient; signal: AbortSignal }) => {
+      const revDoc = client?.getQueryData<PageDocument>(
+        xmatrixQueryKeys.domain({ userId: userId ?? "anonymous" }, "page-document-revision", [
+          spaceId,
+          pageId,
+          baselineRevision,
+        ]),
+      );
+      if (typeof revDoc?.body === "string") return revDoc.body;
       const cached = await readCachedPageRevisionBody(userId, spaceId, pageId, baselineRevision);
       if (cached !== null) return cached;
       const result = await pageApi.read(spaceId, pageId, token, baselineRevision, signal);

@@ -28,6 +28,21 @@ export function pageReferenceSummaryQueryKey(
   return xmatrixQueryKeys.domain({ userId: userId ?? "anonymous" }, "page-reference-summary", [spaceId, pageId]);
 }
 
+/** Shared query key for immutable page revision markdown bodies (shared across
+ * `PageHistory`, `PageRecentChanges`, `MemoryLiveBlockWindow`, and opening warmup). */
+export function pageRevisionBodyQueryKey(
+  userId: string | null | undefined,
+  spaceId: string,
+  pageId: string,
+  revision: number,
+) {
+  return xmatrixQueryKeys.domain({ userId: userId ?? "anonymous" }, "page-document-revision-body", [
+    spaceId,
+    pageId,
+    revision,
+  ]);
+}
+
 /** Apply the same revision rule when a pending HTTP or IndexedDB read finishes
  * after a push, a local save or another Channel's opening bundle. */
 export function currentPageDocumentQuery(identity: QueryIdentity, spaceId: string, pageId: string, token: string) {

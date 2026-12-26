@@ -461,6 +461,40 @@ test("extractBundleWindowTargets filtering/caps, finishChannelOpenBundle single-
   assert.equal(bundle?.pageDocuments?.["pg-handbook"]?.headRevision, 430);
   assert.equal(bundle?.pageSummaries?.["pg-handbook"]?.sections?.status, "Status");
 
+  // Counterexample: a section-scoped edit page link outside the 40-message pageEdits tail
+  // and outside memoryCursorTrail must still request head-1 in trailEditedPageIds so
+  // MemoryLiveBlockWindow never stalls Frame 0 on a post-mount diff-baseline read.
+  const editLinkCalls = [];
+  const makeLink = (linkId, pageId, blockId, source) => ({
+    linkId, spaceId: "sp-1", pageId, blockId, conversationId: "ch-older-edit-link", source,
+    firstSeenAt: "2026-12-15T00:00:00.000Z", lastSeenAt: "2026-12-15T00:00:00.000Z",
+  });
+  await finishChannelOpenBundle({}, {
+    channelId: "ch-older-edit-link", actorUserId: "u1", historyContentRevision: 4,
+    historyMessages: [{ messageId: "m-user", from: { kind: "user", identityId: "user:u1", label: "Daniel" }, body: "Follow up" }],
+    parallelReads: {
+      route: Promise.resolve({ placement: ACTIVE_PLACEMENT, fromCache: true }), regionOnly: false,
+      evaluationTraces: Promise.resolve([]), pendingCrossSpaceReads: Promise.resolve([]), connectorActionRequests: Promise.resolve([]),
+      memoryContext: Promise.resolve({
+        entries: [],
+        links: [
+          makeLink("lnk-sec-edit", "pg-sec-edit", "status", "edit"),
+          makeLink("lnk-whole-edit", "pg-whole-edit", "", "edit"),
+          makeLink("lnk-sec-read", "pg-sec-read", "status", "read"),
+        ],
+      }),
+    },
+  }, {
+    pageRepo: {
+      readOpenBundleEditsAndPages: async (args) => {
+        editLinkCalls.push(args);
+        return { pageDocuments: {}, pageRevisions: {}, summaries: [], pageEdits: undefined };
+      },
+    },
+  });
+  assert.equal(editLinkCalls.length, 1);
+  assert.deepEqual(editLinkCalls[0].trailEditedPageIds, ["pg-sec-edit"]);
+
   // Parallel memoryContextWallMs across history overlap
   for (const [memoryMs, historyMs, expectedMs] of [[100, 180, 100], [180, 100, 180], [100, 100, 100]]) {
     const clock = createControlledClock();

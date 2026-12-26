@@ -31,6 +31,7 @@ const {
   hydrateMissingWindowLayoutDeps,
   invalidateChannelOpenBundleSidecars,
   needsMoreOpeningRows,
+  prefetchMissingInlineDiffBaselines,
   prefetchMissingLinkedPageDocuments,
   prefetchMissingPageEditSnapshots,
   purgeProvisionalChannelSidecars,
@@ -49,6 +50,7 @@ const {
   hasOpeningMemory,
   openingContextStatus,
   openingEditIds,
+  openingInlineDiffBaselines,
   openingInlineLinkedPageIds,
 } = require("./channel-opening-context.ts");
 const { pageReferenceSnapshot } = require("./page-reference-snapshot.ts");
@@ -1055,4 +1057,95 @@ test("openingContextStatus requires current page-document for edit/manual/quote 
   // Once the fresh headRevision=2 document arrives, context is "ready" again without fetching readPageId.
   assert.deepEqual(fetchedIds, [editPageId]);
   assert.equal(openingContextStatus(qc, userId, spaceId, channelId, held), "ready");
+});
+
+test("openingContextStatus requires inline MemoryLiveBlockWindow diff baselines and editing cursor-trail docs", async () => {
+  const userId = "user-inline-diff-ctx";
+  const spaceId = "space-inline-diff-ctx";
+  const channelId = "ch-inline-diff-ctx";
+  const editPageId = "44444444-4444-4444-8444-444444444444";
+  const trailEditPageId = "55555555-5555-4555-8555-555555555555";
+  const wholePageId = "66666666-6666-4666-8666-666666666666";
+  const readingTrailPageId = "77777777-7777-4777-8777-777777777777";
+  const nowIso = "2026-12-26T09:46:39Z";
+  const messages = [{
+    messageId: "m-inline-diff-1",
+    channelId,
+    sequence: 1,
+    body: "Updated the section in Memory.",
+    from: { kind: "user", identityId: "user:u1", label: "Daniel" },
+    sentAt: nowIso,
+  }];
+  const held = { messages, contentRevision: 9, historyHeadSequence: 1, hasOlderMessages: false };
+  const editDocV3 = { pageId: editPageId, title: "Spec", body: "# Spec\n\n## Status\nv3", headRevision: 3 };
+  const editDocV2 = { pageId: editPageId, title: "Spec", body: "# Spec\n\n## Status\nv2", headRevision: 3 };
+  const trailDocV2 = { pageId: trailEditPageId, title: "Trail", body: "# Trail\n\n## Notes\nv2", headRevision: 2 };
+  const trailDocV1 = { pageId: trailEditPageId, title: "Trail", body: "# Trail\n\n## Notes\nv1", headRevision: 2 };
+  const wholeDocV2 = { pageId: wholePageId, title: "Whole", body: "# Whole\nv2", headRevision: 2 };
+
+  const qc = new QueryClient();
+  // Bundle has current head docs for editPageId (r3) and wholePageId (r2), but omits
+  // editPageId:r2 (diff baseline for MemoryLiveBlockWindow) and omits trailEditPageId doc + r1.
+  // readingTrailPageId is a read-only trail entry and must never block Frame 0.
+  applyChannelOpenBundleToCaches(qc, userId, {
+    channelId,
+    spaceId,
+    linkedPages: [
+      { linkId: "l-sec-edit", conversationId: channelId, pageId: editPageId, blockId: "status", source: "edit", createdAt: nowIso, lastSeenAt: nowIso },
+      { linkId: "l-whole-edit", conversationId: channelId, pageId: wholePageId, blockId: "", source: "edit", createdAt: nowIso, lastSeenAt: nowIso },
+    ],
+    memoryCursorTrail: [
+      { eventId: "ev-edit", conversationId: channelId, pageId: trailEditPageId, pageTitle: "Trail", blockId: "notes", verb: "editing", scope: "section", actorKind: "agent", actorId: "a1", actorName: "codex", createdAt: nowIso },
+      { eventId: "ev-read", conversationId: channelId, pageId: readingTrailPageId, pageTitle: "ReadOnly", blockId: "notes", verb: "reading", scope: "section", actorKind: "agent", actorId: "a1", actorName: "codex", createdAt: nowIso },
+    ],
+    pageSummaries: {
+      [editPageId]: { pageId: editPageId, title: "Spec", headRevision: 3, sections: { status: "Status" } },
+      [wholePageId]: { pageId: wholePageId, title: "Whole", headRevision: 2 },
+    },
+    pageDocuments: { [editPageId]: editDocV3, [wholePageId]: wholeDocV2 },
+    pageEdits: { spaceId, messageIds: [], edits: [] },
+  }, 9);
+
+  // Counterexample 1: missing editing cursor-trail page document and missing r2 diff baseline
+  // must report "missing" (never false "ready" that stalls Frame 0 at stage="frame").
+  assert.deepEqual(openingInlineLinkedPageIds(qc, userId, spaceId, channelId, held), [editPageId, wholePageId, trailEditPageId]);
+  assert.equal(openingContextStatus(qc, userId, spaceId, channelId, held), "missing");
+
+  const reads = [];
+  const origRead = pageApi.read;
+  const resolvers = new Map();
+  pageApi.read = (_spaceId, requestedPageId, _token, revision) => {
+    const key = `${requestedPageId}:${revision ?? "head"}`;
+    reads.push(key);
+    return new Promise((resolve) => { resolvers.set(key, resolve); });
+  };
+  try {
+    // Step 1: prefetch missing trail editing document; still missing diff baselines after doc lands.
+    const docFetch = prefetchMissingLinkedPageDocuments(qc, userId, spaceId, "tok", openingInlineLinkedPageIds(qc, userId, spaceId, channelId, held));
+    resolvers.get(`${trailEditPageId}:head`)({ page: trailDocV2 });
+    await docFetch;
+    assert.deepEqual(reads, [`${trailEditPageId}:head`]);
+
+    // Now both editPageId (r3 -> baseline r2) and trailEditPageId (r2 -> baseline r1) need baselines,
+    // while wholePageId (blockId: "") and readingTrailPageId do NOT.
+    const baselines = openingInlineDiffBaselines(qc, userId, spaceId, channelId, held);
+    assert.deepEqual(baselines, [
+      { pageId: editPageId, revision: 2 },
+      { pageId: trailEditPageId, revision: 1 },
+    ]);
+    assert.equal(openingContextStatus(qc, userId, spaceId, channelId, held), "missing");
+
+    // Step 2: prefetch baselines -> "pending" while in flight -> "ready" when settled, with flowLayoutRetention.
+    const baseFetch = prefetchMissingInlineDiffBaselines(qc, userId, spaceId, "tok", baselines);
+    assert.equal(openingContextStatus(qc, userId, spaceId, channelId, held), "pending");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    resolvers.get(`${editPageId}:2`)({ page: editDocV2 });
+    resolvers.get(`${trailEditPageId}:1`)({ page: trailDocV1 });
+    await baseFetch;
+    assert.equal(openingContextStatus(qc, userId, spaceId, channelId, held), "ready");
+    assert.deepEqual(reads, [`${trailEditPageId}:head`, `${editPageId}:2`, `${trailEditPageId}:1`]);
+  } finally {
+    pageApi.read = origRead;
+    qc.clear();
+  }
 });
