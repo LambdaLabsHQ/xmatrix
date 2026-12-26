@@ -96,6 +96,19 @@ export class ChannelHistoryPreload<T extends {
     return this.reusableWarmup(key, now) !== undefined;
   }
 
+  private attachSettlement(entry: Preload<T>, promise: Promise<T>): Promise<T | undefined> {
+    return promise.then(
+      (value) => {
+        if (!entry.controller.signal.aborted) entry.settled = { value };
+        return value;
+      },
+      () => {
+        entry.settled = { value: undefined };
+        return undefined;
+      },
+    );
+  }
+
   start(key: string, read: (signal: AbortSignal, warmup?: Promise<T>) => Promise<T>, now = Date.now()): boolean {
     if (this.has(key, now)) return false;
     const warmup = this.reusableWarmup(key, now);
@@ -113,22 +126,45 @@ export class ChannelHistoryPreload<T extends {
       // the normal authorized read's retry path.
       promise: Promise.resolve(undefined),
     };
-    entry.promise = read(controller.signal, warmup?.promise).then(
-      (value) => {
-        if (!controller.signal.aborted) entry.settled = { value };
-        return value;
-      },
-      () => {
-        entry.settled = { value: undefined };
-        return undefined;
-      },
-    );
+    entry.promise = this.attachSettlement(entry, read(controller.signal, warmup?.promise));
     this.pending = entry;
     return true;
   }
 
   has(key: string, now = Date.now()): boolean {
     return Boolean(this.available(key, now));
+  }
+
+  /**
+   * Registers a foreground `/open` read started directly by `fetchChannelHistoryQuery`
+   * (for example after a stale/expired preload was rejected by `take()`) so
+   * `openingBundle(key)` keeps suppressing standalone Memory waterfalls until
+   * this foreground bundle settles or `client_bundle_grace` expires.
+   */
+  trackOpening(key: string, promise: Promise<T>, signal?: AbortSignal, now = Date.now()): boolean {
+    if (this.hasPendingBundle(key) || signal?.aborted) return false;
+    const controller = new AbortController();
+    const onAbort = () => controller.abort();
+    signal?.addEventListener("abort", onAbort, { once: true });
+    const entry: Preload<T> = {
+      key,
+      controller,
+      createdAtWallMs: now,
+      expiresAt: now + PRELOAD_TTL_MS,
+      timer: setTimeout(() => {
+        if (this.opening?.controller === controller) this.opening = undefined;
+        controller.abort();
+      }, PRELOAD_TTL_MS),
+      promise: Promise.resolve(undefined),
+    };
+    entry.promise = this.attachSettlement(entry, promise).finally(() => {
+      signal?.removeEventListener("abort", onAbort);
+      clearTimeout(entry.timer);
+      if (this.opening === entry) this.opening = undefined;
+    });
+    cancel(this.opening);
+    this.opening = entry;
+    return true;
   }
 
   private pendingBundle(key: string) {
