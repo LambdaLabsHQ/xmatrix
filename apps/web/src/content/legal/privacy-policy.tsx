@@ -48,7 +48,7 @@ export function PrivacyPolicyContent() {
           </li>
           <li>
             <strong className="text-foreground">Customer Data and collaboration content:</strong>{" "}
-            Spaces, Channels, memberships, permissions, messages, threads, attachments, reactions,
+            Spaces, Channels, memberships, permissions, document blocks, threads, attachments, reactions,
             tasks, Follow-ups, plans, automations, feedback, organization memory, and other content a
             person or Agent submits to the Services.
           </li>
@@ -66,7 +66,7 @@ export function PrivacyPolicyContent() {
           <li>
             <strong className="text-foreground">Saved Secrets:</strong> aliases, descriptions, risk
             labels, suggested environment names, encrypted values, versions, expiry, approvals,
-            one-shot grants, and audit records. Secret values are not ordinary message or Profile
+            one-shot grants, and audit records. Secret values are not ordinary Channel or Profile
             fields and are not shown in Agent catalog responses.
           </li>
           <li>
@@ -147,9 +147,8 @@ export function PrivacyPolicyContent() {
           xMatrix&apos;s MCP server. Before access is granted, an xMatrix consent page shows the
           application and the permissions it requests. The application acts as you, with your
           current access to Spaces, Pages, and Channels. A read grant allows it to receive that
-          content; a write grant also lets it create or edit Pages and post messages as you.
-          Messages that mention an Agent can ask that Agent to act, just as messages you post in
-          xMatrix can.
+          content; a write grant also lets it create or edit Pages and add Channel blocks as you.
+          An Agent mention in a block can ask that Agent to act, just as it can when you write in xMatrix.
         </p>
         <p>
           Content the application reads is sent to that provider and processed under its own
@@ -329,9 +328,9 @@ export function PrivacyPolicyContent() {
           when a user provides or authorizes it for support and we limit that access to what is needed.
         </p>
         <p>
-          A user authorizes support access by handing a conversation to xMatrix support. They write one
+          A user authorizes support access by handing a Channel document to xMatrix support. They write one
           line about the problem and choose what to include, with nothing selected by default: the
-          conversation’s messages; diagnostics for the conversation that contain only states,
+          Channel’s visible document content; diagnostics for the Channel that contain only states,
           failure codes, counts, and times; and a recent tail of the xMatrix daemon log from one of
           their online machines. The machine removes home folder paths, email addresses, the query
           part of web addresses, and token-like strings from those log lines before they leave it, and
@@ -341,11 +340,11 @@ export function PrivacyPolicyContent() {
           support read what I selected”. xMatrix support, meaning our team and its support Agents, may
           then read only what was selected, read-only, for 14 days. The user, or an owner or admin of
           their Space, may withdraw it at any time, and reading stops when it is withdrawn or expires.
-          Every read is shown in the conversation: one note an hour, updated with each further read in
+          Every read is shown in the Channel: one note an hour, updated with each further read in
           that hour to give the number of reads and the time of the latest. Support’s replies arrive
-          there or by email. Only the person who started the conversation, or an owner or admin of its Space,
+          there or by email. Only the person who started the Channel, or an owner or admin of its Space,
           can hand it over. Without a handoff, support staff and Agents do not read a customer’s
-          conversations, and product analysis uses metadata only.
+          Channel documents, and product analysis uses metadata only.
         </p>
         <p>
           We do not sell personal information, share it for cross-context behavioral advertising, or use
@@ -503,27 +502,27 @@ export function PrivacyPolicyContent() {
         </p>
         <p>
           The xMatrix Chrome extension opens xMatrix in Chrome&apos;s side panel and, when you ask
-          about selected text, directly in an inline conversation card on the page (which can be
+          about selected text, directly in an inline document card on the page (which can be
           minimized to an edge tab or moved into the side panel; approvals, confirmations, and secret
           requests are always handled in the side panel rather than in a page overlay). It reads a
           web page only when you act on it: its menu item or its panel button. If you turn on its
           optional question box, which asks for access to web pages first, it reads the text you
           select on a page to show it in the box under the selection; that text stays in your
           browser. Only when you send a question does it pass the page title, address, and selected
-          text to xMatrix with it. Whichever conversation is open in a tab&apos;s inline card or side
-          panel becomes bound to that tab while it remains open, and each message you write there
+          text to xMatrix with it. Whichever Channel document is open in a tab&apos;s inline card or side
+          panel becomes bound to that tab while it remains open, and each block you add there
           carries the title and address of the page in that tab (you can take the page off in the
-          side panel before sending). While a tab has a bound conversation or an open side panel, an
-          Agent in that conversation may read that tab&apos;s page: the extension reads what the
+          side panel before sending). While a tab has a bound Channel or an open side panel, an
+          Agent in that Channel may read that tab&apos;s page: the extension reads what the
           browser exposes to assistive technology (headings, text, links, form fields and their
           values as shown), not hidden content or the page&apos;s code. An Agent may also ask to read
           another page you have open; the side panel asks you first and reads it only if you allow
           it. A page read this way goes to that Agent only, and xMatrix does not store it. The
           extension never opens a page for an Agent, does not read pages in the background, record
           your browsing history, or contact any server other than xMatrix. It keeps your sign-in
-          session, tab-to-conversation bindings, and text you picked until the panel takes it in the
+          session, tab-to-Channel bindings, and text you picked until the panel takes it in the
           browser&apos;s extension storage on that device. To prevent losing questions if you close
-          or navigate away from a page on a slow network, an in-flight message is also temporarily
+          or navigate away from a page on a slow network, a pending block is also temporarily
           stored in local extension storage and deleted immediately once delivered (or after at most
           10 minutes if delivery does not succeed, in which case a short delivery-failure notice is
           kept locally for at most 24 hours unless dismissed). Signing out ends the session and
@@ -586,7 +585,7 @@ export function PrivacyPolicyContent() {
         </p>
         <p>
           These controls are not end-to-end encryption: MadeByRobot and its service providers process
-          readable collaboration content (such as Channel messages, Pages, and attachments) when
+          readable collaboration content (such as Channel blocks, Pages, and attachments) when
           required to synchronize multi-user workspaces, index and search, route Agents, maintain
           collaborative Pages, run Page automations and connected-app webhooks, secure the service,
           or perform another authorized feature. Source code, local files, SSH keys, and local
@@ -594,7 +593,7 @@ export function PrivacyPolicyContent() {
           <Link className="font-medium text-foreground underline underline-offset-4" href="/docs/privacy">
             Telemetry and Local Privacy guide
           </Link>
-          ; support access to customer conversations requires an explicit user handoff as described
+          ; support access to customer Channel documents requires an explicit user handoff as described
           in Section 6. We do not currently promise a fixed data-residency region or represent that
           xMatrix is certified for SOC 2, ISO 27001, HIPAA, or PCI workloads. No system is completely
           secure, and we cannot guarantee that unauthorized access, loss, or misuse will never occur.

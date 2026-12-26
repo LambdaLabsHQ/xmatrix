@@ -207,7 +207,7 @@ export async function appendChannelMessageWithAttachments(input: {
   appConnectorResultChannels?: ChannelSnapshot[];
 }> {
   if (input.invocationSelections && input.invocationSelections.sourceBodyHash !== await digestCanonicalCloneCborV1(input.body)) {
-    throw new Error("Agent selection does not match the message body");
+    throw new Error("Agent selection does not match the block text");
   }
   const attachmentBindings = messageAttachmentBindings(input.attachments);
   const committedAttachments = attachmentBindings.length > 0 ? await commitMessageAttachmentRefs({
@@ -977,8 +977,8 @@ export function nativeMessageNotificationBody(message: ChannelMessage): string {
   }
   const preview = normalizeMessageBodyForDisplay(message.body, message.from.kind).trim().replace(/\s+/g, " ");
   const attachmentFallback = message.attachments?.length
-    ? (message.attachments.length === 1 ? "Sent an attachment" : `Sent ${message.attachments.length} attachments`)
-    : "Sent a message";
+    ? (message.attachments.length === 1 ? "Added an attachment" : `Added ${message.attachments.length} attachments`)
+    : "Added a block";
   const body = preview || attachmentFallback;
   return truncateNotificationText(message.from.label ? `${message.from.label}: ${body}` : body);
 }

@@ -201,7 +201,7 @@ export default function GlassLab() {
                 <Paperclip className="size-5" />
               </LiquidGlassPill>
               <LiquidGlassPill className="flex h-[3.25rem] min-w-0 flex-1 items-center px-5 text-muted-foreground">
-                输入消息
+                写入文档
               </LiquidGlassPill>
               <LiquidGlassPill as="button" type="button" className="flex size-[3.25rem] shrink-0 items-center justify-center">
                 <ArrowUp className="size-5" />

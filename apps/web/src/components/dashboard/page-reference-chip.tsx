@@ -117,7 +117,7 @@ export function MessageReferenceChip({
 }
 
 export const PAGE_REFERENCE_CHIP_CLASS =
-  "app-page-reference-chip inline py-0 px-[0.3em] border-0 rounded-[5px] align-baseline bg-[color-mix(in_oklab,var(--primary)_10%,transparent)] text-primary font-semibold leading-[inherit] whitespace-normal cursor-pointer box-decoration-clone transition-colors duration-120 motion-reduce:transition-none hover:bg-[color-mix(in_oklab,var(--primary)_18%,transparent)] data-[popup-open]:bg-[color-mix(in_oklab,var(--primary)_18%,transparent)] focus-visible:bg-[color-mix(in_oklab,var(--primary)_18%,transparent)] focus-visible:outline-none";
+  "app-page-reference-chip inline py-0 px-[0.3em] border-0 rounded-[5px] align-baseline bg-[color-mix(in_oklab,var(--primary)_10%,transparent)] text-primary font-semibold leading-[inherit] whitespace-normal no-underline! cursor-pointer box-decoration-clone transition-colors duration-120 motion-reduce:transition-none hover:bg-[color-mix(in_oklab,var(--primary)_18%,transparent)] data-[popup-open]:bg-[color-mix(in_oklab,var(--primary)_18%,transparent)] focus-visible:bg-[color-mix(in_oklab,var(--primary)_18%,transparent)] focus-visible:outline-none";
 export const PAGE_REFERENCE_CHIP_UNAVAILABLE_CLASS =
   `${PAGE_REFERENCE_CHIP_CLASS} app-page-reference-chip-unavailable bg-[color-mix(in_oklab,var(--muted-foreground)_12%,transparent)] text-muted-foreground cursor-default hover:bg-[color-mix(in_oklab,var(--muted-foreground)_12%,transparent)]`;
 export const PAGE_REFERENCE_CHIP_ICON_CLASS =

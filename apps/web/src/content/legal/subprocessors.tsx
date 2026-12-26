@@ -32,7 +32,7 @@ const subprocessors: Provider[] = [
     purpose:
       "MadeByRobot-selected model processing for management extraction and any Service Agent feature that is actually enabled and disclosed.",
     data:
-      "The selected prompts, message context, attachment summaries, outputs, and related request metadata needed for the authorized feature.",
+      "The selected prompts, Channel document context, attachment summaries, outputs, and related request metadata needed for the authorized feature.",
     region:
       "United States and other locations described by Anthropic for its enterprise or API services.",
   },
@@ -41,7 +41,7 @@ const subprocessors: Provider[] = [
     purpose:
       "Gateway routing for Jev structured evaluations used by conversation-to-Page linking and other decision features.",
     data:
-      "Selected message context, Page titles and paths, attachment descriptions, evaluation questions, decision answers, and request or usage metadata required by the feature.",
+      "Selected Channel document context, Page titles and paths, attachment descriptions, evaluation questions, decision answers, and request or usage metadata required by the feature.",
     region:
       "The gateway and model providers' service regions. xMatrix does not currently promise a customer-selected or fixed data-residency region for these evaluations.",
     added: "October 2026",
@@ -51,7 +51,7 @@ const subprocessors: Provider[] = [
     purpose:
       "Jev model processing of structured state and questions sent through Vercel AI Gateway for enabled decision features.",
     data:
-      "The selected evaluation state and questions, such as message context, Page titles and paths, or attachment descriptions, plus decision answers and request metadata.",
+      "The selected evaluation state and questions, such as Channel document context, Page titles and paths, or attachment descriptions, plus decision answers and request metadata.",
     region: "United States, as described in TypeSafe AI's privacy policy.",
     added: "October 2026",
   },

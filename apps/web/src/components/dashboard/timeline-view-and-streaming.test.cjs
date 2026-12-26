@@ -454,6 +454,8 @@ test("fast-resting-prose-row-eligibility and resting-live-block-surface classify
   assert.equal(canRenderBodyAsRestingSurface("Simple prose with **bold**."), true);
   assert.equal(canRenderBodyAsRestingSurface("Ping @claude"), false);
   assert.equal(canRenderBodyAsRestingSurface("See #general"), false);
+  assert.equal(canRenderBodyAsRestingSurface("See [上线审查](channel:9dfa3ba0-105f-9bee-ae48-8ee95640950b)"), false);
+  assert.equal(canRenderBodyAsRestingSurface("点 [重新授权](xmatrix:connector/bingwebmaster)"), false);
   assert.equal(canRenderBodyAsRestingSurface("```norn\nrun\n```"), false);
 
   assert.equal(canRenderTrailingCollaborativeCursor(undefined, "hello"), true);
