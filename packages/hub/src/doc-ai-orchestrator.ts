@@ -19,6 +19,7 @@ import {
   DOC_AI_TOOL_DEFINITIONS,
   type DocAiFinalizeResult,
   type DocAiGatewayMessage,
+  type DocAiGatewayToolCall,
   type DocAiLedger,
   type DocAiPageEditReceipt,
   type DocAiReservationOutcome,
@@ -152,7 +153,7 @@ export async function prepareDocAiTurn(input: DocAiTurnExecutionInput): Promise<
 
         const stepRequestId = `${input.requestId}:s${step}`;
         const cacheKey = `${input.spaceId}:${input.request.pageId ?? input.request.channelId ?? "space"}`;
-        const pendingToolCalls: Array<{ id: string; name: string; arguments: Record<string, unknown> }> = [];
+        const pendingToolCalls: DocAiGatewayToolCall[] = [];
         let assistantText = "";
         let stepDone = false;
         let stepStopReason: DocAiStopReason = "end_turn";
@@ -193,7 +194,12 @@ export async function prepareDocAiTurn(input: DocAiTurnExecutionInput): Promise<
             assistantText += event.text;
             yield { type: "delta", text: event.text };
           } else if (event.type === "tool_call") {
-            pendingToolCalls.push({ id: event.id, name: event.name, arguments: event.arguments });
+            pendingToolCalls.push({
+              id: event.id,
+              name: event.name,
+              arguments: event.arguments,
+              ...(event.continuation ? { continuation: event.continuation } : {}),
+            });
           } else if (event.type === "done") {
             stepDone = true;
             stepStopReason = event.stopReason;
