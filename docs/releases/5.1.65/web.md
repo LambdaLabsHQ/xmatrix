@@ -1,0 +1,1 @@
+- **Add inline selection AI actions in Pages with live collaborative anchoring.** Selecting text in a Page now offers inline AI actions (`Rewrite`, `Expand`, `Summarize`, `Translate`, and custom prompts) with an in-place diff preview, single-step undo, viewport-safe popover placement, and Yjs CRDT anchoring so concurrent edits preserve the right replacement range.
