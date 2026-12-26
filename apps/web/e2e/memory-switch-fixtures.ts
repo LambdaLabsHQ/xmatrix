@@ -1,4 +1,4 @@
-import { parseChannelSwitchObservation } from "@xmatrix/protocol";
+import { parseChannelSwitchObservation, type PageRevision } from "@xmatrix/protocol";
 import { expect, type Page } from "./fixtures";
 import { fixtureJson, fixtureRequestBodies, fixtureRule } from "./in-page-api-fixtures";
 import {
@@ -19,7 +19,7 @@ const SWITCH_AGENT = {
   email: "",
 };
 
-function makeSwitchPageDoc(revision: number, bodyLine: string) {
+function makeSwitchPageDoc(channelId: string, revision: number, bodyLine: string) {
   return {
     pageId: SWITCH_PAGE_ID,
     spaceId: E2E_SPACE.id,
@@ -42,13 +42,10 @@ function makeSwitchPageDoc(revision: number, bodyLine: string) {
       basedOnRevision: revision > 1 ? revision - 1 : null,
       createdAt: E2E_NOW,
       authors: [{ kind: "agent" as const, id: "agent:antigravity", label: "antigravity" }],
-      conversationId: E2E_CHANNEL.id,
-    },
+      conversationIds: [channelId],
+    } satisfies PageRevision,
   };
 }
-
-const SWITCH_DOC_V1 = makeSwitchPageDoc(1, "Earlier revision baseline.");
-const SWITCH_DOC_V2 = makeSwitchPageDoc(2, SWITCH_SLICE_TEXT);
 
 export function buildChannelRow(id: string, name: string, offsetMs: number, messageCount: number, contentRevision: number) {
   return {
@@ -88,6 +85,8 @@ export function buildSwitchMessages(channelId: string, bodyText: string) {
 }
 
 export function buildSwitchBundle(channelId: string) {
+  const base = makeSwitchPageDoc(E2E_CHANNEL.id, 1, "Earlier revision baseline.");
+  const current = makeSwitchPageDoc(channelId, 2, SWITCH_SLICE_TEXT);
   return {
     channelId,
     spaceId: E2E_SPACE.id,
@@ -107,13 +106,13 @@ export function buildSwitchBundle(channelId: string) {
     pageSummaries: {
       [SWITCH_PAGE_ID]: {
         pageId: SWITCH_PAGE_ID,
-        title: SWITCH_DOC_V2.title,
+        title: current.title,
         headRevision: 2,
         sections: { [SWITCH_SECTION]: "Status" },
       },
     },
-    pageDocuments: { [SWITCH_PAGE_ID]: SWITCH_DOC_V2 },
-    pageRevisions: { [`${SWITCH_PAGE_ID}:1`]: SWITCH_DOC_V1, [`${SWITCH_PAGE_ID}:2`]: SWITCH_DOC_V2 },
+    pageDocuments: { [SWITCH_PAGE_ID]: current },
+    pageRevisions: { [`${SWITCH_PAGE_ID}:1`]: base, [`${SWITCH_PAGE_ID}:2`]: current },
     pageEdits: {
       spaceId: E2E_SPACE.id,
       messageIds: [`${channelId}-m2`],
@@ -121,7 +120,7 @@ export function buildSwitchBundle(channelId: string) {
         {
           messageId: `${channelId}-m2`,
           pageId: SWITCH_PAGE_ID,
-          title: SWITCH_DOC_V2.title,
+          title: current.title,
           revisions: [{ revision: 2, basedOnRevision: 1 }],
         },
       ],
