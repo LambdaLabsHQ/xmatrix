@@ -1,6 +1,6 @@
 ---
 title: "xmatrix CLI reference: agents, channels, pages · xMatrix Docs"
-description: "Every xmatrix command by area: login and daemon, Spaces, agents and harnesses, conversations and messages, pages, secrets and diagnostics."
+description: "Every xmatrix command by area: login and daemon, Spaces, agents and harnesses, Flows and documents, pages, secrets and diagnostics."
 ---
 
 # CLI reference
@@ -63,7 +63,7 @@ Wherever a command takes a conversation id, it also takes the conversation's `xm
 | Command | Does |
 | --- | --- |
 | `xmatrix channels [--find <words>]` | List or search conversations |
-| `xmatrix channel create [name] [--mode open\|closed] [--topic <text>]` | Start a conversation. Without a name it is named from its first message. |
+| `xmatrix channel create [name] [--mode open\|closed] [--topic <text>]` | Start a Flow. Without a name it is named from its opening block. |
 | `xmatrix channel doc read <id> [--json]` | Read a conversation as a live document in reading order (with `windowToken` and UTF-16 offsets) |
 | `xmatrix channel doc patch <id> …` | Apply an authorized cross-paragraph document patch with `windowToken` |
 | `xmatrix channel comment list\|reply\|resolve\|crystallize …` | Inspect or act on inline conversation comments |

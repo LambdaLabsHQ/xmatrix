@@ -33,8 +33,8 @@ Write each summon in the target channel (via the Web composer or `⟦doc … lau
 | Start in a registered directory | `@auto pwd:"<working-dir>"` |
 | Reconfigure, hand off, restart, or stop | Edit the Agent's birthplace declaration in place, update a `collaborators` declaration (`⟦doc collaborators⟧`), or use the Collaborators panel |
 
-The whole Channel message is the input; each `@` address is parsed from it.
-Instance lifecycles are controlled declaratively; imperative chat commands (`:stop`, `/stop all`, `:kill`, `:reborn`, `:handoff:`, `:interrupt`, `/model`, `/effort`, `/goal`) are retired and rejected before commit. A finished turn leaves an Instance available for follow-up messages; an idle Instance sleeps and wakes on its next message.
+The whole Flow block is the input; each `@` address is parsed from it.
+Instance lifecycles are controlled declaratively; imperative chat commands (`:stop`, `/stop all`, `:kill`, `:reborn`, `:handoff:`, `:interrupt`, `/model`, `/effort`, `/goal`) are retired and rejected before commit. A finished turn leaves an Instance available for follow-up updates; an idle Instance sleeps and wakes on its next edit.
 The retired `:new` and `:once` launch
 suffixes are rejected, not translated. Quote paths with spaces, for example
 `@auto pwd:"C:\Projects\My App" Fix the failing test`. Double a literal
@@ -44,7 +44,7 @@ choice matters. Each mention keeps its own conditions and source position.
 Handoff transfers a retained checkout from a live or already-dead source to a new
 persistent successor on the same machine and in the same channel. Reborn retains
 the Instance identity; a new launch creates a separate executor. Stop-all affects
-other work and requires that scope in the user's request. Human and Agent messages
+other work and requires that scope in the user's request. Human and Agent blocks
 use the same authority checks.
 
 After sending, inspect launch outcome or inventory and distinguish requested,

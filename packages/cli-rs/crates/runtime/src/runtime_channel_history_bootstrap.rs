@@ -536,7 +536,7 @@ pub(crate) fn render_channel_context_block_with_evictions(
         String::new()
     };
     Some(format!(
-        "Also in channel {channel_id} since your last turn — {} message(s). `xmatrix list` \
+        "Also in channel {channel_id} since your last turn — {} block update(s). `xmatrix list` \
          shows who is live now; `xmatrix agent list` shows which harnesses each machine runs.\n\
          \n\
          {resync_note}\
@@ -727,7 +727,7 @@ mod tests {
             Some("2026-08-10T17:09:00.000Z"),
         )
         .unwrap();
-        assert!(block.starts_with("Also in channel channel-1 since your last turn — 2 message(s)"));
+        assert!(block.starts_with("Also in channel channel-1 since your last turn — 2 block update(s)"));
         assert!(block.contains(
             "(2m ago) #7 Yiming Hu [user] [messageId=m-7]:\n  @codex:2:stop wrong branch\n"
         ));

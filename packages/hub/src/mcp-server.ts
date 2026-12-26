@@ -74,10 +74,10 @@ const READ_TOOLS: McpTool[] = [
       required: ["spaceId"], additionalProperties: false },
   },
   {
-    name: "read_channel", title: "Read a channel", annotations: READ_ONLY,
-    description: `The latest messages of a channel, oldest first (at most ${HISTORY_LIMIT}).`,
-    inputSchema: { type: "object", properties: { channelId: id("The channel, from list_channels."),
-      limit: { type: "integer", minimum: 1, maximum: HISTORY_LIMIT, description: "How many recent messages." } },
+    name: "read_channel", title: "Read a Flow", annotations: READ_ONLY,
+    description: `The latest visible blocks of a Flow document (at most ${HISTORY_LIMIT}).`,
+    inputSchema: { type: "object", properties: { channelId: id("The Flow, from list_channels."),
+      limit: { type: "integer", minimum: 1, maximum: HISTORY_LIMIT, description: "How many recent blocks." } },
     required: ["channelId"], additionalProperties: false },
   },
 ];
@@ -106,13 +106,13 @@ const WRITE_TOOLS: McpTool[] = [
     required: ["spaceId", "pageId", "baseRevision", "body"], additionalProperties: false },
   },
   {
-    name: "send_message", title: "Send a message", annotations: { ...WRITES, destructiveHint: true },
-    description: "Post a message in a channel, as you. A summon (@agent, @auto) starts that Agent only with " +
+    name: "send_message", title: "Write to a Flow", annotations: { ...WRITES, destructiveHint: true },
+    description: "Append a block to a Flow document, as you. A summon (@agent, @auto) starts that Agent only with " +
       "launch: true. Without it, address an existing Instance as @agent:instance; a bare summon is refused.",
-    inputSchema: { type: "object", properties: { channelId: id("The channel, from list_channels."),
+    inputSchema: { type: "object", properties: { channelId: id("The Flow, from list_channels."),
       body: { type: "string", minLength: 1, maxLength: 20_000 },
-      replyToMessageId: id("Cross-Channel request messageId to route the answer back to (not for in-Channel quoting)."),
-      launch: { type: "boolean", description: "Start the Agents this message summons." } },
+      replyToMessageId: id("Cross-Channel request block ID to route the answer back to (not for in-Flow quoting)."),
+      launch: { type: "boolean", description: "Start the Agents this block summons." } },
     required: ["channelId", "body"], additionalProperties: false },
   },
 ];

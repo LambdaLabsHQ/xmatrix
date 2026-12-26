@@ -146,7 +146,7 @@ Goal: the Agent can be reached from a channel.
 
   `xmatrix channel create --space <space-id> <channel-name>`
 
-  Then summon the Agent there with a message such as
+  Then summon the Agent there in a Flow block such as
   `@<harness> pwd:"<dir>" <task>`, using the Workspace from Step 5 (or
   `@<harness> repo:<owner/repo> <task>` once GitHub is connected); the Run it starts
   joins the channel.

@@ -42,5 +42,5 @@ xmatrix page read <page-id>     # how each program stands, under programs:
 xmatrix requests                # the requests you hold, and those your programs wait on
 ```
 
-- An Agent asked by a program ends its turn with `⟦doc request reply:<ref>⟧<answer>⟦/doc⟧`, `⟦doc request refuse:<ref>⟧<why>⟦/doc⟧`, or `⟦doc request broke:<ref>⟧<why>⟦/doc⟧`, as the request's message says.
+- An Agent asked by a program ends its turn with `⟦doc request reply:<ref>⟧<answer>⟦/doc⟧`, `⟦doc request refuse:<ref>⟧<why>⟦/doc⟧`, or `⟦doc request broke:<ref>⟧<why>⟦/doc⟧`, as the request block asks.
 - Anyone who can edit the page manages its programs. On a page that takes Agent edits as suggestions, ask a person.
