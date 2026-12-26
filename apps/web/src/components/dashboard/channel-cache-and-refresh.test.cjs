@@ -31,6 +31,7 @@ const {
   hydrateMissingWindowLayoutDeps,
   invalidateChannelOpenBundleSidecars,
   needsMoreOpeningRows,
+  prefetchMissingLinkedPageDocuments,
   prefetchMissingPageEditSnapshots,
   purgeProvisionalChannelSidecars,
   purgeStaleChannelPageEdits,
@@ -43,7 +44,13 @@ const {
   snapshotPersistedOpenBundleFromCaches,
   verifiedOpeningPageEdits,
 } = require("./channel-open-bundle-cache.ts");
-const { hasOpeningContext, hasOpeningMemory, openingEditIds } = require("./channel-opening-context.ts");
+const {
+  hasOpeningContext,
+  hasOpeningMemory,
+  openingContextStatus,
+  openingEditIds,
+  openingInlineLinkedPageIds,
+} = require("./channel-opening-context.ts");
 const { pageReferenceSnapshot } = require("./page-reference-snapshot.ts");
 const {
   createRecentFlowEditSyncPool,
@@ -971,4 +978,81 @@ test("openBundle with pure connector invocations and mixed-case Page refs satisf
   // Mixed-case Page:<id>#<sec> without summary/doc must be detected as a missing embed layout dep.
   const qcNoSummary = new QueryClient();
   assert.equal(hasMissingWindowLayoutDeps({ queryClient: qcNoSummary, userId, spaceId, channelId, messages }), true);
+});
+
+test("openingContextStatus requires current page-document for edit/manual/quote links but not read-only links", async () => {
+  const userId = "user-linked-doc-ctx";
+  const spaceId = "space-linked-doc-ctx";
+  const channelId = "ch-linked-doc-ctx";
+  const editPageId = "22222222-2222-4222-8222-222222222222";
+  const readPageId = "33333333-3333-4333-8333-333333333333";
+  const nowIso = "2026-12-26T08:50:45Z";
+  const messages = [{
+    messageId: "m-linked-1",
+    channelId,
+    sequence: 1,
+    body: `Reviewed page:${readPageId}#status`,
+    from: { kind: "user", identityId: "user:u1", label: "Daniel" },
+    sentAt: nowIso,
+  }];
+  const held = { messages, contentRevision: 7, historyHeadSequence: 1, hasOlderMessages: false };
+  const docV1 = { pageId: editPageId, title: "Spec", body: "# Spec\n\n## Status\nv1", headRevision: 1 };
+  const docV2 = { pageId: editPageId, title: "Spec", body: "# Spec\n\n## Status\nv2", headRevision: 2 };
+
+  const qc = new QueryClient();
+  applyChannelOpenBundleToCaches(qc, userId, {
+    channelId,
+    spaceId,
+    memoryCursorTrail: [],
+    linkedPages: [
+      { linkId: "l-edit", conversationId: channelId, pageId: editPageId, blockId: "status", source: "edit", createdAt: nowIso, lastSeenAt: nowIso },
+      { linkId: "l-read", conversationId: channelId, pageId: readPageId, blockId: "status", source: "read", createdAt: nowIso, lastSeenAt: nowIso },
+    ],
+    pageSummaries: {
+      [editPageId]: { pageId: editPageId, title: "Spec", headRevision: 1, sections: { status: "Status" } },
+      [readPageId]: { pageId: readPageId, title: "Ref", headRevision: 1, sections: { status: "Status" } },
+    },
+    pageDocuments: { [editPageId]: docV1 },
+    pageEdits: { spaceId, messageIds: [], edits: [] },
+  }, 7);
+
+  // Ready when the edit-linked page document matches the summary head; read-only link needs no full document.
+  assert.equal(openingContextStatus(qc, userId, spaceId, channelId, held), "ready");
+
+  // Counterexample 1: another channel's summary advances headRevision to 2, invalidating docV1.
+  // useConversationPages will block Frame 0 on GET /pages/:id, so openingContextStatus must NOT claim "ready".
+  seedBundledPageSummaries(qc, userId, spaceId, {
+    [editPageId]: { pageId: editPageId, title: "Spec", headRevision: 2, sections: { status: "Status" } },
+  });
+  assert.equal(openingContextStatus(qc, userId, spaceId, channelId, held), "missing");
+  assert.equal(hasOpeningContext(qc, userId, spaceId, channelId, held), false);
+
+  // Counterexample 2: evicted page-document for an edit/manual/quote link must also report "missing".
+  const docKey = ["xmatrix", "u", userId, "page-document", spaceId, editPageId];
+  qc.removeQueries({ queryKey: docKey, exact: true });
+  assert.equal(openingContextStatus(qc, userId, spaceId, channelId, held), "missing");
+
+  // While prefetchMissingLinkedPageDocuments is in flight, openingContextStatus reports "pending"
+  // and refreshes only the edit-linked page without ever requesting readPageId.
+  const fetchedIds = [];
+  let resolveRead;
+  const origRead = pageApi.read;
+  pageApi.read = (_spaceId, requestedPageId) => {
+    fetchedIds.push(requestedPageId);
+    return new Promise((resolve) => { resolveRead = resolve; });
+  };
+  try {
+    const linkedIds = openingInlineLinkedPageIds(qc, userId, spaceId, channelId, held);
+    assert.deepEqual(linkedIds, [editPageId]);
+    const pendingFetch = prefetchMissingLinkedPageDocuments(qc, userId, spaceId, "tok", linkedIds);
+    assert.equal(openingContextStatus(qc, userId, spaceId, channelId, held), "pending");
+    resolveRead({ page: docV2 });
+    await pendingFetch;
+  } finally {
+    pageApi.read = origRead;
+  }
+
+  // Once the fresh headRevision=2 document arrives, context is "ready" again without fetching readPageId.
+  assert.deepEqual(fetchedIds, [editPageId]);
+  assert.equal(openingContextStatus(qc, userId, spaceId, channelId, held), "ready");
 });
