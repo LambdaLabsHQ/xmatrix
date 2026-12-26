@@ -25,6 +25,7 @@ import {
 import { prepareDocAiTurn } from "../src/doc-ai-orchestrator";
 import { createHubDocAiToolExecutor } from "../src/doc-ai-tools";
 import { registerDocAiRoutes } from "../src/index-routes-doc-ai";
+import { ALLOWANCE_RULES, consumeDurableWindowQuotas } from "../src/request-allowance";
 import { runXMatrixAiInFlow } from "../src/xmatrix-ai-flow";
 
 function sseResponse(frames) {
@@ -640,9 +641,8 @@ test("zero-AI-credit user completes Flow setup at 0 credits, then hits credit ch
       env: {},
       channelId: "ch-welcome",
       messageId: "msg-setup-1",
-      body: "帮我检查 Space 状态并配置 GitHub",
+      body: "@xmatrix 帮我连接 GitHub",
       actorUserId: "u-zero",
-      mode: "setup_guide",
     },
     {
       createGateway: () => setupGateway,
@@ -665,7 +665,7 @@ test("zero-AI-credit user completes Flow setup at 0 credits, then hits credit ch
   assert.equal(appended[0].underMessageId, "msg-setup-1");
   assert.match(appended[0].body, /GitHub is not connected yet/);
 
-  // 2. Same 0-credit user immediately asks @xmatrix to query a business doc -> blocked by ledger BEFORE gateway.
+  // 2. Same 0-credit user through the SAME @xmatrix entry asks to query a business doc -> blocked by ledger BEFORE gateway.
   const businessGateway = {
     enabled: true,
     async capabilities() { return { tiers: ["auto"], selectModels: [], draining: false }; },
@@ -675,29 +675,34 @@ test("zero-AI-credit user completes Flow setup at 0 credits, then hits credit ch
     },
   };
 
-  const bizRes = await runXMatrixAiInFlow(
-    {
-      env: {},
-      channelId: "ch-welcome",
-      messageId: "msg-biz-1",
-      body: "@xmatrix 帮我查一下公司定价文档",
-      actorUserId: "u-zero",
-      mode: "business",
-    },
-    {
-      createGateway: () => businessGateway,
-      createLedger: () => zeroCreditLedger,
-      resolveSpace: async () => ({ spaceId: "sp-zero", ownerUserId: "u-zero" }),
-      admit: async () => true,
-      readHistory: async () => [],
-      resolveLocale: async () => "zh",
-      append: fakeAppend,
-    },
-  );
-  assert.deepEqual(bizRes, { handled: true, blockedByCredits: true });
-  assert.equal(reserveCalls, 1);
+  for (const [idx, prompt] of [
+    "@xmatrix 帮我查一下公司定价页",
+    "@xmatrix 帮我连接 GitHub 顺便读一下定价文档",
+    "@xmatrix 帮我写一封推广邮件",
+  ].entries()) {
+    const bizRes = await runXMatrixAiInFlow(
+      {
+        env: {},
+        channelId: "ch-welcome",
+        messageId: `msg-biz-${idx + 1}`,
+        body: prompt,
+        actorUserId: "u-zero",
+      },
+      {
+        createGateway: () => businessGateway,
+        createLedger: () => zeroCreditLedger,
+        resolveSpace: async () => ({ spaceId: "sp-zero", ownerUserId: "u-zero" }),
+        admit: async () => true,
+        readHistory: async () => [],
+        resolveLocale: async () => "zh",
+        append: fakeAppend,
+      },
+    );
+    assert.deepEqual(bizRes, { handled: true, blockedByCredits: true }, prompt);
+  }
+  assert.equal(reserveCalls, 3);
   assert.equal(gatewayBusinessCalls, 0);
-  assert.equal(appended.length, 2);
+  assert.equal(appended.length, 4);
   assert.equal(appended[1].messageKind, XMATRIX_AI_REPLY_MESSAGE_KIND);
   assert.match(appended[1].body, /0 Credits/);
 
@@ -769,4 +774,40 @@ test("hasXMatrixAiMention matches operational @xmatrix mentions and ignores code
   assert.equal(hasXMatrixAiMention("```\n@xmatrix in fence\n```"), false);
   assert.equal(hasXMatrixAiMention("email me at hi@xmatrix.page"), false);
   assert.equal(hasXMatrixAiMention("@xmatrix:1 instance ref"), false);
+});
+
+test("doc_ai_setup enforces durable per-account daily (30/24h) and weekly (100/7d) quotas", () => {
+  const quotas = ALLOWANCE_RULES.doc_ai_setup.durableQuotas;
+  assert.ok(Array.isArray(quotas) && quotas.length === 2);
+  const DAY = 24 * 60 * 60_000;
+  let now = 1_766_600_000_000;
+  let history = [];
+
+  // 30 calls within day 1 admitted; 31st refused without recording.
+  for (let i = 0; i < 30; i += 1) {
+    const res = consumeDurableWindowQuotas(history, quotas, now + i * 1_000);
+    assert.equal(res.waitSeconds, 0);
+    history = res.next;
+  }
+  const dayBlocked = consumeDurableWindowQuotas(history, quotas, now + 31_000);
+  assert.ok(dayBlocked.waitSeconds > 0);
+  assert.equal(dayBlocked.next.length, 30);
+
+  // Days 2, 3 (30 each) + Day 4 (10) reach 100 calls inside 7d; 101st hits weekly cap despite daily headroom.
+  for (const [dayOffset, count] of [[1, 30], [2, 30], [3, 10]]) {
+    const base = now + dayOffset * DAY + 60_000;
+    for (let i = 0; i < count; i += 1) {
+      const res = consumeDurableWindowQuotas(history, quotas, base + i * 1_000);
+      assert.equal(res.waitSeconds, 0);
+      history = res.next;
+    }
+  }
+  assert.equal(history.length, 100);
+  const weekBlocked = consumeDurableWindowQuotas(history, quotas, now + 3 * DAY + 120_000);
+  assert.ok(weekBlocked.waitSeconds > 3 * 24 * 3600);
+  assert.equal(weekBlocked.next.length, 100);
+
+  // After 7 full days pass since day 1, rolling window opens again.
+  const reopened = consumeDurableWindowQuotas(history, quotas, now + 7 * DAY + 5_000);
+  assert.equal(reopened.waitSeconds, 0);
 });

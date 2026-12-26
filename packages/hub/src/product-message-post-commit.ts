@@ -273,7 +273,6 @@ export async function dispatchProductMessagePostCommit(input: ProductMessagePost
       messageId: input.messageId,
       body: input.body,
       actorUserId: input.actorUserId,
-      mode: "business",
     }).catch(e => logFail("post_commit.xmatrix_ai", input, e)));
   }
   await dispatchProductMessageLaunches(invokedXMatrixAi ? { ...input, skipFirstMessageAutoStart: true } : input);

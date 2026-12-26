@@ -18,11 +18,23 @@ import { getLocatedDurableObjectStub, type DurableNamespaceLike } from "./relay-
 export type AllowanceClass = "credential" | "anonymous" | "human_connect" | "jev_evaluate"
   | "search_rerank" | "doc_ai" | "doc_ai_setup";
 
-/** A sustained rate per minute, and how many requests may arrive at once. */
+/** A durable rolling window quota persisted in Durable Object storage. */
+export interface AllowanceWindowQuota {
+  readonly max: number;
+  readonly windowMs: number;
+}
+
+/** A sustained rate per minute, how many requests may arrive at once, and optional durable quotas. */
 export interface AllowanceRule {
   perMinute: number;
   burst: number;
+  readonly durableQuotas?: readonly AllowanceWindowQuota[];
 }
+
+const DOC_AI_SETUP_DAILY_LIMIT = 30;
+const DOC_AI_SETUP_WEEKLY_LIMIT = 100;
+const DAY_MS = 24 * 60 * 60_000;
+const WEEK_MS = 7 * DAY_MS;
 
 /**
  * Credential: a client may keep 20 requests/s; a burst of 240 covers a page
@@ -38,8 +50,42 @@ export const ALLOWANCE_RULES: Readonly<Record<AllowanceClass, AllowanceRule>> = 
   jev_evaluate: { perMinute: 10, burst: 10 },
   search_rerank: { perMinute: 30, burst: 30 },
   doc_ai: { perMinute: 20, burst: 10 },
-  doc_ai_setup: { perMinute: 6, burst: 4 },
+  doc_ai_setup: {
+    perMinute: 6,
+    burst: 4,
+    durableQuotas: [
+      { max: DOC_AI_SETUP_DAILY_LIMIT, windowMs: DAY_MS },
+      { max: DOC_AI_SETUP_WEEKLY_LIMIT, windowMs: WEEK_MS },
+    ],
+  },
 };
+
+/**
+ * Pure durable rolling-window quota evaluator (e.g. daily + weekly account caps).
+ * Returns `waitSeconds: 0` and the updated timestamp list when admitted; otherwise
+ * returns the seconds until the tightest exhausted window frees one slot without
+ * recording the refused request.
+ */
+export function consumeDurableWindowQuotas(
+  recent: readonly number[],
+  quotas: readonly AllowanceWindowQuota[],
+  now: number,
+): { readonly waitSeconds: number; readonly next: number[] } {
+  if (quotas.length === 0) return { waitSeconds: 0, next: [] };
+  const maxWindowMs = quotas.reduce((max, q) => Math.max(max, q.windowMs), 0);
+  const pruned = recent.filter((ts) => Number.isFinite(ts) && ts > now - maxWindowMs && ts <= now + 60_000);
+  let waitSeconds = 0;
+  for (const quota of quotas) {
+    const live = pruned.filter((ts) => ts > now - quota.windowMs);
+    if (live.length >= quota.max) {
+      const oldest = live[0] ?? now;
+      const wait = Math.max(1, Math.ceil((oldest + quota.windowMs - now) / 1000));
+      if (wait > waitSeconds) waitSeconds = wait;
+    }
+  }
+  if (waitSeconds > 0) return { waitSeconds, next: pruned };
+  return { waitSeconds: 0, next: [...pruned, now] };
+}
 
 /** A token bucket: `take` answers 0 when admitted, else the seconds until a request fits. */
 export class TokenBucket {

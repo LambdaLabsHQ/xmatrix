@@ -13,6 +13,7 @@ import {
   DOC_AI_SETUP_TOOL_NAMES,
   DOC_AI_TOOL_NAMES,
   XMATRIX_AI_REPLY_MESSAGE_KIND,
+  classifyXMatrixAiFlowMode,
   onboardingLocale,
   type DocAiLedger,
   type DocAiTurnHistoryMessage,
@@ -44,7 +45,8 @@ interface XMatrixAiFlowInput {
   readonly messageId: string;
   readonly body: string;
   readonly actorUserId: string;
-  readonly mode: "setup_guide" | "business";
+  /** Optional explicit override; defaults to `classifyXMatrixAiFlowMode(body)`. */
+  readonly mode?: "setup_guide" | "business";
 }
 
 interface XMatrixAiFlowDeps {
@@ -185,7 +187,8 @@ export async function runXMatrixAiInFlow(
     input.actorUserId,
   );
   const admit = deps.admit ?? admitRequest;
-  const isSetup = input.mode === "setup_guide";
+  const mode = input.mode ?? classifyXMatrixAiFlowMode(input.body);
+  const isSetup = mode === "setup_guide";
   const admitted = isSetup
     ? await admit(input.env, "doc_ai_setup", input.actorUserId, { spaceId })
     : (await admit(input.env, "doc_ai", input.actorUserId, { spaceId }))
@@ -264,7 +267,7 @@ export async function runXMatrixAiInFlow(
         messageId: input.messageId,
         actorUserId: input.actorUserId,
         body: trimmed,
-        mode: input.mode,
+        mode,
         append,
       });
       return { handled: true };
@@ -281,7 +284,7 @@ export async function runXMatrixAiInFlow(
         messageId: input.messageId,
         actorUserId: input.actorUserId,
         body: creditBlockedMessage(locale, error.code),
-        mode: input.mode,
+        mode,
         blockedByCredits: true,
         append,
       });

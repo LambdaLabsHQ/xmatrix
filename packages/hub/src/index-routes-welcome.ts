@@ -93,7 +93,6 @@ export async function guideAgentlessMessage(env: Env, input: {
     messageId: input.messageId,
     body: input.body,
     actorUserId: input.actorUserId,
-    mode: "setup_guide",
   }).catch(() => ({ handled: false as const }));
   if (aiResult.handled) return true;
   const saved = await readLocalePreference(env, { spaceId, userId: input.actorUserId })
