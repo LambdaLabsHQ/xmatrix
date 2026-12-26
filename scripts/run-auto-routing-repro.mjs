@@ -180,7 +180,6 @@ if (hubSuitePackages) {
   }
 }
 const skipBootstrapForCachedPackages = hubSuitePackages && !hubSuiteFiles && hubPackagesAllCached && !saveSeed;
-let hubPrebundleIncludeWorkerd = true;
 let hubPrebundleIncludeInproc = true;
 if (hubSuiteFiles && shouldPrebundle && !process.env.XMATRIX_HUB_TEST_SHARD) {
   const hubFiles = listHubSuiteFiles(join(root, "packages/hub/test"))
@@ -204,10 +203,6 @@ if (hubSuiteFiles && shouldPrebundle && !process.env.XMATRIX_HUB_TEST_SHARD) {
     hubPrebundleIncludeInproc = plan.uncachedFiles.some((file) => (
       HUB_IN_PROCESS_HTTP_E2E_FILES.has(file.slice("packages/hub/".length))
     ));
-    hubPrebundleIncludeWorkerd = plan.uncachedFiles.some((file) => (
-      file.endsWith(".e2e.mjs")
-      && !HUB_IN_PROCESS_HTTP_E2E_FILES.has(file.slice("packages/hub/".length))
-    ));
     const planPath = join(directory, "hub-content-cache-plan.json");
     if (writeTestContentCachePlan(plan, planPath)) {
       hubContentCachePlanFile = planPath;
@@ -229,7 +224,10 @@ const needsPrebundle = shouldPrebundle && (
   (hubSuiteFiles && !hubFilesAllCached)
   || (hubSuitePackages && !hubPackagesAllCached)
 );
-const prebundleIncludeWorkerd = Boolean(hubSuiteFiles && !hubFilesAllCached && hubPrebundleIncludeWorkerd);
+// Defer Wrangler Workerd prebundling (~4-5s) to `packages/hub/test/run-suite.mjs`
+// so Wave 1 non-Workerd suites start immediately after the ~1.2s esbuild
+// source pretranspile + inproc bundle finishes.
+const prebundleIncludeWorkerd = false;
 const prebundleIncludeInproc = Boolean(hubSuiteFiles && !hubFilesAllCached && hubPrebundleIncludeInproc);
 const prebundleIncludeHubSrc = Boolean((hubSuiteFiles && !hubFilesAllCached) || (hubSuitePackages && runCrossClusterHub));
 const prebundleLogScope = hubSuitePackages && !hubSuiteFiles ? "hub-packages" : "hub-tests";

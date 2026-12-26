@@ -169,6 +169,68 @@ function writePrebundledRuntimeConfig(baseConfigText, targetPath) {
   writeFileSync(targetPath, prebundledConfig, "utf8");
 }
 
+async function buildWorkerdBundle({ hubDir, rootDir, protocolAliases, entrypoint, decisionModel }) {
+  const pgOutDir = path.join(rootDir, "pg");
+  const baseConfigPath = path.join(hubDir, "wrangler.test.toml");
+  const baseConfigText = readFileSync(baseConfigPath, "utf8");
+  const pgBuildConfigPath = path.join(rootDir, "wrangler.pg-build.toml");
+  const wranglerAliasLines = Object.entries({
+    "@xmatrix/decision-model": decisionModel,
+    ...protocolAliases,
+  })
+    .map(([key, value]) => `${JSON.stringify(key)} = ${JSON.stringify(value)}`)
+    .join("\n");
+  writeFileSync(
+    pgBuildConfigPath,
+    `${baseConfigText.replace('main = "src/index-scoped-authority-test.ts"', `main = ${JSON.stringify(entrypoint)}`)}\n[alias]\n${wranglerAliasLines}\n`,
+    "utf8",
+  );
+  const pgConfig = path.join(pgOutDir, "wrangler.prebundle.toml");
+  const pgEntry = path.join(pgOutDir, "index-scoped-authority-test.js");
+  await runWranglerDryRun({ hubDir, configPath: pgBuildConfigPath, outDir: pgOutDir, entrypoint });
+  writePrebundledRuntimeConfig(baseConfigText, pgConfig);
+  return { pgConfig, pgEntry };
+}
+
+/**
+ * Prebundle only the PostgreSQL-aliased Workerd test worker via Wrangler so
+ * `packages/hub/test/run-suite.mjs` can overlap Wrangler bundling (~4-5s) with
+ * Wave 1 of non-Workerd Hub suites instead of blocking the entire suite.
+ */
+export async function prebundleWorkerdTestWorker({
+  hubDir,
+  logScope = "hub-tests",
+}) {
+  const startedAt = Date.now();
+  const rootDir = mkdtempSync(path.join(os.tmpdir(), "xmatrix-hub-workerd-prebundle-"));
+  try {
+    const packagesDir = path.resolve(hubDir, "..");
+    const { pgConfig, pgEntry } = await buildWorkerdBundle({
+      hubDir,
+      rootDir,
+      protocolAliases: protocolSourceAliases(packagesDir),
+      entrypoint: path.join(hubDir, "src/index-scoped-authority-test.ts"),
+      decisionModel: path.join(hubDir, "test/fixtures/local-routing-decision.mjs"),
+    });
+    const seconds = ((Date.now() - startedAt) / 1000).toFixed(2);
+    console.log(`[${logScope}] prebundled pg worker in ${seconds}s`);
+    return {
+      env: {
+        XMATRIX_HUB_PREBUNDLED_DEFAULT_ENTRY: pgEntry,
+        XMATRIX_HUB_PREBUNDLED_DEFAULT_CONFIG: pgConfig,
+        XMATRIX_HUB_PREBUNDLED_PG_ENTRY: pgEntry,
+        XMATRIX_HUB_PREBUNDLED_PG_CONFIG: pgConfig,
+      },
+      async cleanup() {
+        rmSync(rootDir, { recursive: true, force: true });
+      },
+    };
+  } catch (error) {
+    rmSync(rootDir, { recursive: true, force: true });
+    throw error;
+  }
+}
+
 /**
  * Prebundle the PostgreSQL-aliased Workerd and in-process Hub test workers and
  * pre-transpile `packages/hub/src/**\/*.ts` once per suite invocation so child
@@ -241,7 +303,6 @@ export async function prebundleHubTestWorkers({
     const entrypoint = path.join(hubDir, "src/index-scoped-authority-test.ts");
     const decisionModel = path.join(hubDir, "test/fixtures/local-routing-decision.mjs");
 
-    const pgOutDir = path.join(rootDir, "pg");
     const inprocEntry = path.join(rootDir, "inproc", "index-scoped-authority-test.mjs");
 
     const buildWorkersPromise = (async () => {
@@ -251,26 +312,11 @@ export async function prebundleHubTestWorkers({
       let pgEntry = "";
       const tasks = [];
       if (includeWorkerd) {
-        const baseConfigPath = path.join(hubDir, "wrangler.test.toml");
-        const baseConfigText = readFileSync(baseConfigPath, "utf8");
-        const pgBuildConfigPath = path.join(rootDir, "wrangler.pg-build.toml");
-        const wranglerAliasLines = Object.entries({
-          "@xmatrix/decision-model": decisionModel,
-          ...protocolAliases,
-        })
-          .map(([key, value]) => `${JSON.stringify(key)} = ${JSON.stringify(value)}`)
-          .join("\n");
-        writeFileSync(
-          pgBuildConfigPath,
-          `${baseConfigText.replace('main = "src/index-scoped-authority-test.ts"', `main = ${JSON.stringify(entrypoint)}`)}\n[alias]\n${wranglerAliasLines}\n`,
-          "utf8",
-        );
-        pgConfig = path.join(pgOutDir, "wrangler.prebundle.toml");
-        pgEntry = path.join(pgOutDir, "index-scoped-authority-test.js");
         tasks.push(
-          runWranglerDryRun({ hubDir, configPath: pgBuildConfigPath, outDir: pgOutDir, entrypoint })
-            .then(() => {
-              writePrebundledRuntimeConfig(baseConfigText, pgConfig);
+          buildWorkerdBundle({ hubDir, rootDir, protocolAliases, entrypoint, decisionModel })
+            .then((built) => {
+              pgConfig = built.pgConfig;
+              pgEntry = built.pgEntry;
             }),
         );
       }
