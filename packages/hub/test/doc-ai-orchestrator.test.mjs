@@ -279,6 +279,54 @@ test("prepareDocAiTurn refunds full reserve on pre-inference 4xx and retains on 
   assert.equal(outcomes[1].outcome, "aborted_ambiguous");
 });
 
+test("Document AI status only exposes a ready gateway after a signed capability check", async () => {
+  const pair = await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"]);
+  const env = {
+    XMATRIX_MOCK_AUTH_TOKEN: "mock-secret",
+    XMATRIX_MOCK_AUTH_USER_ID: "u-1",
+    XMATRIX_AI_GATEWAY_URL: "https://gateway.example.test",
+    XMATRIX_AI_GATEWAY_KEY_ID: "hub-1",
+    XMATRIX_AI_GATEWAY_SIGNING_PRIVATE_KEY: Buffer.from(await crypto.subtle.exportKey("pkcs8", pair.privateKey)).toString("base64"),
+  };
+  const status = async (reply, bindings = env) => {
+    const app = new Hono();
+    const calls = [];
+    registerDocAiRoutes(app, {
+      createGateway: (config) => createDocAiGateway(config, async (url, init) => {
+        calls.push({ url, signature: init.headers.get(XMATRIX_AI_SIGNATURE_HEADER) });
+        return reply();
+      }),
+      resolveSpaceOwner: async () => "owner-1",
+    });
+    const res = await app.request("https://hub.example.test/api/spaces/sp-1/doc-ai/status", {
+      headers: { authorization: "Bearer mock-secret" },
+    }, bindings);
+    assert.equal(res.status, 200);
+    if (bindings === env) {
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0].url, "https://gateway.example.test/v1/capabilities");
+      assert.match(calls[0].signature, /^v1; kid=hub-1; /);
+    } else {
+      assert.equal(calls.length, 0);
+    }
+    return res.json();
+  };
+  const ready = () => Response.json({ tiers: ["auto", "select"], draining: false });
+  assert.equal((await status(ready)).enabled, true);
+  for (const reply of [
+    () => new Response(null, { status: 401 }),
+    () => Response.json({ tiers: [] }),
+    () => new Response("unavailable"),
+    () => { throw new Error("offline"); },
+  ]) {
+    assert.equal((await status(reply)).enabled, false);
+  }
+  const draining = await status(() => Response.json({ tiers: ["auto"], draining: true }));
+  assert.equal(draining.enabled, false);
+  assert.equal(draining.draining, true);
+  assert.equal((await status(ready, { ...env, XMATRIX_AI_GATEWAY_SIGNING_PRIVATE_KEY: "invalid" })).enabled, false);
+});
+
 test("registerDocAiRoutes surfaces structured 402 before opening SSE and 503 when disabled", async () => {
   const mockEnv = {
     XMATRIX_MOCK_AUTH_TOKEN: "mock-secret",

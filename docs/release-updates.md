@@ -12,6 +12,12 @@ Background text tasks (`channel-about` auto-naming/summaries, `page-summary`, `p
 
 Ship Hub and beta CLI. Verify protocol/DB three-tier capability gating, Hub `channel-about`/`page-summary-dispatch` tests, and Rust `runtime_daemon_text_task` unit & mock-ACP isolation tests. No migration is needed. Recover with a CI-validated Hub and CLI revert.
 
+## Unreleased — Deliver Document AI gateway credentials with the Hub
+
+Both Hub release paths use the same optional production environment group. Set `XMATRIX_AI_GATEWAY_URL` to the HTTPS origin, `XMATRIX_AI_GATEWAY_KEY_ID` to the registered signing key ID and `XMATRIX_AI_GATEWAY_SIGNING_PRIVATE_KEY` to the matching Ed25519 PKCS8 key (base64 DER or PEM). Keep upstream credentials on the gateway. With all three absent the release adds no gateway secrets. A partial or malformed group stops deployment before canary upload. A failed capability check or a draining gateway now keeps the Document AI control hidden.
+
+Ship Hub through Production Release Intent. Check canary secret-name readback and the signed-in Document AI status before a sample turn. No migration is required. To recover from a configuration error, restore the last working group and release again. Use a CI-validated revert for a code rollback.
+
 ## Unreleased — Dismiss Machine load hover cards reliably when leaving the tag
 
 Hovering a Machine tag (such as `MachineLoadTag` in the expanded Collaborators rail) no longer leaves its load detail card stuck open after the pointer leaves, scrolls, blurs the window, cancels a pointer gesture, or exits the viewport. `useAnchoredTip` (`apps/web/src/components/dashboard/workspace-shell-recovered.tsx`) now validates live pointer containment against the anchor, interactive card, and narrow connecting bridge (`apps/web/src/components/dashboard/anchored-tip-geometry.ts`) while open, dismisses immediately on window blur, visibility change, scroll, resize, Escape, document leave, `pointercancel`, or outside pointer movement/press, ignores touch `pointerenter` and non-`:focus-visible` focus, and renders portaled cards as Fragment siblings so React portal event bubbling no longer conflicts with anchor hover or click handlers. `UsageMeterChip` (`apps/web/src/components/dashboard/workspace-composer-dialogs.tsx`) now shares `useAnchoredTip` instead of maintaining a separate unguarded portal tooltip.
