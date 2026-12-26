@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Bound Ask lookups when opening a Channel
+
+The Hub looks up each Ask source and its possible xMatrix AI reply by message key before checking visibility. This avoids repeated scans of a long conversation when PostgreSQL statistics lag behind new messages. Only a live AI reply in the same Channel suppresses the Ask action.
+
+Ship Hub through Production Release Intent. Run the PostgreSQL message lifecycle tests before and after ANALYZE and check the launch phase of initial Channel opens. No migration is needed. Recover with a CI-validated Hub revert.
+
 ## Unreleased — Resume the asking Instance from cards answered after sleep
 
 Existing question, choice and secret approval cards can be answered in either order across an automatic wake. The Hub checks the original card and current permissions. A late single-Run approval applies to just the resumed Run. Batch approvals change only checked aliases. A resumed harness sees the answer as input without applying an old tool permission to another request.

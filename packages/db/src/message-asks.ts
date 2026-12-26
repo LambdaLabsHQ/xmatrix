@@ -25,14 +25,16 @@ function messageCanOfferAsk(body: string): boolean {
 }
 
 // Live delivery and #952 retain ownership even while their transport is offline.
+// The reply key is unique. Check visibility in the scalar result so a missing
+// reply cannot turn into a scan of the live timeline for each source message.
 const RECEIVER_SQL = `EXISTS (SELECT 1 FROM data.instances i WHERE i.channel_id=m.channel_id
   AND (i.status IN ('online','busy','idle') OR i.rest_state IN ('sleeping','interrupted')))
   OR EXISTS (SELECT 1 FROM data.runs r WHERE r.channel_id=m.channel_id AND r.status IN ('starting','running'))
   OR m.agent_invocation_targets_json IS NOT NULL
-  OR EXISTS (SELECT 1 FROM data.messages ai_reply WHERE ai_reply.space_id=m.space_id
-    AND ai_reply.channel_id=m.channel_id AND ai_reply.message_kind='${XMATRIX_AI_REPLY_MESSAGE_KIND}'
-    AND ai_reply.message_id=left('xmatrix-ai:' || m.message_id, 200)
-    AND ai_reply.recalled_at IS NULL AND ai_reply.deleted_at IS NULL)
+  OR COALESCE((SELECT ai_reply.channel_id=m.channel_id AND ai_reply.message_kind='${XMATRIX_AI_REPLY_MESSAGE_KIND}'
+    AND ai_reply.recalled_at IS NULL AND ai_reply.deleted_at IS NULL
+    FROM data.messages ai_reply WHERE ai_reply.space_id=m.space_id
+    AND ai_reply.message_id=left('xmatrix-ai:' || m.message_id, 200)), FALSE)
   OR EXISTS (SELECT 1 FROM data.message_attention a WHERE a.space_id=m.space_id AND a.channel_id=m.channel_id
     AND a.message_id=m.message_id AND a.subject_id LIKE 'user:%' AND a.kind IN ('mention','reply','broadcast'))`;
 
@@ -160,11 +162,17 @@ export class PostgresMessageAskRepository {
 }
 
 export function messageAsksSelectSql(channelParam: string, messageIdsParam: string, actorParam: string): string {
+  // Keep the unique source lookup inside LIMIT. With stale statistics the
+  // author and visibility filters can otherwise drive a scan per requested ID.
   return `SELECT ask.message_id,
       NOT (${RECEIVER_SQL}) AND NOT (${DECISION_OWNS_SQL}) AND NOT (${OTHER_STARTUP_SQL}) AND
       ${channelCapabilityPredicate({ capability: "runtime_new_work", channelAlias: "c", principalKindSql: "'user'", principalIdSql: actorParam })}
       AS can_ask FROM data.message_asks ask
-    JOIN data.messages m USING (space_id,channel_id,message_id) JOIN data.channels c USING (space_id,channel_id)
+    JOIN LATERAL (
+      SELECT space_id,channel_id,message_id,author_id,author_kind,body_hash,invocation_input_version,entity_version,
+        edited_at,recalled_at,deleted_at,timeline_sequence,agent_invocation_targets_json
+      FROM data.messages WHERE space_id=ask.space_id AND message_id=ask.message_id LIMIT 1
+    ) m USING (space_id,channel_id,message_id) JOIN data.channels c USING (space_id,channel_id)
     WHERE ask.channel_id=${channelParam} AND ask.message_id=ANY(${messageIdsParam}::text[]) AND ask.author_user_id=${actorParam}
       AND m.author_id=${actorParam} AND ${ASK_MESSAGE_LIVE_SQL}
       ORDER BY ask.message_id LIMIT 100`;

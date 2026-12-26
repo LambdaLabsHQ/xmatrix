@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { Client } from "pg";
-import { CHANNEL_QUIET_MESSAGE_KIND, digestCanonicalCloneCborV1 } from "@xmatrix/protocol";
+import { CHANNEL_QUIET_MESSAGE_KIND, digestCanonicalCloneCborV1, XMATRIX_AI_REPLY_MESSAGE_KIND } from "@xmatrix/protocol";
 import { requireAgentChannelAccess } from "../dist/agent-channel-access.js";
 import { PostgresRegistrationRevocationRepository } from "../dist/agent-registration-revocation.js";
 import { requireChannelCapability } from "../dist/channel-capability-policy.js";
@@ -29,6 +29,7 @@ import { PostgresSpaceControlRepository } from "../dist/space-control.js";
 import { convergeRuntimeAccess } from "../scripts/migrate.mjs";
 import { preparedTestMessage, seedTestMessageChannel, TEST_MESSAGE_HASH } from "./message-postgres-channel.fixture.mjs";
 import { seedSpaceGraph, withIsolatedDb, withTestSchema } from "./pg-seed.fixture.mjs";
+import { checkReadBudget } from "./postgres-read-cost.fixture.mjs";
 import {
   boundedPostgresTransaction,
   connectionString,
@@ -508,6 +509,42 @@ integration("resolveMessageWorkTarget broadcasts to Channel peers regardless of 
     await run("UPDATE data.instances SET rest_state='stopped' WHERE rest_state IN ('sleeping','interrupted')");
     assert.deepEqual(await resolve({ body: "No peers", senderKind: "user" }), { mode: "none", targetInstanceId: null });
   }, { shard: true });
+});
+
+integration("Channel open bounds Ask and AI reply lookups by the requested window before and after ANALYZE", async (t) => {
+  await withIsolatedDb("open_asks", async ({ client, run }) => {
+    await seedMessageSpace(client, { space: "space", channel: "flow", at: new Date().toISOString(),
+      tables: [], members: [{ id: "owner", role: "owner" }] });
+    await run("ALTER TABLE data.messages SET (autovacuum_enabled=false)");
+    const ids = Array.from({ length: 40 }, (_, i) => `m${14961 + i}`);
+    const hash = await digestCanonicalCloneCborV1("help");
+    const insert = `INSERT INTO data.messages(space_id,channel_id,message_id,timeline_sequence,entity_version,
+      author_kind,author_id,message_kind,content_hash,payload_kind,payload_ref,sent_at,updated_at,created_at,search_rank_sequence,body_hash)`;
+    await run(`${insert} SELECT 'space','flow','m'||i,i,1,'user','owner','xmatrix.message.text','hash','inline',
+      'ref',now(),now(),now(),'rank'||i,$1 FROM generate_series(1,15000) i`, [hash]);
+    await run(`INSERT INTO data.message_asks(space_id,channel_id,message_id,author_user_id,input_version,body_hash,commit_certified)
+      SELECT 'space','flow',id,'owner',1,$2,true FROM unnest($1::text[]) id`, [ids, hash]);
+    await run(`${insert} SELECT 'space','flow','xmatrix-ai:'||id,15000+i,1,'system','xmatrix',$2,'hash','inline',
+      'ref',now(),now(),now(),'reply'||i,'reply' FROM unnest($1::text[]) WITH ORDINALITY r(id,i)`, [ids.slice(0, 2), XMATRIX_AI_REPLY_MESSAGE_KIND]);
+    await run("UPDATE data.messages SET recalled_at=now() WHERE message_id=$1", [`xmatrix-ai:${ids[1]}`]);
+
+    for (const statistics of ["initial", "analyzed"]) {
+      if (statistics === "analyzed") await run("ANALYZE data.messages, data.message_asks, data.channels, data.space_members");
+      const { result, cost, wallUs } = await checkReadBudget(client, {
+        queries: ["runtime_agent_launches_envelope_v3"], rows: 1, receivedBytes: 4096,
+        rowWork: 100 * ids.length, bufferAccesses: 50 * ids.length,
+      }, (tx) => {
+        const db = { cacheMode: "disabled", transaction: (_ctx, read) => read(tx) };
+        return new PostgresRuntimeRepository(db, "shard-0").queryAgentLaunches({
+          requestId: randomUUID(), channelId: "flow", actorUserId: "owner", sourceMessageIds: ids,
+          resolvedPlacement: { spaceId: "space", shardId: "shard-0", placementEpoch: 1 },
+        });
+      });
+      t.diagnostic(JSON.stringify({ statistics, ...cost, wallUs }));
+      assert.deepEqual(result.asks.map(a => a.messageId), ids);
+      assert.deepEqual(result.asks.filter(a => !a.canAsk).map(a => a.messageId), [ids[0]]);
+    }
+  }, { authority: false });
 });
 
 integration("unaddressed message asks require one current author choice and serialize against edits, stops, and Jev", async (t) => {
