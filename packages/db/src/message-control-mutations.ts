@@ -16,7 +16,7 @@ import { channelStopScope, fenceChannelRunsForStop } from "./channel-stop-fence.
 import { messageIsSpeech, messageSpeechSql } from "./message-attention-wait.js";
 import { registrationAccess } from "./agent-registration-rows.js";
 import { registrationResourcesWithinOwnerScope } from "./registration-repository-authority.js";
-import { firstMessageSummonId, messageAuthoredForActor, authorizeMessageInvocationSelections, bodyWithoutInvocationSelections, messageSummons, prepareEditInvocationTargetsJson } from "./message-invocation-selections.js";
+import { firstMessageSummonId, messageAuthoredForActor, authorizeMessageInvocationSelections, bodyWithoutInvocationSelections, editRequiresRuntimeNewWorkLock, messageSummons, prepareEditInvocationTargetsJson } from "./message-invocation-selections.js";
 import {
   insertMessageSummonDispatchesInTx,
   maybeAbortMessageSummonDispatchesOnTombstoneInTx,
@@ -157,6 +157,7 @@ import {
   type MessagePrincipal,
   type MessagePublishRow,
   type MessageRow,
+  type MutableChannelLockCapability,
   type MutableMessageRow,
   type PostgresMessageMutationBase,
   type PostgresMessagePlacement,
@@ -523,15 +524,16 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
         state: "reserved" | "committed" | null; fact_digest: string | null;
       };
       if (!input.runProof) {
+        const takesLaunchLock = principal.kind === "user" && input.invocationSelections !== undefined;
         const preflight = (await transaction.query<AppendPreflightRow>({
-          name: "message_append_preflight_v5",
+          name: takesLaunchLock ? "message_append_preflight_launch_v1" : "message_append_preflight_v5",
           text: `WITH message_input AS (
               SELECT $1::text AS space_id,$3::text AS channel_id,
                 $4::text AS principal_kind,$5::text AS principal_id
             ), replay AS MATERIALIZED (
               SELECT command_kind,request_digest,result_json FROM data.idempotency_keys
               WHERE space_id=$1 AND idempotency_key=$2 LIMIT 1
-            ), ${channelCapabilityCte({ capability: "message_append",
+            ), ${channelCapabilityCte({ capability: takesLaunchLock ? "runtime_new_work" : "message_append",
               inputCte: "message_input" })}, reservation AS (
               SELECT channel_id,sequence,state,fact_digest
               FROM data.message_sequence_reservations
@@ -1259,6 +1261,7 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
       access?: MessageMutationAccess;
       lock?: boolean;
       includeDeleted?: boolean;
+      channelCapability?: MutableChannelLockCapability;
     },
   ): Promise<Record<string, unknown>> {
     const spaceId = bounded(input.spaceId, "spaceId");
@@ -1273,6 +1276,8 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
       input.lock === true,
       access,
       input.includeDeleted,
+      false,
+      input.channelCapability,
     );
     await hydrateTombstoneSenders(transaction, spaceId, [row]);
     return serializeMessage(row);
@@ -1290,6 +1295,7 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
       }[];
       principal: MessagePrincipal;
       lock?: boolean;
+      channelCapability?: MutableChannelLockCapability;
     },
   ): Promise<Map<string, Record<string, unknown>>> {
     const spaceId = bounded(input.spaceId, "spaceId");
@@ -1304,6 +1310,7 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
       transaction,
       { spaceId, channelId, entries: normalized, principal: input.principal },
       input.lock === true,
+      input.channelCapability,
     );
     const rows = [...rowsById.values()];
     await hydrateTombstoneSenders(transaction, spaceId, rows);
@@ -1426,6 +1433,9 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
     const { spaceId, channelId, principal, commandId, messageId, expectedVersion, requestDigest } = mutation;
     const normalizedRecoveryOpIds = normalizeDocumentRecoveryOpIds(input.recoveryOpIds);
     const access = MESSAGE_MUTATION_ACCESS[input.family ?? "edit-message"];
+    const channelCapability: MutableChannelLockCapability = editRequiresRuntimeNewWorkLock({
+      principalKind: principal.kind, launch: input.launch, invocationSelections: input.invocationSelections,
+    }) ? "runtime_new_work" : "message_active_command";
     return this.mutateMessage(mutation, "message.edit", "message-edit", access, async (transaction, candidate) => {
       if (candidate.recalled_at !== null || candidate.payload_bundle_base64 === null) {
         throw msgErr("message_not_editable", 409, "Block cannot be edited");
@@ -1520,7 +1530,7 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
         ...(contentRevision !== undefined ? { contentRevision } : {}),
         ...(liveRouting !== undefined ? { liveRouting } : {}),
       };
-    });
+    }, channelCapability);
   }
 
   private async runChannelMoveCommand(

@@ -58,6 +58,8 @@ export interface PostgresDocumentPatchBatchInput {
   principal: MessagePrincipal;
   operations: readonly PostgresDocumentPatchOperation[];
   expectedContentRevision?: number;
+  /** Current revision already read under `lockDocumentRevisionInTx` in this transaction. */
+  lockedContentRevision?: number;
   settledClearProofOpIds?: readonly string[];
   includeLiveRouting?: boolean;
 }

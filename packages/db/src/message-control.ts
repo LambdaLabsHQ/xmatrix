@@ -34,7 +34,7 @@ import type { BlockRevisionRecord } from "./block-store.js";
 import { bumpChannelContentRevision, parseContentRevision } from "./message-move.js";
 import { editMutationPayload } from "./message-edited-since.js";
 import { SYNC_PROFILE_BLOCK_VERSION, type PostgresDocumentPatchBatchInput, type PostgresDocumentPatchBatchResult } from "./message-document-patch.js";
-import { prepareEditInvocationTargetsJson } from "./message-invocation-selections.js";
+import { editRequiresRuntimeNewWorkLock, prepareEditInvocationTargetsJson } from "./message-invocation-selections.js";
 import {
   maybeAbortMessageSummonDispatchesOnTombstoneInTx,
   maybeSyncMessageSummonDispatchesOnEditInTx,
@@ -75,7 +75,7 @@ function assertMsgCheck(check: { ok: boolean; error_code?: string; error_status:
 }
 
 export class PostgresMessageRepository extends PostgresMessageMutationRepository {
-  async lockDocumentRevisionInTx(transaction: DatabaseTransaction, spaceId: string, channelId: string, expectedRevision?: number): Promise<void> {
+  async lockDocumentRevisionInTx(transaction: DatabaseTransaction, spaceId: string, channelId: string, expectedRevision?: number): Promise<number> {
     if (expectedRevision !== undefined && (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0)) {
       throw new MessageAuthorityError("invalid_command", 400, "expectedContentRevision is invalid");
     }
@@ -85,11 +85,11 @@ export class PostgresMessageRepository extends PostgresMessageMutationRepository
         cc AS MATERIALIZED (SELECT content_revision FROM data.channel_content_counters WHERE space_id = $1 AND channel_id = $2 FOR UPDATE)
       SELECT (SELECT COUNT(*) FROM ch) AS ch_count, COALESCE((SELECT content_revision FROM cc), 0) AS content_revision`,
       values: [spaceId, channelId], maxRows: 1 });
-    if (expectedRevision === undefined) return;
     const currentRevision = Number(revRow?.content_revision ?? 0);
-    if (currentRevision !== expectedRevision) {
+    if (expectedRevision !== undefined && currentRevision !== expectedRevision) {
       throw new MessageAuthorityError("revision_conflict", 409, "Document revision changed since you read it", false, "revision_conflict", { currentRevision, expectedRevision });
     }
+    return currentRevision;
   }
 
   async applyDocumentPatchBatchInTx(transaction: DatabaseTransaction, input: Omit<PostgresDocumentPatchBatchInput, "requestId">): Promise<PostgresDocumentPatchBatchResult> {
@@ -111,8 +111,23 @@ export class PostgresMessageRepository extends PostgresMessageMutationRepository
       return input.includeLiveRouting ? { ...receipt, reused: true } : receipt;
     }
     if (input.expectedContentRevision !== undefined) {
-      await this.lockDocumentRevisionInTx(transaction, spaceId, channelId, input.expectedContentRevision);
+      if (input.lockedContentRevision !== undefined) {
+        if (!Number.isSafeInteger(input.expectedContentRevision) || input.expectedContentRevision < 0) {
+          throw new MessageAuthorityError("invalid_command", 400, "expectedContentRevision is invalid");
+        }
+        if (input.lockedContentRevision !== input.expectedContentRevision) {
+          throw new MessageAuthorityError("revision_conflict", 409, "Document revision changed since you read it", false, "revision_conflict", {
+            currentRevision: input.lockedContentRevision, expectedRevision: input.expectedContentRevision,
+          });
+        }
+      } else {
+        await this.lockDocumentRevisionInTx(transaction, spaceId, channelId, input.expectedContentRevision);
+      }
     }
+    const batchChannelCapability = lockOrder.some((op) =>
+      op.kind === "edit" && editRequiresRuntimeNewWorkLock({
+        principalKind: principal.kind, launch: op.launch, invocationSelections: op.invocationSelections,
+      })) ? "runtime_new_work" : "message_active_command";
     const lockedCandidates = await mutableMessagesBatch(transaction, {
       spaceId, channelId, principal,
       entries: lockOrder.map((op) => ({
@@ -121,7 +136,7 @@ export class PostgresMessageRepository extends PostgresMessageMutationRepository
           : op.kind === "restore" ? MESSAGE_MUTATION_ACCESS["block-undo"]
             : op.escalatedAuthorOnly === true ? "author" : MESSAGE_MUTATION_ACCESS["recall-message"],
       })),
-    }, true);
+    }, true, batchChannelCapability);
     for (const op of lockOrder) {
       const candidate = lockedCandidates.get(op.messageId)!;
       await requireBlockHomeWriteCapability(transaction, spaceId, channelId, candidate, principal);

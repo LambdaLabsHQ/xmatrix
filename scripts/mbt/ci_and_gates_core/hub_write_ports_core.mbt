@@ -22,7 +22,11 @@ fn hwp_message_repo_entries() -> Array[(String, Array[String])] {
     ("acknowledge", ma),
     (
       "lockDocumentRevisionInTx",
-      ["channel-document-comments-store.ts", "document-transactions.ts"],
+      [
+        "channel-document-comments-store.ts",
+        "document-transactions.ts",
+        "postgres-message-authority.ts",
+      ],
     ),
   ]
 }
