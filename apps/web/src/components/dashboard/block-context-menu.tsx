@@ -164,7 +164,7 @@ export const BlockContextMenu = memo(function BlockContextMenu({
           <button type="button" role="menuitem" data-armed={recallArmed || undefined}
             className={cn(ITEM_CLASS_NAME, "text-destructive [&_svg]:text-destructive", recallArmed && "bg-destructive/10")}
             onClick={() => { if (!recallArmed) { setRecallArmed(true); return; } onClose(); onRecall(); }}>
-            <Trash2 /> {recallArmed ? "Confirm recall" : "Recall"}
+            <Trash2 /> {recallArmed ? "Confirm delete" : "Delete"}
           </button>
         )}
       </PaperPopover>

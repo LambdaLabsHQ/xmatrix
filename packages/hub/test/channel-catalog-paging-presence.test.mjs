@@ -11,7 +11,7 @@ import {
 import { registerChannelCatalogPagingRoutes } from "../src/channel-catalog-paging-routes.ts";
 import { createChannelCatalogReader } from "../src/channel-catalog-read.ts";
 import { decodeChannelCatalogSyncToken, encodeChannelCatalogSyncToken, planChannelCatalogDelta } from "../src/channel-catalog-sync-token.ts";
-import { channelHeadPreview } from "../src/channel-head-preview.ts";
+import { channelHeadPreview, withChannelHeadPreview } from "../src/channel-head-preview.ts";
 import {
   beginLiveHumanPresenceRead, channelReadsWithLiveHumanPresence,
   channelWithLiveHumanPresence, committedChannelWithLiveHumanPresence,
@@ -251,7 +251,8 @@ test("channelHeadPreview, pageConversation previews, and compactMessageBodyPrevi
   const p1 = channelHeadPreview({ ...head, payloadBundleBase64: null, legacyBody: null, preview: { bodyPreview: "Done", senderSnapshot: { label: "Codex", agentName: "Codex" } } });
   assert.deepEqual([p1.bodyPreview, p1.from.label, p1.from.identityId], ["Done", "Codex", "agent:agent-1"]);
   assert.equal(channelHeadPreview({ ...head, preview: null, payloadBundleBase64: null, legacyBody: "  an   older\n message " }).bodyPreview, "an older message");
-  assert.equal(channelHeadPreview({ ...head, recalledAt: "2026-10-05T00:01:00.000Z", preview: null, payloadBundleBase64: null, legacyBody: null }).bodyPreview, "Message recalled");
+  assert.equal(channelHeadPreview({ ...head, recalledAt: "2026-10-05T00:01:00.000Z", preview: null, payloadBundleBase64: null, legacyBody: null }).bodyPreview, "");
+  assert.equal(withChannelHeadPreview({ id: "c-1", headMessage: { ...head, recalledAt: "2026-10-05T00:01:00.000Z", preview: null, payloadBundleBase64: null, legacyBody: null } }).lastMessage, undefined);
   assert.equal(channelHeadPreview({ ...head, preview: null, payloadBundleBase64: null, legacyBody: "> In progress\n\n— [Relay](https://xmatrix.sh/app/s/pages?page=p#s)\n\nIs this still\n accurate?" }).bodyPreview, "Is this still accurate?");
 
   const conv = { conversationId: "c-1", name: "Upkeep", activityAt: head.sentAt, headSequence: 7, readSequence: 7, agents: [] };

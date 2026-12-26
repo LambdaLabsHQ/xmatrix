@@ -811,11 +811,15 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     const latestEntry = latestHistoryEntry(messages);
     const lastMessage = latestEntry ? channelLastMessagePreviewFromEntry(latestEntry) : undefined;
     const updatedAt = lastMessage?.editedAt ?? lastMessage?.sentAt;
-    if (!messageCount && !updatedAt && !lastMessage) return;
+    const removedIds = new Set(messages.filter((m) => Boolean(m.recalledAt || m.deletedAt)).map((m) => m.messageId));
+    if (!messageCount && !updatedAt && !lastMessage && removedIds.size === 0) return;
     setChannels((current) => {
       let changed = false;
       const next = current.map((channel) => {
         if (channel.id !== channelId) return channel;
+        const currentLastMessageRemoved = Boolean(
+          channel.lastMessage && (channel.lastMessage.recalledAt || removedIds.has(channel.lastMessage.messageId)),
+        );
         const plan = ss.ssPlanChannelSummarySync({
           hasMessageCount: Boolean(messageCount), incomingMessageCount: messageCount ?? 0,
           currentMessageCount: channel.messageCount || 0, hasUpdatedAt: Boolean(updatedAt),
@@ -825,12 +829,16 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
           hasCurrentLastMessage: Boolean(channel.lastMessage),
           currentPreviewTimeMs: channel.lastMessage ? previewTime(channel.lastMessage) : 0,
           lastMessageSameValue: Boolean(lastMessage && channel.lastMessage && sameValue(lastMessage, channel.lastMessage)),
+          currentLastMessageRemoved,
         });
         if (!plan.changed) return channel;
         changed = true;
-        const nextLastMessage = plan.useIncomingLastMessage ? lastMessage : channel.lastMessage;
+        const nextLastMessage = plan.clearLastMessage
+          ? undefined
+          : (plan.useIncomingLastMessage ? lastMessage : channel.lastMessage);
+        const { lastMessage: _prevLastMessage, ...channelWithoutLastMessage } = channel;
         return {
-          ...channel,
+          ...channelWithoutLastMessage,
           messageCount: plan.nextMessageCount,
           updatedAt: plan.useIncomingUpdatedAt && updatedAt ? updatedAt : channel.updatedAt,
           ...(nextLastMessage ? { lastMessage: nextLastMessage } : {}),

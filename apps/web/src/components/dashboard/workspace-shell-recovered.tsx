@@ -580,18 +580,19 @@ function resolveReplyPreview(message: ChannelMessage, replyTarget: ChannelMessag
   const repliedTo = message.replyToMessageId ?? message.replyTo?.messageId;
   if (repliedTo && message.messageId === `xmatrix-summon:${repliedTo}`) return undefined;
   if (message.replyTo && isValidMessageSender(message.replyTo.from)) {
+    if (message.replyTo.recalledAt) return undefined;
     return {
       messageId: message.replyTo.messageId,
       author: message.replyTo.from.label,
-      body: message.replyTo.recalledAt ? "Message recalled" : message.replyTo.bodyPreview,
+      body: message.replyTo.bodyPreview,
       ...replyPreviewSequence(replyTarget?.sequence ?? message.replyTo.sequence),
     };
   }
-  if (!replyTarget) return undefined;
+  if (!replyTarget || replyTarget.recalledAt || replyTarget.deletedAt) return undefined;
   return {
     messageId: replyTarget.messageId,
     author: replyTarget.from.label,
-    body: replyTarget.recalledAt ? "Message recalled" : replyTarget.body,
+    body: replyTarget.body,
     ...replyPreviewSequence(replyTarget.sequence),
   };
 }

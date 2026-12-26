@@ -1853,10 +1853,11 @@ async fn cmd_channel_history(
     }
     let local_images = materialize_history_image_attachments(hub_url, token, &messages).await;
     let now = xmatrix_cli_core::instant::now_utc_rfc3339();
-    for msg in messages
-        .iter()
-        .filter(|m| !protocol::is_work_activity(m.metadata.as_ref()))
-    {
+    for msg in messages.iter().filter(|m| {
+        m.recalled_at.is_none()
+            && m.deleted_at.is_none()
+            && !protocol::is_work_activity(m.metadata.as_ref())
+    }) {
         let text =
             format_history_message_with_local_images(msg, &local_images, now.as_deref(), &threads);
         if !write_history_chunk(&mut out, format_args!("{text}"))? {
@@ -2166,12 +2167,11 @@ pub(crate) fn format_history_message_with_local_images(
     if let Some(folded) = protocol::folded_history_line(msg) {
         return format!("{header} {}\n\n", folded.dimmed());
     }
+    if msg.deleted_at.is_some() || msg.recalled_at.is_some() {
+        return String::new();
+    }
     let mut out = format!("{header}\n");
-    if msg.deleted_at.is_some() {
-        out.push_str("  [message deleted]\n");
-    } else if msg.recalled_at.is_some() {
-        out.push_str("  [message recalled]\n");
-    } else if msg.body.is_empty() {
+    if msg.body.is_empty() {
         out.push('\n');
     } else {
         for line in msg.body.lines() {

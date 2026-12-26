@@ -335,6 +335,20 @@ integration("channel catalog pages, resolves, lean startup, registered Instances
   assert.deepEqual(previewedHead.preview, { bodyPreview: "hello", senderSnapshot: { label: "Owner" } });
   assert.deepEqual([previewedHead.payloadBundleBase64, previewedHead.legacyBody], [null, null]);
 
+  // Removing/recalling the tail block falls back to the previous still-visible block (never a recall tombstone).
+  await withClient((c) => c.query(
+    `INSERT INTO data.messages (space_id,channel_id,message_id,timeline_sequence,author_kind,author_id,message_kind,sent_at,recalled_at,legacy_body,created_at,updated_at)
+     VALUES ('space-catalog','child','message-2-recalled',2,'agent','antigravity:103','xmatrix.message.text','2026-09-01T04:01:00.000Z','2026-09-01T04:02:00.000Z','removed','2026-09-01T04:01:00.000Z','2026-09-01T04:02:00.000Z')`,
+  ));
+  const afterTailRecall = (await repository.page({ ...base, requestId: "flat-after-tail-recall", view: "flat", limit: 50 })).rows.find((r) => r.channel.id === "child").channel;
+  assert.equal(afterTailRecall.headMessage?.messageId, "message-1");
+  assert.equal(afterTailRecall.headMessage?.recalledAt, null);
+  await withClient((c) => c.query(`UPDATE data.messages SET recalled_at='2026-09-01T04:03:00.000Z' WHERE message_id='message-1'`));
+  const afterAllRecalled = (await repository.page({ ...base, requestId: "flat-after-all-recalled", view: "flat", limit: 50 })).rows.find((r) => r.channel.id === "child").channel;
+  assert.equal(afterAllRecalled.headMessage, undefined);
+  await withClient((c) => c.query(`DELETE FROM data.messages WHERE message_id='message-2-recalled'`));
+  await withClient((c) => c.query(`UPDATE data.messages SET recalled_at=NULL WHERE message_id='message-1'`));
+
   assert.deepEqual(catalogInstances(first.rows[0].channel).map((i) => ({ id: i.id, channelInstanceId: i.channelInstanceId })),
     [{ id: "root-40:6", channelInstanceId: "6" }, { id: "root-40:7", channelInstanceId: "7" }]);
   assert.equal(first.counts.active, 60);

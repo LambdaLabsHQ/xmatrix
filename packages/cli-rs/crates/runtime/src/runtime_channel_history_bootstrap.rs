@@ -429,11 +429,7 @@ fn render_history_entry(message: &ChannelMessage, read_at: Option<&str>) -> Stri
         "{}{age}{sequence} {} [{}] [messageId={}]{reply}{placement}{mutation_tag}:\n",
         message.sent_at, message.from.label, message.from.kind, message.message_id
     );
-    if message.recalled_at.is_some() {
-        entry.push_str("  (recalled)\n");
-        return entry;
-    }
-    if message.deleted_at.is_some() {
+    if message.recalled_at.is_some() || message.deleted_at.is_some() {
         entry.push_str("  (deleted)\n");
         return entry;
     }

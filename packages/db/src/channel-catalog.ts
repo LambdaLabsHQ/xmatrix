@@ -413,13 +413,13 @@ const notHistoricalHarnessAnswerSql = (alias: string): string =>
 const HEAD_MESSAGE_COLUMNS = `message.message_id,message.message_kind,message.timeline_sequence,message.sent_at,
   message.author_kind,message.author_id,message.recalled_at,
   ${messagePreviewColumnsSql("message")}`;
-const HEAD_IS_PREVIEW_SQL = `(head.message_id IS NOT NULL AND head.message_kind NOT IN (${NOT_FOR_PREVIEW_KINDS})
+const HEAD_IS_PREVIEW_SQL = `(head.message_id IS NOT NULL AND head.recalled_at IS NULL AND head.message_kind NOT IN (${NOT_FOR_PREVIEW_KINDS})
   AND ${notNornAskSql("head")} AND ${notHistoricalHarnessAnswerSql("head")})`;
 const PREVIEW_FALLBACK_JOIN = `LEFT JOIN LATERAL (
   SELECT ${HEAD_MESSAGE_COLUMNS} FROM data.messages message
   WHERE head.message_id IS NOT NULL AND NOT ${HEAD_IS_PREVIEW_SQL}
     AND message.space_id=channel.space_id AND message.channel_id=channel.channel_id
-    AND message.deleted_at IS NULL AND message.message_kind NOT IN (${NOT_FOR_PREVIEW_KINDS})
+    AND message.deleted_at IS NULL AND message.recalled_at IS NULL AND message.message_kind NOT IN (${NOT_FOR_PREVIEW_KINDS})
     AND ${notNornAskSql("message")} AND ${notHistoricalHarnessAnswerSql("message")}
   ORDER BY message.timeline_sequence DESC LIMIT 1
 ) preview_fallback ON TRUE
@@ -474,7 +474,7 @@ const WAITING_MESSAGE_JOIN = `LEFT JOIN LATERAL (
     AND message.space_id=channel.space_id AND message.channel_id=channel.channel_id
     AND message.timeline_sequence=attention.last_attention_sequence
   LIMIT 1
-) waiting ON waiting.deleted_at IS NULL`;
+) waiting ON waiting.deleted_at IS NULL AND waiting.recalled_at IS NULL`;
 
 /** Shared projected columns & LATERAL joins for bounded catalog row hydration (`page` and `resolve`). */
 function hydratedChannelRowColumnsSql(activityExpr: string, closedGuard = ""): string {

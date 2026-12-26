@@ -561,7 +561,8 @@ export function optimisticDesktopUpdateInstallStatus(status: DesktopUpdateStatus
 
 /* Uses the same protocol compactor as the Hub so live local updates match stored previews. */
 export function channelLastMessagePreviewFromEntry(entry: ChannelMessage): ChannelSnapshot["lastMessage"] {
-  const body = entry.recalledAt ? "Message recalled" : compactMessageBodyPreview(entry.body || "");
+  if (entry.recalledAt || entry.deletedAt) return undefined;
+  const body = compactMessageBodyPreview(entry.body || "");
   const bodyPreview = body || (entry.attachments?.length ? "Attachment" : "");
   const sequence = typeof entry.sequence === "number" && Number.isSafeInteger(entry.sequence) && entry.sequence > 0
     ? entry.sequence
@@ -573,7 +574,6 @@ export function channelLastMessagePreviewFromEntry(entry: ChannelMessage): Chann
     bodyPreview,
     sentAt: entry.sentAt,
     ...(textEditAt(entry) ? { editedAt: entry.editedAt } : {}),
-    recalledAt: entry.recalledAt,
   };
 }
 

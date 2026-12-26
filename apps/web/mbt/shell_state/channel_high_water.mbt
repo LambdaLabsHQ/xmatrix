@@ -497,6 +497,7 @@ pub(all) struct MbtChannelSummarySyncInput {
   hasCurrentLastMessage : Bool
   currentPreviewTimeMs : Double
   lastMessageSameValue : Bool
+  currentLastMessageRemoved : Bool
 }
 
 ///|
@@ -505,6 +506,7 @@ pub(all) struct MbtChannelSummarySyncPlan {
   nextMessageCount : Int
   useIncomingUpdatedAt : Bool
   useIncomingLastMessage : Bool
+  clearLastMessage : Bool
 }
 
 ///|
@@ -524,17 +526,23 @@ pub fn ss_plan_channel_summary_sync(
     input.incomingUpdatedAtMs > input.currentUpdatedAtMs
   let previewEligible = input.hasLastMessage &&
     (!input.hasCurrentLastMessage ||
+      input.currentLastMessageRemoved ||
       input.incomingPreviewTimeMs >= input.currentPreviewTimeMs)
   let useIncomingLastMessage = previewEligible &&
-    !(input.hasCurrentLastMessage && input.lastMessageSameValue)
+    !(input.hasCurrentLastMessage && !input.currentLastMessageRemoved && input.lastMessageSameValue)
+  let clearLastMessage = !input.hasLastMessage &&
+    input.hasCurrentLastMessage &&
+    input.currentLastMessageRemoved
   let changed = nextMessageCount != input.currentMessageCount ||
     useIncomingUpdatedAt ||
-    useIncomingLastMessage
+    useIncomingLastMessage ||
+    clearLastMessage
   {
     changed,
     nextMessageCount,
     useIncomingUpdatedAt,
     useIncomingLastMessage,
+    clearLastMessage,
   }
 }
 

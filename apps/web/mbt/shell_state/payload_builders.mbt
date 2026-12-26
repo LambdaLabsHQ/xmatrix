@@ -255,16 +255,14 @@ pub fn ss_project_renderable_outgoing(
           for j = 0; j < authorized.length(); j = j + 1 {
             if authorized[j].messageId == rid {
               let target = authorized[j]
-              hasReplyTarget = true
-              replyMessageId = target.messageId
-              replyAuthor = target.authorLabel
-              replyBody = if target.recalled {
-                "Message recalled"
-              } else {
-                target.body
+              if !target.recalled {
+                hasReplyTarget = true
+                replyMessageId = target.messageId
+                replyAuthor = target.authorLabel
+                replyBody = target.body
+                hasReplySequence = target.hasSequence
+                replySequence = target.sequence
               }
-              hasReplySequence = target.hasSequence
-              replySequence = target.sequence
               break
             }
           }
