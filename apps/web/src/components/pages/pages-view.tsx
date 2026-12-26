@@ -811,8 +811,8 @@ function PagesView({
     (id: string) => conversations.find((i) => i.conversationId === id)?.name ?? conversation(id)?.name ?? null,
     [conversation, conversations],
   );
-  const referenceActions = useRef({ conversation, onOpenConversation, onOpenSection });
-  referenceActions.current = { conversation, onOpenConversation, onOpenSection };
+  const referenceActions = useRef({ conversation, onOpenConversation, onOpenSection, onOpenInternalLink });
+  referenceActions.current = { conversation, onOpenConversation, onOpenSection, onOpenInternalLink };
 
   const pageCommentsQuery = useQuery({
     queryKey: domainKey("page-comments", [spaceId, pageId]),
@@ -903,6 +903,7 @@ function PagesView({
       channelName: (id) => conversationName(id),
       openPage: (id, blockId) => referenceActions.current.onOpenSection(id, blockId),
       openChannel: (id) => referenceActions.current.onOpenConversation(id),
+      openConnector: (_provider, href) => { referenceActions.current.onOpenInternalLink?.(href); },
       resolveChannel: referenceCatalog?.requestChannel,
       isChannelResolving: channelResolutionState ? (id) => channelResolutionState(id) === "resolving" : undefined,
       mentions,

@@ -361,6 +361,7 @@ export type DocumentComposeContextValue = Readonly<{
   commitInlineBlock?: (input: InlineBlockCommitInput) => Promise<string | null | void>;
   uploadInlineImage?: (file: File, options?: DocumentAttachmentUploadOptions) => Promise<ChannelAttachment | null>;
   mentionCandidates?: readonly InlineMentionCandidate[];
+  onOpenInternalAppLink?: (href: string) => boolean;
 }>;
 
 export const DocumentComposeActionsContext = createContext<DocumentComposeActionsContextValue | null>(null);

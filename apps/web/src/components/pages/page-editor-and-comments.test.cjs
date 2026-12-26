@@ -482,6 +482,26 @@ test("page-undo, page-media, embeds, reference-chips, and program-chips", () => 
   dynSt = dynSt.apply(dynSt.tr.setMeta(referencesKey, true));
   assert.deepEqual(getKeys(dynP, dynSt), [`code-reference:channel:${OLD}:Channel`]);
 
+  // Labeled markdown links for channel:, page:, and xmatrix:connector/ unify with bare chips in WYSIWYG.
+  const PG = "b44314ae-d6ad-4874-98dd-a86efada743a";
+  const openedConnectors = [];
+  const linkTargets = {
+    ...targets,
+    pageTitle: (id) => (id === PG ? "用户日报原题" : null),
+    openConnector: (provider, href) => openedConnectors.push([provider, href]),
+  };
+  const lp = referenceChips(() => linkTargets);
+  const linkSt = pluginState(
+    `[上线审查](channel:${CH}) · [用户日报](page:${PG}#status) · [重新授权](xmatrix:connector/bingwebmaster) · [外链](https://example.test)`,
+    lp,
+  );
+  assert.deepEqual(getKeys(lp, linkSt), [
+    `reference-link:channel:${CH}:上线审查:1`,
+    `reference-link:page:${PG}#status:用户日报:1`,
+    "connector-link:bingwebmaster:重新授权:1",
+  ]);
+  assert.equal(openedConnectors.length, 0);
+
   // Program chips & program-flow
   const NOW = Date.parse("2026-11-12T10:00:00Z");
   const req = (o = {}) => ({

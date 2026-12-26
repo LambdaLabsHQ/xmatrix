@@ -1,8 +1,8 @@
 "use client";
 
 import {
-  EDITABLE_LINK_CLASS, activatesDocumentLink, isExternalDocumentLinkProtocol,
-  isOpenableDocumentLinkProtocol, reserveLinkPress,
+  EDITABLE_LINK_CLASS, activatesDocumentLink, isDirectOpenDocumentLink, isExternalDocumentLinkProtocol,
+  isOpenableDocumentLinkProtocol, reserveLinkPress, resolveDocumentLinkHref,
 } from "../document/document-link";
 import { startTransition, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from "react";
 import { ErrorSlip } from "@/components/ui/error-notice";
@@ -1152,9 +1152,10 @@ export function PageEditor(props: PageEditorProps) {
             dl.remove();
             return true;
           }
-          if (current.editable && !activatesDocumentLink(event)) return true;
+          if (current.editable && !isDirectOpenDocumentLink(anchor) && !activatesDocumentLink(event)) return true;
           if (!isOpenableDocumentLinkProtocol(anchor.protocol)) return true;
-          if (liveRef.current.props.onOpenInternalLink?.(anchor.href)) return true;
+          const targetHref = resolveDocumentLinkHref(anchor);
+          if (liveRef.current.props.onOpenInternalLink?.(targetHref)) return true;
           if (isExternalDocumentLinkProtocol(anchor.protocol)) {
             window.open(anchor.href, "_blank", "noopener,noreferrer");
           }

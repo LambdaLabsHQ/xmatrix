@@ -17,7 +17,11 @@ import { channelLabel } from "./reference-complete";
  * Space page catalog and lightweight `page-reference-summary` entries hydrated
  * from `/channels/open` region bundles (zero full-page fetches on Frame 0).
  */
-export function useLiveBlockReferenceTargets(mode: "edit" | "insert", active: boolean): PageReferenceTargets | undefined {
+export function useLiveBlockReferenceTargets(
+  mode: "edit" | "insert",
+  active: boolean,
+  onOpenInternalAppLink?: (href: string) => boolean,
+): PageReferenceTargets | undefined {
   const referenceCatalog = useMessageReferenceCatalog(active);
   const pageReferenceScope = usePageReferenceScope();
   const queryClient = useQueryClient();
@@ -40,7 +44,7 @@ export function useLiveBlockReferenceTargets(mode: "edit" | "insert", active: bo
   }, [active, queryClient, spaceId, userId]);
 
   return useMemo<PageReferenceTargets | undefined>(() => {
-    if (!active || (!referenceCatalog && !pageReferenceScope)) return undefined;
+    if (!active || (!referenceCatalog && !pageReferenceScope && !onOpenInternalAppLink)) return undefined;
     const pagesById = new Map((referenceCatalog?.pages ?? []).map((p) => [p.pageId, p]));
     const channelsById = new Map((referenceCatalog?.channels ?? []).map((c) => [c.id, channelLabel(c)]));
     const channelResolutionState = referenceCatalog?.channelResolutionState;
@@ -76,11 +80,14 @@ export function useLiveBlockReferenceTargets(mode: "edit" | "insert", active: bo
       channelName: (channelId) => channelsById.get(channelId) ?? null,
       openPage: (pageId, blockId) => pageReferenceScope?.onOpenPage(pageId, blockId),
       openChannel: (channelId) => referenceCatalog?.onOpenChannel(channelId),
+      ...(onOpenInternalAppLink
+        ? { openConnector: (_provider: string, href: string) => { onOpenInternalAppLink(href); } }
+        : {}),
       resolveChannel: referenceCatalog?.requestChannel,
       isChannelResolving: channelResolutionState
         ? (channelId) => channelResolutionState(channelId) === "resolving"
         : undefined,
       promoteInlineCodeReferences: true,
     };
-  }, [active, mode, pageReferenceScope, queryClient, referenceCatalog, spaceId, summaryVersion, userId]);
+  }, [active, mode, onOpenInternalAppLink, pageReferenceScope, queryClient, referenceCatalog, spaceId, summaryVersion, userId]);
 }

@@ -1,6 +1,9 @@
 "use client";
 
-import { EDITABLE_LINK_CLASS, activatesDocumentLink, isAppleContextMenuCtrlClick, startLinkSelection } from "../document/document-link";
+import {
+  EDITABLE_LINK_CLASS, activatesDocumentLink, isAppleContextMenuCtrlClick, isDirectOpenDocumentLink,
+  isExternalDocumentLinkProtocol, resolveDocumentLinkHref, startLinkSelection,
+} from "../document/document-link";
 import { useEffect, useLayoutEffect, useRef, type MutableRefObject } from "react";
 import { markdownToPageDoc } from "@xmatrix/protocol/page-document";
 import { useDocumentSessionPool } from "@/components/document/document-session-context";
@@ -209,7 +212,8 @@ export function PageDocumentStatic({
         }
         const anchor = target?.closest<HTMLAnchorElement>("a[href]");
         if (anchor && event.button === 0) {
-          if (canEdit && onClickProse && !anchor.hasAttribute("download")) {
+          const directOpen = isDirectOpenDocumentLink(anchor);
+          if (canEdit && onClickProse && !anchor.hasAttribute("download") && !directOpen) {
             if (!event.currentTarget.ownerDocument.getSelection()?.isCollapsed) {
               event.preventDefault();
               return;
@@ -220,7 +224,12 @@ export function PageDocumentStatic({
               return;
             }
           }
-          if (onOpenInternalLink?.(anchor.href)) event.preventDefault();
+          const targetHref = resolveDocumentLinkHref(anchor);
+          if (onOpenInternalLink?.(targetHref)) {
+            event.preventDefault();
+          } else if (directOpen || !isExternalDocumentLinkProtocol(anchor.protocol)) {
+            event.preventDefault();
+          }
           return;
         }
         if (!canEdit || !onClickProse || event.button !== 0) return;
