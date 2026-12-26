@@ -34,6 +34,7 @@ import {
 } from "../../../scripts/test-telemetry/node-suite.mjs";
 import { dedicatedMachine } from "../../../scripts/ci-machine.mjs";
 import { partitionCachedTests } from "../../../scripts/test-content-cache.mjs";
+import { templateCloneLockKey } from "../../db/test/template-clone-lock.mjs";
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
 const hubDir = path.resolve(testDir, "..");
@@ -528,12 +529,11 @@ function buildHubPoolTasks(files, workerFloor, history) {
   const pgBatches = [];
   if (pgBatched.length > 0) {
     // Balance PG batch count against cold Node+ESM+PG-pool boot cost (~8-10s
-    // per worker on 4-vCPU runners): keep light subsets in 2 lanes and standard
-    // full runs (~76s total test weight) in 3 balanced lanes (+ pg-error-batch),
-    // saving one cold worker boot and freeing a Wave-2 slot so small isolated/
-    // unit tasks finish inside Wave 2 instead of spilling into a Wave-3 tail.
+    // per worker on 4-vCPU runners): keep light subsets in 2 lanes and full
+    // runs in 4 balanced lanes (+ pg-error-batch) so PG batches stay shorter
+    // than Wave-1 http-inproc/e2e-shared lanes and never crowd Wave 1.
     const totalPgWeightMs = pgBatched.reduce((sum, file) => sum + knownDuration(file, 1_800), 0);
-    const maxPgBatches = totalPgWeightMs <= 20_000 ? 2 : totalPgWeightMs <= 120_000 ? 3 : 4;
+    const maxPgBatches = totalPgWeightMs <= 20_000 ? 2 : 4;
     const batchCount = Math.max(1, Math.min(pgBatched.length, maxPgBatches));
     const bins = packBatchesByWeight(pgBatched, batchCount, (file) => 400 + knownDuration(file, 1_800));
     bins.forEach((bin, index) => {
@@ -647,17 +647,6 @@ function buildHubPoolTasks(files, workerFloor, history) {
     pureCount: pure.length,
     pureBatchCount: pureBatches.length,
   };
-}
-
-// Mirror `packages/db/test/postgres-database.fixture.mjs`'s template lock hash
-// so background per-lane template clones serialize cleanly against lane #0's
-// `isolatedPostgres()` calls and never trigger SQLSTATE 55006.
-function templateCloneLockKey(templateName) {
-  let hash = 0x786d6174;
-  for (let index = 0; index < templateName.length; index += 1) {
-    hash = ((hash * 31) ^ templateName.charCodeAt(index)) | 0;
-  }
-  return hash;
 }
 
 const POSTGRES_IDENTIFIER = /^[a-z_][a-z0-9_]{0,62}$/u;
@@ -836,10 +825,11 @@ try {
     acquireSlot,
     runTask,
     isTaskReady: (task) => !task.requiresWorkerd || workerdReady,
-    // Reserve one slot for the background Wrangler dry-run until Workerd
-    // bundling completes (~3-4s), avoiding CPU oversubscription while Wave 1
-    // non-Workerd suites get an immediate head start.
-    effectiveFloor: () => (workerdReady ? resourcePlan.concurrency : Math.max(1, resourcePlan.concurrency - 1)),
+    // Cap Wave-1 head-start workers to 2 while multi-threaded Wrangler esbuild
+    // runs (~4s) so Wrangler keeps 2 free vCPUs and finishes without thrashing,
+    // while the two heaviest non-Workerd lanes (`http-inproc#1/#2`) already
+    // start 3-4s early and warm NODE_COMPILE_CACHE for the full pool.
+    effectiveFloor: () => (workerdReady ? resourcePlan.concurrency : Math.max(1, Math.min(2, resourcePlan.concurrency - 1))),
     readySignals: workerdPrebundlePromise ? [workerdPrebundlePromise] : [],
     samplePressure: hostPressureGated
       ? readHostPressure

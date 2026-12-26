@@ -192,6 +192,26 @@ async function buildWorkerdBundle({ hubDir, rootDir, protocolAliases, entrypoint
   return { pgConfig, pgEntry };
 }
 
+function workerdPrebundleEnv({ pgEntry, pgConfig }) {
+  return {
+    XMATRIX_HUB_PREBUNDLED_DEFAULT_ENTRY: pgEntry,
+    XMATRIX_HUB_PREBUNDLED_DEFAULT_CONFIG: pgConfig,
+    XMATRIX_HUB_PREBUNDLED_PG_ENTRY: pgEntry,
+    XMATRIX_HUB_PREBUNDLED_PG_CONFIG: pgConfig,
+  };
+}
+
+async function withTempPrebundleDir(prefix, build) {
+  const rootDir = mkdtempSync(path.join(os.tmpdir(), prefix));
+  const removeRoot = () => rmSync(rootDir, { recursive: true, force: true });
+  try {
+    return await build(rootDir, removeRoot);
+  } catch (error) {
+    removeRoot();
+    throw error;
+  }
+}
+
 /**
  * Prebundle only the PostgreSQL-aliased Workerd test worker via Wrangler so
  * `packages/hub/test/run-suite.mjs` can overlap Wrangler bundling (~4-5s) with
@@ -202,8 +222,7 @@ export async function prebundleWorkerdTestWorker({
   logScope = "hub-tests",
 }) {
   const startedAt = Date.now();
-  const rootDir = mkdtempSync(path.join(os.tmpdir(), "xmatrix-hub-workerd-prebundle-"));
-  try {
+  return withTempPrebundleDir("xmatrix-hub-workerd-prebundle-", async (rootDir, removeRoot) => {
     const packagesDir = path.resolve(hubDir, "..");
     const { pgConfig, pgEntry } = await buildWorkerdBundle({
       hubDir,
@@ -215,20 +234,12 @@ export async function prebundleWorkerdTestWorker({
     const seconds = ((Date.now() - startedAt) / 1000).toFixed(2);
     console.log(`[${logScope}] prebundled pg worker in ${seconds}s`);
     return {
-      env: {
-        XMATRIX_HUB_PREBUNDLED_DEFAULT_ENTRY: pgEntry,
-        XMATRIX_HUB_PREBUNDLED_DEFAULT_CONFIG: pgConfig,
-        XMATRIX_HUB_PREBUNDLED_PG_ENTRY: pgEntry,
-        XMATRIX_HUB_PREBUNDLED_PG_CONFIG: pgConfig,
-      },
+      env: workerdPrebundleEnv({ pgEntry, pgConfig }),
       async cleanup() {
-        rmSync(rootDir, { recursive: true, force: true });
+        removeRoot();
       },
     };
-  } catch (error) {
-    rmSync(rootDir, { recursive: true, force: true });
-    throw error;
-  }
+  });
 }
 
 /**
@@ -343,12 +354,7 @@ export async function prebundleHubTestWorkers({
         // Every remaining Workerd E2E either tests PostgreSQL/Norn routing or
         // the Cloudflare DO RPC boundary (which does not use @xmatrix/decision-model),
         // so both default and PG lanes reuse the single minified PG worker bundle.
-        ...(includeWorkerd ? {
-          XMATRIX_HUB_PREBUNDLED_DEFAULT_ENTRY: workerBundles.pgEntry,
-          XMATRIX_HUB_PREBUNDLED_DEFAULT_CONFIG: workerBundles.pgConfig,
-          XMATRIX_HUB_PREBUNDLED_PG_ENTRY: workerBundles.pgEntry,
-          XMATRIX_HUB_PREBUNDLED_PG_CONFIG: workerBundles.pgConfig,
-        } : {}),
+        ...(includeWorkerd ? workerdPrebundleEnv(workerBundles) : {}),
         ...(includeInproc ? { XMATRIX_HUB_PREBUNDLED_INPROC_ENTRY: inprocEntry } : {}),
         ...(transpiled.hubSrc ? { XMATRIX_HUB_PRETRANSPILED_SRC: transpiled.hubSrc } : {}),
         ...(transpiled.dbSrc ? { XMATRIX_HUB_PRETRANSPILED_DB_SRC: transpiled.dbSrc } : {}),
