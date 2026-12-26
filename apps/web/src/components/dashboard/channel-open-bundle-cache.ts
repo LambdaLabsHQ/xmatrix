@@ -865,22 +865,45 @@ export async function prefetchMissingInlineDiffBaselines(
   }
 }
 
-/** Clears message-scoped sidecar bundle caches for `channelId` after a new or edited message arrives. */
+/** True when a `page-message-edits` React Query key for `channelId` is unversioned or strictly behind `staleBelowRevision`. */
+export function isStalePageMessageEditsQuery(
+  queryKey: readonly unknown[],
+  channelId: string,
+  staleBelowRevision?: number,
+): boolean {
+  const domainIdx = queryKey.indexOf("page-message-edits");
+  if (domainIdx < 0 || queryKey[domainIdx + 1] !== channelId) return false;
+  if (staleBelowRevision === undefined) return true;
+  const revTag = queryKey[domainIdx + 2];
+  if (typeof revTag !== "string" || !revTag.startsWith("rev:")) return true;
+  const parsed = Number(revTag.slice(4));
+  return !Number.isSafeInteger(parsed) || parsed < staleBelowRevision;
+}
+
+/**
+ * Clears message-scoped sidecar bundle caches for `channelId` after a new or edited message arrives.
+ * When `staleBelowRevision` is provided, sidecars already stamped at `>= staleBelowRevision` are preserved
+ * so applying a fresher `/open` history page does not destroy the sidecars that the same `/open` just seeded.
+ */
 export function invalidateChannelOpenBundleSidecars(
   queryClient: QueryClient,
   userId: string,
   channelId: string,
+  staleBelowRevision?: number,
 ): void {
   if (!userId || !channelId) return;
   const cache = queryClient.getQueryCache();
-  for (const queryKey of [
-    bundledLaunchesKey(userId, channelId),
-    bundledPageEditsKey(userId, channelId),
-    pageEditsScopeKey(userId, channelId),
-  ]) {
+  const removeIfStale = (queryKey: readonly unknown[], cachedRevision: number | undefined) => {
+    if (staleBelowRevision !== undefined && cachedRevision !== undefined && cachedRevision >= staleBelowRevision) return;
     const query = cache.get(queryClient.defaultQueryOptions({ queryKey }).queryHash);
     if (query) cache.remove(query);
-  }
+  };
+  const launchesKey = bundledLaunchesKey(userId, channelId);
+  removeIfStale(launchesKey, queryClient.getQueryData<CachedBundledLaunches>(launchesKey)?.contentRevision);
+  const editsKey = bundledPageEditsKey(userId, channelId);
+  removeIfStale(editsKey, queryClient.getQueryData<CachedBundledPageEdits>(editsKey)?.contentRevision);
+  const scopeKey = pageEditsScopeKey(userId, channelId);
+  removeIfStale(scopeKey, queryClient.getQueryData<{ revision?: number }>(scopeKey)?.revision);
 }
 
 /**
@@ -891,18 +914,26 @@ export function purgeStaleChannelPageEdits(
   queryClient: QueryClient,
   userId: string | null | undefined,
   channelId: string,
+  staleBelowRevision?: number,
 ): void {
   if (!channelId) return;
   if (userId) {
-    invalidateChannelOpenBundleSidecars(queryClient, userId, channelId);
-    queryClient.removeQueries({ queryKey: xmatrixQueryKeys.domain({ userId }, "page-message-edits", [channelId]) });
+    invalidateChannelOpenBundleSidecars(queryClient, userId, channelId, staleBelowRevision);
+    const prefix = xmatrixQueryKeys.domain({ userId }, "page-message-edits", [channelId]);
+    if (staleBelowRevision === undefined) {
+      queryClient.removeQueries({ queryKey: prefix });
+      return;
+    }
+    queryClient.removeQueries({
+      queryKey: prefix,
+      predicate: (query) => Array.isArray(query.queryKey) && isStalePageMessageEditsQuery(query.queryKey, channelId, staleBelowRevision),
+    });
     return;
   }
   queryClient.removeQueries({
     predicate: (query) =>
       Array.isArray(query.queryKey)
-      && query.queryKey.includes("page-message-edits")
-      && query.queryKey.includes(channelId),
+      && isStalePageMessageEditsQuery(query.queryKey, channelId, staleBelowRevision),
   });
 }
 
