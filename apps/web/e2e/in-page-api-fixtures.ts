@@ -94,7 +94,7 @@ export type FixtureResponder =
    * exist while a request is still outstanding. Release it with
    * `releaseFixture(page, id)`.
    */
-  | { kind: "deferred"; status?: number; json: unknown; headers?: Record<string, string> };
+  | { kind: "deferred"; status?: number; json: unknown; forChannelId?: string; headers?: Record<string, string> };
 
 export type FixtureRule = {
   /** Stable id so a spec can read back the requests this rule served. */
@@ -547,7 +547,7 @@ function installInterceptor({
 
           // A single POST /channels/open URL serves every Flow. Match the
           // request before logging it as evidence of a particular prewarm.
-          if (rule.responder.kind === "static" && rule.responder.forChannelId !== undefined
+          if (rule.responder.forChannelId !== undefined
             && JSON.parse(body || "{}").channelId !== rule.responder.forChannelId) continue;
           if (rule.responder.kind === "static" && rule.responder.forOpenCursor) {
             const cursor = rule.responder.forOpenCursor as { beforeMessageId: string } | { afterSequence: number };

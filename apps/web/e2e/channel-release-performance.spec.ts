@@ -1,5 +1,5 @@
 import { expect, test } from "./fixtures";
-import { assertSwitchVisible, deferAllChannelReads, openWithPendingMemory, SAMPLE_TAIL_LIMIT, type SwitchShape } from "./memory-switch-fixtures";
+import { assertSwitchVisible, completedSwitchTiming, deferAllChannelReads, openWithPendingMemory, SAMPLE_TAIL_LIMIT, type SwitchShape } from "./memory-switch-fixtures";
 import { paintedRowMoves, paintedRowOverlaps, paintedTimelineFrames, recordPaintedTimelineFrames } from "./painted-timeline-frames";
 import { E2E_DESKTOP_CONTEXT, fixtureRequestBodies, releaseFixture } from "./workspace-fixtures";
 
@@ -37,13 +37,10 @@ for (const [index, shape] of shapes.entries()) {
       if (path === "preload") await releaseFixture(page, "open-bundle-b", "pointerup");
       await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2, { delay: path === "preload" ? 50 : 0 });
       await assertSwitchVisible(page, id, text);
-      await expect.poll(() => fixtureRequestBodies(page, "sample-timing")).toHaveLength(1);
 
       const press = await page.evaluate(() => performance.getEntriesByName("sample-press").at(-1)!.startTime);
       const frames = await paintedTimelineFrames(page);
-      const reports = await fixtureRequestBodies(page, "sample-timing");
-      expect(reports).toHaveLength(1);
-      const [report] = reports;
+      const { timing, wait } = await completedSwitchTiming(page);
       const first = frames.find(frame =>
         frame.at >= press && frame.open && frame.tops[`message:${id}-m2`] !== undefined);
       if (!first) throw new Error("No painted frame with the selected message");
@@ -58,9 +55,12 @@ for (const [index, shape] of shapes.entries()) {
       const older = (await fixtureRequestBodies(page, "open-older")).length;
       const reads = requests.length;
       const ms = Math.round(first.at - press);
-      console.log("[channel-release]", JSON.stringify({ sample: index + 1, path, cache: report!.cache, ms, reads, deltas, older, moves: moves.length, overlaps: overlaps.length }));
+      console.log("[channel-release]", JSON.stringify({
+        sample: index + 1, path, cache: timing.cache, ms, messagesMs: timing.messagesMs, visibleMs: timing.visibleMs,
+        waitingMs: wait?.waitingMs, stage: wait?.stage, reads, deltas, older, moves: moves.length, overlaps: overlaps.length,
+      }));
       expect(reads).toBe(1);
-      expect(report!.cache).toBe(path);
+      expect(timing.cache).toBe(path);
       expect(moves).toEqual([]);
       expect(overlaps).toEqual([]);
       expect(shown.every(frame => frame.open && frame.tops[`message:${id}-m2`] !== undefined)).toBe(true);
