@@ -243,7 +243,7 @@ export function buildLaunchInspectorEntry({
     sourceMessageId: launch.sourceMessageId, instanceId: launch.instanceId, channelId: launch.channelId,
     context: (
       <>
-        {shared && <p className={INVOCATION_DESC_CLASS}>This mention shares the first invocation of this agent and lifecycle in this message.</p>}
+        {shared && <p className={INVOCATION_DESC_CLASS}>This mention shares the first invocation of the same agent and lifecycle in this block.</p>}
         {execution && !unavailable && <MentionReplyRecovery key={execution.id} execution={execution} />}
         {notes?.length ? (
           <NoticeLines
