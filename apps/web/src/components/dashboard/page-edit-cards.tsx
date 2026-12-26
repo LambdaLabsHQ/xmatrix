@@ -10,7 +10,8 @@ import { flowLayoutRetention } from "@/lib/query/flow-layout-retention";
 import { useAuth } from "@/lib/auth-context";
 import { useScopedEffect } from "@/lib/lifecycle/use-scope";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
-import { pageApi, type PageDocument } from "@/lib/pages/page-client";
+import type { PageDocument } from "@/lib/pages/page-client";
+import { pageRevisionQuery } from "@/lib/pages/page-revision-query";
 import { useDocumentSessionPool } from "@/components/document/document-session-context";
 import { pageDocumentQuery, pageLinksQuery, preloadPageChunks } from "@/components/pages/page-tree-panel";
 import { MEMORY_SHEET_CLASS, MemoryActivityBadge } from "./memory-activity-badge";
@@ -181,14 +182,8 @@ function PageEditCard({ edit, channelId, spaceId, token, onOpen }: {
   const latestRevision = useMemo(() => (revisions.length ? Math.max(...revisions) : 0), [revisions]);
   const read = useQueries({
     queries: revisions.map((revision) => ({
-      // Caches the complete `PageDocument` for edit cards and Frame-0 page opening; kept distinct from
-      // `"page-document-revision-body"` which caches markdown `string` bodies only.
-      queryKey: xmatrixQueryKeys.domain({ userId: user?.id ?? "anonymous" }, "page-document-revision",
-        [spaceId, edit.pageId, revision]),
-      enabled: Boolean(token) && revision > 0, staleTime: Infinity, retry: false,
-      ...flowLayoutRetention,
-      queryFn: ({ signal }: { signal: AbortSignal }) =>
-        pageApi.read(spaceId, edit.pageId, token, revision, signal).then((result) => result.page),
+      ...pageRevisionQuery(user?.id ?? null, spaceId, edit.pageId, token, revision),
+      enabled: Boolean(token) && revision > 0,
     })),
     combine: (results) => ({
       pages: results.map((result) => result.data),
