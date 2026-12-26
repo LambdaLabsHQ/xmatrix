@@ -339,7 +339,7 @@ pub fn classify_non_api_error(
     return {
       isDefect: false,
       error: {
-        message: "Couldn't confirm the message was sent. It may or may not have been written; sending it again is safe.",
+        message: "Couldn't confirm the block was saved. It may or may not have been written; retrying is safe.",
         retryable: true,
         requiresSignIn: false,
         reference: None,

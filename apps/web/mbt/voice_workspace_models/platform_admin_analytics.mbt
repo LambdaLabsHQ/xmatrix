@@ -532,7 +532,7 @@ pub fn pa_activation_funnel_json(
     make_step("space", "Joined or made a Space", space),
     make_step("machine", "Connected a Machine", machine),
     make_step("agent", "Added an Agent", agent),
-    make_step("message", "Sent a message of their own", message),
+    make_step("message", "Wrote to a Flow", message),
     make_step("active", "Active in the last 7 days", active),
   ]).stringify()
 }

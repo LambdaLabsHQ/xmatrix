@@ -162,7 +162,7 @@ pub fn svd_plan_send_stage_json(
     active_channel_id
   }
   if channel_id.length() == 0 {
-    return "{\"ok\":false,\"message\":\"No active Channel is open to send that message.\"}"
+    return "{\"ok\":false,\"message\":\"No active Flow is open to write that draft.\"}"
   }
   let channel_title = if active_surface_kind == "channel" {
     active_surface_title
@@ -199,9 +199,9 @@ pub fn svd_plan_send_stage_json(
   out["draft"] = Json::object(draft)
   out["statusLabel"] = Json::string("Confirm send to #" + channel_title)
   out["reply"] = Json::string(
-    "Staged message draft for #" +
+    "Staged draft for #" +
     channel_title +
-    " awaiting explicit user confirmation in the Voice dock (not sent yet): " +
+    " awaiting explicit user confirmation in the Voice dock (not written yet): " +
     directive_text,
   )
   Json::object(out).stringify()

@@ -60,7 +60,7 @@ export function OlderMessagesSkeleton({
       data-testid="older-history-loader"
       className="pointer-events-none"
       role="status"
-      aria-label="Loading older messages"
+      aria-label="Loading earlier blocks"
     >
       {renderMessageSkeletonRows(OLDER_MESSAGE_SKELETON_ROWS, compactLayout, inPageMargin)}
     </div>
@@ -87,7 +87,7 @@ export function MessageTimelineSkeleton({
         short ? cn("app-message-timeline-skeleton-short justify-start", !compactLayout && TIMELINE_TOP_PADDING_CLASS_NAME) : "pt-0!",
       )}
       role="status"
-      aria-label={known ? `Loading history for ${known.toLocaleString()} messages` : "Loading messages"}
+      aria-label={known ? `Loading document (${known.toLocaleString()} blocks)` : "Loading document"}
     >
       {renderMessageSkeletonRows(rows, compactLayout)}
       {reserveDesktopTail && !short && (

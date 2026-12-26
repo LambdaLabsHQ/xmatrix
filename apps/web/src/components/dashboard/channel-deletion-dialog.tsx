@@ -63,7 +63,7 @@ export function ChannelDeletionDialog({ channel, token, onCancel, onDeleted }: {
   return <CenteredDialogShell open busy={busy} labelledBy="channel-deletion-title" onCancel={onCancel} panelClassName="max-w-sm">
     <DialogPanelHeader labelledBy="channel-deletion-title" title={`Delete #${channelTitle(channel)}?`} />
     <div className="space-y-3 px-5 py-4 text-sm">
-      <p>Its messages are deleted for everyone. Linked Pages stay. This cannot be undone.</p>
+      <p>Its content is deleted for everyone. Linked Pages stay. This cannot be undone.</p>
       {confirmStop && <p>Agents still have work in this Channel. Stop all of them and delete it? Their current work will end.</p>}
       {busy && confirmStop && <p role="status">Waiting for the Agents to stop…</p>}
       {error && <p role="alert" className="text-destructive">{error}</p>}

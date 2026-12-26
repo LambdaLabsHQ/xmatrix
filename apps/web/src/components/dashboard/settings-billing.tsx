@@ -343,8 +343,8 @@ function BillingWarnings({ billing, spaceName }: { billing: SpaceBilling; spaceN
       {billing.seatAdjustmentRequired && (
         <p className={noticeClass("alert")}>
           More members than purchased seats. {billing.canManage && billing.subscription?.billingProvider === "stripe"
-            ? "Add seats below or remove extra billable members before sending new messages."
-            : "Remove extra billable members before sending new messages."}
+            ? "Add seats below or remove extra billable members before writing new content."
+            : "Remove extra billable members before writing new content."}
         </p>
       )}
     </>

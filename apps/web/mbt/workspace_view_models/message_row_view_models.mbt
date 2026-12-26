@@ -505,7 +505,7 @@ pub fn wvm_build_local_save_failure_model(
   let message_text = if failure == "unconfirmed" {
     "Save unconfirmed. Your draft is still here."
   } else if failure == "denied" {
-    "Not saved. Check access to this message."
+    "Not saved. Check access to this block."
   } else if failure == "merge" {
     "Original kept. Merge not confirmed."
   } else if failure == "files" {

@@ -381,7 +381,7 @@ pub fn ss_plan_reborn_message_sender(
   if target.length() == 0 {
     return {
       action: "error",
-      errorMessage: "This message sender cannot be reborn.",
+      errorMessage: "This block's author cannot be reborn.",
       target: "",
       busyKey: "",
       hasOrdinal: false,

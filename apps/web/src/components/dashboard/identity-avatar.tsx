@@ -220,10 +220,10 @@ function identityKindLabel(kind: IdentityKind): string {
 /** A resting Instance's status says what brings it back. */
 function identityStatusLabel(status: string | undefined): string | undefined {
   if (status === "waking") return "starting";
-  if (status === "sleeping") return "sleeping, wakes on the next message";
-  if (status === "interrupted") return "interrupted, resumes on the next message";
+  if (status === "sleeping") return "sleeping, wakes on the next edit";
+  if (status === "interrupted") return "interrupted, resumes on the next edit";
   if (status === "wake_failed") return "wake failed, Reborn resumes it";
-  if (status === "machine offline") return "machine offline, cannot act on messages until it reconnects";
+  if (status === "machine offline") return "machine offline, cannot act until it reconnects";
   if (status === "waiting") return "waiting on a tool or a background task";
   return status;
 }
