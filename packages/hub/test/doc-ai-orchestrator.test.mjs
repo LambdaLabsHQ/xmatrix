@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { Hono } from "hono";
+import { resolveMessageWorkTarget } from "@xmatrix/db";
+import { recordMessageAskAtAppend } from "../../db/dist/message-asks.js";
 import {
   DOC_AI_SETUP_TOOL_NAMES,
+  connectorReceiptFixesOf,
   hasXMatrixAiMention,
+  settingsCardOf,
   XMATRIX_AI_HMAC_SIGNATURE_HEADER,
   XMATRIX_AI_HMAC_TIMESTAMP_HEADER,
   XMATRIX_AI_PROTOCOL_HEADER,
@@ -25,7 +29,12 @@ import {
 import { prepareDocAiTurn } from "../src/doc-ai-orchestrator";
 import { createHubDocAiToolExecutor } from "../src/doc-ai-tools";
 import { registerDocAiRoutes } from "../src/index-routes-doc-ai";
+import { guideAgentlessMessage } from "../src/index-routes-welcome";
+import { dispatchProductMessageLaunches, startNewConversation } from "../src/product-message-post-commit";
 import { ALLOWANCE_RULES, consumeDurableWindowQuotas } from "../src/request-allowance";
+import { SETTINGS_REQUEST_MESSAGE_KIND } from "../src/settings-card";
+import { connectorSettingsDomain } from "../src/settings-domain-connector";
+import { SETTING_DOMAIN_RESOLVERS } from "../src/settings-domains";
 import { runXMatrixAiInFlow } from "../src/xmatrix-ai-flow";
 
 function sseResponse(frames) {
@@ -607,8 +616,20 @@ test("zero-AI-credit user completes Flow setup at 0 credits, then hits credit ch
     return Response.json({ ok: true, sequence: appended.length });
   };
 
-  // 1. Setup mode in Flow: 0 AI credits, succeeds using space_inspect_status + settings_request_card only.
-  const executedTools = [];
+  // 1. Setup mode in Flow via @xmatrix: 0 AI credits, runs the REAL createHubDocAiToolExecutor
+  //    for settings_request_card + connectorSettingsDomain, appends an actual actionable Hub
+  //    settings card (independent from prose), rejects malformed addresses, and blocks page_read.
+  const appendedCards = [];
+  const realConnectorDomain = connectorSettingsDomain({
+    connections: async () => [],
+    readback: async () => ({}),
+    save: async () => { throw new Error("unexpected save"); },
+    check: async () => { throw new Error("unexpected check"); },
+    executions: async () => [],
+    verify: async () => { throw new Error("unexpected verify"); },
+  });
+  const testDomains = { ...SETTING_DOMAIN_RESOLVERS, connector: realConnectorDomain };
+
   const setupGateway = {
     enabled: true,
     async capabilities() { return { tiers: ["auto"], selectModels: [], draining: false }; },
@@ -620,18 +641,34 @@ test("zero-AI-credit user completes Flow setup at 0 credits, then hits credit ch
       assert.equal(req.budget.maxCredits, 0);
       assert.deepEqual(req.tools.map((t) => t.name).sort(), ["settings_request_card", "space_inspect_status"]);
       if (gatewaySetupCalls === 1) {
-        // Attempt both a legitimate setup tool and a smuggled business tool to verify hard isolation.
-        yield { type: "tool_call", id: "tc-ok", name: "space_inspect_status", arguments: {} };
+        // 1a: malformed address must fail without appending a card
+        // 1b: canonical connector:github/connect must insert a real actionable Hub settings card
+        // 1c: smuggled business tool page_read must be hard-rejected
+        yield { type: "tool_call", id: "tc-bad-addr", name: "settings_request_card", arguments: { settings: ["connector:github"] } };
+        yield {
+          type: "tool_call",
+          id: "tc-card",
+          name: "settings_request_card",
+          arguments: { settings: ["connector:github/connect"], reason: "Connect GitHub for this Space" },
+        };
         yield { type: "tool_call", id: "tc-bad", name: "page_read", arguments: { pageId: "secret-doc" } };
         yield { type: "done", requestId: req.requestId, stopReason: "tool_use", finishReason: "tool_use", creditsCharged: 0, outcomeHint: "completed" };
         return;
       }
       const toolResults = req.messages.filter((m) => m.role === "tool");
-      assert.equal(toolResults.length, 2);
-      assert.equal(toolResults[0].toolName, "space_inspect_status");
-      assert.equal(toolResults[1].toolName, "page_read");
-      assert.equal(toolResults[1].isError, true);
-      yield { type: "delta", text: "GitHub is not connected yet — use the card above to connect it." };
+      assert.equal(toolResults.length, 3);
+      assert.equal(toolResults[0].toolName, "settings_request_card");
+      assert.equal(toolResults[0].isError, true);
+      assert.equal(toolResults[1].toolName, "settings_request_card");
+      assert.equal(toolResults[1].isError, undefined);
+      const cardReceipt = JSON.parse(toolResults[1].content);
+      assert.equal(cardReceipt.ok, true);
+      assert.equal(cardReceipt.descriptors[0].control, "connect");
+      assert.equal(cardReceipt.descriptors[0].canWrite, true);
+      assert.match(cardReceipt.descriptors[0].href, /apps.*github/u);
+      assert.equal(toolResults[2].toolName, "page_read");
+      assert.equal(toolResults[2].isError, true);
+      yield { type: "delta", text: "GitHub connection card is ready in this Flow." };
       yield { type: "done", requestId: req.requestId, stopReason: "end_turn", finishReason: "stop", creditsCharged: 0, outcomeHint: "completed" };
     },
   };
@@ -650,20 +687,41 @@ test("zero-AI-credit user completes Flow setup at 0 credits, then hits credit ch
       resolveSpace: async () => ({ spaceId: "sp-zero", ownerUserId: "u-zero" }),
       admit: async () => true,
       resolveLocale: async () => "zh",
-      createToolExecutor: () => async (name) => {
-        executedTools.push(name);
-        return { ok: true, summary: "Inspected Space", content: JSON.stringify({ ok: true, machines: [], connectors: [] }) };
-      },
+      createToolExecutor: (ctx) => createHubDocAiToolExecutor({
+        ...ctx,
+        settingsCardPort: {
+          channelInSpace: async () => true,
+          domains: testDomains,
+          append: async (_env, _ch, cardCmd) => {
+            appendedCards.push(cardCmd);
+            return appendedCards.length;
+          },
+        },
+      }),
       append: fakeAppend,
     },
   );
   assert.deepEqual(setupRes, { handled: true });
   assert.equal(reserveCalls, 0);
-  assert.deepEqual(executedTools, ["space_inspect_status"]);
+  // Verify the Flow actually received ONE real actionable Hub Settings Card (distinct from the prose reply).
+  assert.equal(appendedCards.length, 1);
+  const cardMsg = appendedCards[0];
+  assert.equal(cardMsg.messageKind, SETTINGS_REQUEST_MESSAGE_KIND);
+  assert.equal(cardMsg.residual.appMetadata.xmatrixProvenance, "system_fact");
+  assert.equal(cardMsg.residual.appMetadata.xmatrixSystemNotice, true);
+  const parsedCard = settingsCardOf(cardMsg.residual.appMetadata);
+  assert.ok(parsedCard);
+  assert.equal(parsedCard.agentName, "xMatrix AI");
+  assert.deepEqual(parsedCard.settings, [{ address: "connector:github/connect" }]);
+  const fixes = connectorReceiptFixesOf(cardMsg.residual.appMetadata);
+  assert.equal(fixes.length, 1);
+  assert.equal(fixes[0].providerId, "github");
+  assert.equal(fixes[0].remedy.kind, "reconnect");
+  // Verify the prose reply is a separate block under the user's message.
   assert.equal(appended.length, 1);
   assert.equal(appended[0].messageKind, XMATRIX_AI_REPLY_MESSAGE_KIND);
   assert.equal(appended[0].underMessageId, "msg-setup-1");
-  assert.match(appended[0].body, /GitHub is not connected yet/);
+  assert.match(appended[0].body, /GitHub connection card is ready/);
 
   // 2. Same 0-credit user through the SAME @xmatrix entry asks to query a business doc -> blocked by ledger BEFORE gateway.
   const businessGateway = {
@@ -811,4 +869,289 @@ test("doc_ai_setup enforces durable per-account daily (30/24h) and weekly (100/7
   // After 7 full days pass since day 1, rolling window opens again.
   const reopened = consumeDurableWindowQuotas(history, quotas, now + 7 * DAY + 5_000);
   assert.equal(reopened.waitSeconds, 0);
+});
+
+test("resolveMessageWorkTarget prevents duplicate dispatch to existing Workers on @xmatrix messages", async () => {
+  const peerQueries = [];
+  const fakeTx = {
+    async query(q) {
+      if (q.name === "message_work_target_agent_mentions_v2") {
+        const tokens = q.values[1];
+        return tokens.includes("claude") ? [{ name: "claude", handle: "claude" }] : [];
+      }
+      if (q.name === "message_work_target_human_mentions_v2") return [];
+      if (q.name === "message_work_target_peer_v1") {
+        peerQueries.push(q.values);
+        return [{ instance_id: "claude:1" }];
+      }
+      return [];
+    },
+  };
+
+  // 1. @xmatrix alone in a Flow with an active Worker -> mode: "none" (zero delivery, zero resting wake).
+  const xmatrixOnly = await resolveMessageWorkTarget(fakeTx, {
+    spaceId: "sp-1",
+    channelId: "ch-1",
+    body: "@xmatrix 帮我连接 GitHub",
+    senderKind: "user",
+  });
+  assert.deepEqual(xmatrixOnly, { mode: "none", targetInstanceId: null });
+  assert.equal(peerQueries.length, 0);
+
+  // 2. @xmatrix combined with explicit @claude -> bypass (explicit worker launch path preserved).
+  const withWorker = await resolveMessageWorkTarget(fakeTx, {
+    spaceId: "sp-1",
+    channelId: "ch-1",
+    body: "@xmatrix @claude 一起看下",
+    senderKind: "user",
+  });
+  assert.deepEqual(withWorker, { mode: "bypass" });
+
+  // 3. Normal human follow-up without @xmatrix -> all_live (existing active Worker fast path unchanged).
+  const normalFollowUp = await resolveMessageWorkTarget(fakeTx, {
+    spaceId: "sp-1",
+    channelId: "ch-1",
+    body: "把刚才的报错修一下",
+    senderKind: "user",
+  });
+  assert.deepEqual(normalFollowUp, { mode: "all_live", targetInstanceId: null });
+  assert.equal(peerQueries.length, 1);
+});
+
+test("explicit BYO summon failure never invokes commercial AI, and explicit @xmatrix surfaces limit/outage feedback", async () => {
+  // 1. `@codex 帮我读定价页` with summon: true (no registered BYO Worker) -> 0 reserves, 0 gateway calls, static BYO guidance only.
+  let aiInvocations = 0;
+  let reserveCalls = 0;
+  let gatewayCalls = 0;
+  const staticSteps = [];
+  const handled = await guideAgentlessMessage(
+    {},
+    { channelId: "ch-1", messageId: "m-codex-1", body: "@codex 帮我读定价页", actorUserId: "u-1", summon: true },
+    {
+      resolveSpaceId: async () => "sp-1",
+      listHandles: async () => [],
+      runAi: async (aiInput) => {
+        aiInvocations += 1;
+        return runXMatrixAiInFlow(aiInput, {
+          createGateway: () => ({
+            enabled: true,
+            async capabilities() { return { tiers: ["auto"], selectModels: [], draining: false }; },
+            async *streamTurn() { gatewayCalls += 1; yield { type: "delta", text: "nope" }; },
+          }),
+          createLedger: () => ({
+            async reserve() { reserveCalls += 1; throw new Error("must not reserve"); },
+            async finalize() { throw new Error("must not finalize"); },
+          }),
+        });
+      },
+      readLocale: async () => ({ displayLocale: "zh" }),
+      appendStep: async (_env, step) => { staticSteps.push(step); },
+    },
+  );
+  assert.equal(handled, true);
+  assert.equal(aiInvocations, 0);
+  assert.equal(reserveCalls, 0);
+  assert.equal(gatewayCalls, 0);
+  assert.equal(staticSteps.length, 1);
+  assert.equal(staticSteps[0].stage, "connect-agents");
+
+  // 2. Explicit @xmatrix encountering disabled gateway or rate limit posts inline Flow feedback (never silently dropped).
+  const feedbackMsgs = [];
+  const appendFeedback = async (_env, _ch, cmd) => {
+    feedbackMsgs.push(cmd);
+    return Response.json({ ok: true, sequence: feedbackMsgs.length });
+  };
+
+  const disabledRes = await runXMatrixAiInFlow(
+    { env: {}, channelId: "ch-1", messageId: "m-dis", body: "@xmatrix 你能干什么？", actorUserId: "u-1", explicitMention: true },
+    { createGateway: () => createNoopDocAiGateway(), append: appendFeedback },
+  );
+  assert.deepEqual(disabledRes, { handled: true, reason: "disabled" });
+  assert.equal(feedbackMsgs.length, 1);
+  assert.equal(feedbackMsgs[0].messageKind, XMATRIX_AI_REPLY_MESSAGE_KIND);
+  assert.match(feedbackMsgs[0].body, /暂未启用/);
+
+  const limitedRes = await runXMatrixAiInFlow(
+    { env: {}, channelId: "ch-1", messageId: "m-lim", body: "@xmatrix What can you do?", actorUserId: "u-1", explicitMention: true },
+    {
+      createGateway: () => ({ enabled: true, async capabilities() { return { tiers: ["auto"], selectModels: [], draining: false }; }, async *streamTurn() {} }),
+      resolveSpace: async () => ({ spaceId: "sp-1", ownerUserId: "u-1" }),
+      resolveLocale: async () => "en",
+      admit: async () => false,
+      append: appendFeedback,
+    },
+  );
+  assert.deepEqual(limitedRes, { handled: true, reason: "rate_limited" });
+  assert.equal(feedbackMsgs.length, 2);
+  assert.match(feedbackMsgs[1].body, /rate limit/i);
+
+  // 2b. Stream mid-flight error after partial delta MUST NOT publish the truncated half-sentence as a normal reply.
+  const runPartialStreamError = (messageId, explicitMention, partialText) => runXMatrixAiInFlow(
+    { env: {}, channelId: "ch-1", messageId, body: explicitMention ? "@xmatrix 你能干什么？" : "你能干什么？", actorUserId: "u-1", explicitMention },
+    {
+      createGateway: () => ({
+        enabled: true,
+        async capabilities() { return { tiers: ["auto"], selectModels: [], draining: false }; },
+        async *streamTurn() {
+          yield { type: "delta", text: partialText };
+          yield { type: "error", code: "upstream_unavailable", message: "stream cut", retryable: true, creditsCharged: 0, outcomeHint: "failed_refundable" };
+        },
+      }),
+      resolveSpace: async () => ({ spaceId: "sp-1", ownerUserId: "u-1" }),
+      resolveLocale: async () => "zh",
+      admit: async () => true,
+      createToolExecutor: () => async () => ({ ok: true, summary: "", content: "{}" }),
+      append: appendFeedback,
+    },
+  );
+  const partialErrRes = await runPartialStreamError("m-partial-err", true, "我可以帮你做一半结果中断");
+  assert.deepEqual(partialErrRes, { handled: true, reason: "error" });
+  assert.equal(feedbackMsgs.length, 3);
+  assert.doesNotMatch(feedbackMsgs[2].body, /我可以帮你做一半/);
+  assert.match(feedbackMsgs[2].body, /暂时无法完成/);
+
+  const quietPartialErr = await runPartialStreamError("m-partial-err-quiet", false, "半截脏输出");
+  assert.deepEqual(quietPartialErr, { handled: false, reason: "error" });
+  assert.equal(feedbackMsgs.length, 3);
+
+  // 3. Zero-credit user asking capability/connector setup questions (Slack/Gmail/Calendar/What can you do) -> 0 reserves.
+  let setupTurns = 0;
+  for (const [i, prompt] of [
+    "你能干什么？",
+    "@xmatrix What can you do?",
+    "@xmatrix 连接 Slack",
+    "@xmatrix 连接 Gmail",
+    "@xmatrix 连接 Google Calendar",
+  ].entries()) {
+    const res = await runXMatrixAiInFlow(
+      { env: {}, channelId: "ch-1", messageId: `m-setup-app-${i}`, body: prompt, actorUserId: "u-zero", explicitMention: true },
+      {
+        createGateway: () => ({
+          enabled: true,
+          async capabilities() { return { tiers: ["auto"], selectModels: [], draining: false }; },
+          async *streamTurn(req) {
+            setupTurns += 1;
+            assert.equal(req.taskKind, "setup_guide", prompt);
+            assert.equal(req.budget.reservedCredits, 0, prompt);
+            yield { type: "delta", text: "OK" };
+            yield { type: "done", requestId: req.requestId, stopReason: "end_turn", finishReason: "stop", creditsCharged: 0, outcomeHint: "completed" };
+          },
+        }),
+        createLedger: () => ({
+          async reserve() { throw new Error(`must not reserve credits for setup prompt: ${prompt}`); },
+          async finalize() { throw new Error("must not finalize"); },
+        }),
+        resolveSpace: async () => ({ spaceId: "sp-1", ownerUserId: "u-zero" }),
+        resolveLocale: async () => "zh",
+        admit: async () => true,
+        createToolExecutor: () => async () => ({ ok: true, summary: "", content: "{}" }),
+        append: appendFeedback,
+      },
+    );
+    assert.deepEqual(res, { handled: true }, prompt);
+  }
+  assert.equal(setupTurns, 5);
+
+  // 4. Retrying the same clientMessageId/messageId in setup_guide deduplicates via committed reply receipt (0 extra quota/model calls).
+  let retryAdmitCalls = 0;
+  let retryGatewayCalls = 0;
+  const committedIds = new Set();
+  const dedupGateway = {
+    enabled: true,
+    capabilities: async () => ({ tiers: ["auto"], selectModels: [], draining: false }),
+    async *streamTurn(req) {
+      retryGatewayCalls += 1;
+      yield { type: "delta", text: "Setup done once." };
+      yield { type: "done", requestId: req.requestId, stopReason: "end_turn", finishReason: "stop", creditsCharged: 0, outcomeHint: "completed" };
+    },
+  };
+  const dedupDeps = {
+    createGateway: () => dedupGateway,
+    resolveSpace: async () => ({ spaceId: "sp-1", ownerUserId: "u-zero" }),
+    resolveLocale: async () => "zh",
+    admit: async () => { retryAdmitCalls += 1; return true; },
+    replyExists: async (_env, _ch, replyId) => committedIds.has(replyId),
+    createToolExecutor: () => async () => ({ ok: true, summary: "", content: "{}" }),
+    append: async (_env, _ch, cmd) => {
+      committedIds.add(cmd.messageId);
+      return Response.json({ ok: true, sequence: committedIds.size });
+    },
+  };
+  const firstSetup = await runXMatrixAiInFlow(
+    { env: {}, channelId: "ch-1", messageId: "m-dup-setup", body: "@xmatrix 连接 Slack", actorUserId: "u-zero", explicitMention: true },
+    dedupDeps,
+  );
+  const retrySetup = await runXMatrixAiInFlow(
+    { env: {}, channelId: "ch-1", messageId: "m-dup-setup", body: "@xmatrix 连接 Slack", actorUserId: "u-zero", explicitMention: true },
+    dedupDeps,
+  );
+  assert.deepEqual(firstSetup, { handled: true });
+  assert.deepEqual(retrySetup, { handled: true });
+  assert.equal(retryAdmitCalls, 1);
+  assert.equal(retryGatewayCalls, 1);
+});
+
+test("zero-Worker ordinary Flow past sequence 5 still routes to front-desk guidance, and @xmatrix skips message_asks", async () => {
+  // 1. Sequence 10 in a zero-Worker ordinary Flow (non-welcome) must still reach guideAgentlessMessage.
+  const guided = [];
+  await dispatchProductMessageLaunches(
+    {
+      env: {},
+      channelId: "ch-ordinary",
+      messageId: "m-seq-10",
+      body: "帮我连接 GitHub",
+      actorUserId: "u-zero",
+      senderKind: "user",
+      senderId: "u-zero",
+      sequence: 10,
+      hasInvocationSelections: false,
+      workTarget: { mode: "none", targetInstanceId: null },
+    },
+    {
+      registration: async () => ({ selectionCount: 0, rejected: [] }),
+      welcome: async () => false,
+      agentless: async (_env, inp) => {
+        guided.push(inp);
+        return true;
+      },
+    },
+  );
+  assert.equal(guided.length, 1);
+  assert.equal(guided[0].messageId, "m-seq-10");
+
+  // 1b. Sequence 1 in an ordinary named Flow (where auto-start returns {} with refused: undefined) must also reach guideAgentlessMessage.
+  await startNewConversation(
+    {
+      env: {},
+      channelId: "ch-ordinary",
+      messageId: "m-seq-1",
+      body: "帮我连接 GitHub",
+      actorUserId: "u-zero",
+      senderKind: "user",
+    },
+    async (_env, inp) => {
+      guided.push(inp);
+      return true;
+    },
+    async () => ({}),
+  );
+  assert.equal(guided.length, 2);
+  assert.equal(guided[1].messageId, "m-seq-1");
+
+  // 2. Explicit @xmatrix message must not record an unaddressed `message_asks` witness row.
+  let askInserts = 0;
+  const fakeTx = {
+    async query() {
+      askInserts += 1;
+      return [];
+    },
+  };
+  await recordMessageAskAtAppend(fakeTx, {
+    spaceId: "sp-1",
+    channelId: "ch-ordinary",
+    messageId: "m-xmatrix-1",
+    actorUserId: "u-zero",
+    body: "@xmatrix 帮我连接 GitHub",
+  });
+  assert.equal(askInserts, 0);
 });

@@ -38,7 +38,7 @@ import {
   settingsCardMetadata,
 } from "./settings-card";
 import { SETTING_DOMAIN_RESOLVERS } from "./settings-domains";
-import { describeSettings, parseSettingAddresses } from "./settings-registry";
+import { describeSettings, parseSettingAddresses, type SettingDomainResolvers } from "./settings-registry";
 import { channelSpaceId } from "./space-reads";
 import type { Env } from "./types";
 
@@ -52,6 +52,12 @@ export interface DocAiToolContext {
   readonly authUser: AuthUser;
   readonly activeChannelId?: string;
   readonly allowedToolNames?: ReadonlySet<string>;
+  /** Optional settings-card collaborators for deterministic testing (defaults to real Hub authorities). */
+  readonly settingsCardPort?: {
+    readonly channelInSpace?: (env: Env, spaceId: string, channelId: string) => Promise<boolean>;
+    readonly domains?: SettingDomainResolvers;
+    readonly append?: typeof appendHubCard;
+  };
 }
 
 export interface DocAiToolExecutionResult {
@@ -450,7 +456,8 @@ export function createHubDocAiToolExecutor(ctx: DocAiToolContext): DocAiToolExec
 
         case "settings_request_card": {
           const channelId = ctx.activeChannelId;
-          if (!channelId || !(await assertChannelInSpace(ctx.env, ctx.spaceId, channelId))) {
+          const checkChannel = ctx.settingsCardPort?.channelInSpace ?? assertChannelInSpace;
+          if (!channelId || !(await checkChannel(ctx.env, ctx.spaceId, channelId))) {
             return toolFailure("An active Channel in this Space is required to insert a settings card", "channel_required");
           }
           if (!Array.isArray(args.settings) || args.settings.length === 0 || args.settings.length > MAX_SETTINGS_PER_CARD) {
@@ -464,7 +471,7 @@ export function createHubDocAiToolExecutor(ctx: DocAiToolContext): DocAiToolExec
           const descriptors = await describeSettings(
             { env: ctx.env, spaceId: ctx.spaceId, userId: ctx.authUser.id, since: askedAt, channelId, asker },
             parsed,
-            SETTING_DOMAIN_RESOLVERS,
+            ctx.settingsCardPort?.domains ?? SETTING_DOMAIN_RESOLVERS,
           );
           if (typeof descriptors === "string") return toolFailure(descriptors, "invalid_args");
           const entries: SettingsCardEntry[] = descriptors.map((descriptor) => ({ address: descriptor.address }));
@@ -477,7 +484,7 @@ export function createHubDocAiToolExecutor(ctx: DocAiToolContext): DocAiToolExec
             owner: { id: ctx.authUser.id, email: ctx.authUser.email },
             appMetadata: settingsCardMetadata(asker, entries, reason ? { reason } : {}),
           });
-          const sequence = await appendHubCard(ctx.env, channelId, append);
+          const sequence = await (ctx.settingsCardPort?.append ?? appendHubCard)(ctx.env, channelId, append);
           return {
             ok: true,
             summary: `Inserted settings card for ${entries.map((entry) => entry.address).join(", ")}`,
@@ -487,6 +494,13 @@ export function createHubDocAiToolExecutor(ctx: DocAiToolContext): DocAiToolExec
               messageId: append.messageId,
               ...(sequence !== undefined ? { sequence } : {}),
               settings: entries.map((entry) => entry.address),
+              descriptors: descriptors.map((d) => ({
+                address: d.address,
+                control: d.control,
+                state: d.state,
+                canWrite: d.canWrite,
+                ...(d.href ? { href: d.href } : {}),
+              })),
             }),
           };
         }

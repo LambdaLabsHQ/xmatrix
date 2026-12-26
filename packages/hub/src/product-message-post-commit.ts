@@ -120,14 +120,17 @@ async function recordNornStartRefusal(input: ProductMessagePostCommitInput, refu
 export async function startNewConversation(
   input: Pick<ProductMessagePostCommitInput, "env" | "channelId" | "messageId" | "body" | "actorUserId" | "senderKind" | "scheduleBackground" | "inputVersion">,
   guide: typeof guideAgentlessMessage = guideAgentlessMessage,
+  dispatchStart: typeof dispatchProductNewConversationStart = dispatchProductNewConversationStart,
 ): Promise<void> {
-  const { harness, declaration, refused } = await dispatchProductNewConversationStart({
+  const { harness, declaration, refused } = await dispatchStart({
     env: input.env, channelId: input.channelId, messageId: input.messageId, body: input.body,
     actorUserId: input.actorUserId, authorKind: input.senderKind === "agent" ? "agent" : "user", inputVersion: input.inputVersion ?? 1,
   });
   if (harness) {
     await summonFirstMessageHarness({ env: input.env, channelId: input.channelId, messageId: input.messageId, actorUserId: input.actorUserId, harness, ...(declaration ? { declaration } : {}), ...(input.scheduleBackground ? { scheduleBackground: input.scheduleBackground } : {}) });
-  } else if (refused === "registration_not_found" && input.senderKind === "user") await guide(input.env, input);
+  } else if (input.senderKind === "user" && (refused === "registration_not_found" || refused === undefined)) {
+    await guide(input.env, input);
+  }
 }
 
 export async function summonFirstMessageHarness(
@@ -202,10 +205,22 @@ export async function dispatchProductMessageLaunches(
     }))) as { earlyReturn: boolean; returnValue?: boolean; checkWelcome?: boolean; autoSummon?: boolean; askAction?: boolean };
     if (fb.earlyReturn) return Boolean(fb.returnValue);
     const invokedXMatrixAi = input.senderKind === "user" && hasXMatrixAiMention(input.body);
-    if (!invokedXMatrixAi && fb.checkWelcome && await (dispatch.welcome ?? isOwnWelcomeConversation)(input.channelId, input.actorUserId)) {
-      await (dispatch.agentless ?? guideAgentlessMessage)(input.env, { channelId: input.channelId, messageId: input.messageId, body: input.body, actorUserId: input.actorUserId });
-    } else if (!invokedXMatrixAi && fb.autoSummon) await (dispatch.newConversation ?? startNewConversation)(input);
-    if (fb.askAction) await messageAskAction(input);
+    if (!invokedXMatrixAi) {
+      if (fb.checkWelcome && await (dispatch.welcome ?? isOwnWelcomeConversation)(input.channelId, input.actorUserId)) {
+        await (dispatch.agentless ?? guideAgentlessMessage)(input.env, { channelId: input.channelId, messageId: input.messageId, body: input.body, actorUserId: input.actorUserId });
+      } else if (fb.autoSummon) {
+        await (dispatch.newConversation ?? startNewConversation)(input);
+      } else if (
+        input.senderKind === "user"
+        && !connectorForCommand(input.body)
+        && (input.workTarget?.mode ?? "none") === "none"
+        && isAutoSummonCandidateBody(input.body)
+      ) {
+        // Front-desk guidance in zero-Worker Flows stays available past the sequence <= 5 auto-summon window.
+        await (dispatch.agentless ?? guideAgentlessMessage)(input.env, { channelId: input.channelId, messageId: input.messageId, body: input.body, actorUserId: input.actorUserId });
+      }
+    }
+    if (!invokedXMatrixAi && fb.askAction) await messageAskAction(input);
     return false;
   } catch (error) {
     if (error instanceof AgentLaunchHandoverUnavailable) throw error;
@@ -263,9 +278,11 @@ export async function dispatchProductMessagePostCommit(input: ProductMessagePost
     refusals.push(RETIRED_AGENT_CONTROL_NOTICE);
     tasks.push(dispatchProductAgentSystemNotice({ ...input, sourceMessageId: input.messageId, body: RETIRED_AGENT_CONTROL_NOTICE, ...(plan.retiredControlReply ? { replyToMessageId: input.messageId } : {}) }).catch(e => logFail("post_commit.retired_control_notice", input, e)));
   }
-  scheduleRestingWake(tasks, input);
-  if (plan.inlineCollab) tasks.push(reconcileInlineCollaboratorBlockDelta({ previousBody: "", body: input.body, port: createChannelCollaboratorReconcilePort({ env: input.env as Env, channelId: input.channelId, actorUserId: input.actorUserId, requestId: `msg:${input.messageId}` }) }).catch(e => logFail("post_commit.inline_collaborators", input, e)));
   const invokedXMatrixAi = input.senderKind === "user" && hasXMatrixAiMention(input.body);
+  if (!invokedXMatrixAi || (input.workTarget && input.workTarget.mode !== "none")) {
+    scheduleRestingWake(tasks, input);
+  }
+  if (plan.inlineCollab) tasks.push(reconcileInlineCollaboratorBlockDelta({ previousBody: "", body: input.body, port: createChannelCollaboratorReconcilePort({ env: input.env as Env, channelId: input.channelId, actorUserId: input.actorUserId, requestId: `msg:${input.messageId}` }) }).catch(e => logFail("post_commit.inline_collaborators", input, e)));
   if (invokedXMatrixAi) {
     tasks.push(runXMatrixAiInFlow({
       env: input.env,
@@ -273,6 +290,7 @@ export async function dispatchProductMessagePostCommit(input: ProductMessagePost
       messageId: input.messageId,
       body: input.body,
       actorUserId: input.actorUserId,
+      explicitMention: true,
     }).catch(e => logFail("post_commit.xmatrix_ai", input, e)));
   }
   await dispatchProductMessageLaunches(invokedXMatrixAi ? { ...input, skipFirstMessageAutoStart: true } : input);

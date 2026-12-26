@@ -25,6 +25,7 @@ import { createDocAiGateway, type DocAiGateway } from "./doc-ai-gateway";
 import { createDefaultDocAiLedger } from "./doc-ai-ledger";
 import { prepareDocAiTurn } from "./doc-ai-orchestrator";
 import type { DocAiToolContext, DocAiToolExecutor } from "./doc-ai-tools";
+import { postgresMessageExists, withPostgresMessageRequestScope } from "./postgres-message-authority";
 import { productAgentSystemNoticeSenderSnapshot } from "./product-agent-mention-authority-adapter";
 import { dispatchProductMessageAppend } from "./product-message-append";
 import { admitRequest } from "./request-rate-limit";
@@ -59,6 +60,8 @@ interface XMatrixAiFlowInput {
   readonly actorUserId: string;
   /** Optional explicit override; defaults to `classifyXMatrixAiFlowMode(body)`. */
   readonly mode?: "setup_guide" | "business";
+  /** True when the user explicitly mentioned `@xmatrix` so unavailability/rate limits post inline feedback. */
+  readonly explicitMention?: boolean;
 }
 
 interface XMatrixAiFlowDeps {
@@ -78,7 +81,23 @@ interface XMatrixAiFlowDeps {
     allowedToolNames: ReadonlySet<string>;
   }) => DocAiToolExecutor;
   readonly append?: typeof dispatchProductMessageAppend;
+  readonly replyExists?: (env: Env, channelId: string, replyMessageId: string, actorUserId: string) => Promise<boolean>;
   readonly resolveLocale?: (env: Env, spaceId: string, actorUserId: string, body: string) => Promise<"en" | "zh">;
+}
+
+async function defaultReplyExists(
+  env: Env,
+  channelId: string,
+  replyMessageId: string,
+  actorUserId: string,
+): Promise<boolean> {
+  return withPostgresMessageRequestScope(env, (scope) =>
+    postgresMessageExists(
+      env,
+      { channelId, messageId: replyMessageId, principal: { kind: "user", id: actorUserId } },
+      scope,
+    ),
+  ).catch(() => false);
 }
 
 interface XMatrixAiFlowResult {
@@ -149,6 +168,28 @@ function creditBlockedMessage(locale: "en" | "zh", code: string): string {
   return `${headline}\n\n- **Setup & onboarding stay free (0 Credits)**: you can still configure connectors, secrets, or machines without AI Credits.\n- **Continue business tasks**: add AI Credits in Space Billing, or connect your own local agent (0 AI Credits via BYO).`;
 }
 
+function unavailableFeedbackMessage(
+  locale: "en" | "zh",
+  reason: "disabled" | "rate_limited" | "error",
+): string {
+  if (locale === "zh") {
+    if (reason === "rate_limited") {
+      return "当前账号的 xMatrix AI 调用频次已达上限（分钟/日/周限额），请稍后再试，或使用本机接入的 Agent。";
+    }
+    if (reason === "disabled") {
+      return "当前部署暂未启用 xMatrix AI 商业网关，请先使用本机接入的 Agent 或稍后再试。";
+    }
+    return "xMatrix AI 暂时无法完成本次回复，请稍后重试。";
+  }
+  if (reason === "rate_limited") {
+    return "You have reached the current xMatrix AI rate limit (minute/daily/weekly cap). Please try again later or use a connected local agent.";
+  }
+  if (reason === "disabled") {
+    return "xMatrix AI is not enabled on this deployment right now. Please use a connected local agent or try again later.";
+  }
+  return "xMatrix AI could not complete this request right now. Please try again shortly.";
+}
+
 async function appendFlowReply(input: {
   env: Env;
   channelId: string;
@@ -190,31 +231,53 @@ export async function runXMatrixAiInFlow(
   input: XMatrixAiFlowInput,
   deps: XMatrixAiFlowDeps = {},
 ): Promise<XMatrixAiFlowResult> {
+  const mode = input.mode ?? classifyXMatrixAiFlowMode(input.body);
+  const append = deps.append ?? dispatchProductMessageAppend;
+  const replyMessageId = `xmatrix-ai:${input.messageId}`.slice(0, 200);
+  if (await (deps.replyExists ?? defaultReplyExists)(input.env, input.channelId, replyMessageId, input.actorUserId)) {
+    return { handled: true };
+  }
+  const fallbackLocale: "en" | "zh" = /\p{Script=Han}/u.test(input.body) ? "zh" : "en";
+  const replyUnavailable = async (
+    reason: "disabled" | "rate_limited" | "error",
+    locale: "en" | "zh" = fallbackLocale,
+  ): Promise<XMatrixAiFlowResult> => {
+    if (!input.explicitMention) return { handled: false, reason };
+    await appendFlowReply({
+      env: input.env,
+      channelId: input.channelId,
+      messageId: input.messageId,
+      actorUserId: input.actorUserId,
+      body: unavailableFeedbackMessage(locale, reason),
+      mode,
+      append,
+    });
+    return { handled: true, reason };
+  };
+
   const gateway = (deps.createGateway ?? createDocAiGateway)(input.env);
-  if (!gateway.enabled) return { handled: false, reason: "disabled" };
+  if (!gateway.enabled) return replyUnavailable("disabled");
 
   const { spaceId, ownerUserId } = await (deps.resolveSpace ?? defaultResolveSpace)(
     input.env,
     input.channelId,
     input.actorUserId,
   );
-  const admit = deps.admit ?? admitRequest;
-  const mode = input.mode ?? classifyXMatrixAiFlowMode(input.body);
-  const isSetup = mode === "setup_guide";
-  const admitted = isSetup
-    ? await admit(input.env, "doc_ai_setup", input.actorUserId, { spaceId })
-    : (await admit(input.env, "doc_ai", input.actorUserId, { spaceId }))
-      && (await admit(input.env, "doc_ai", `space:${spaceId}`, { spaceId }));
-  if (!admitted) return { handled: false, reason: "rate_limited" };
-
   const locale = await (deps.resolveLocale ?? defaultResolveLocale)(
     input.env,
     spaceId,
     input.actorUserId,
     input.body,
   );
+  const admit = deps.admit ?? admitRequest;
+  const isSetup = mode === "setup_guide";
+  const admitted = isSetup
+    ? await admit(input.env, "doc_ai_setup", input.actorUserId, { spaceId })
+    : (await admit(input.env, "doc_ai", input.actorUserId, { spaceId }))
+      && (await admit(input.env, "doc_ai", `space:${spaceId}`, { spaceId }));
+  if (!admitted) return replyUnavailable("rate_limited", locale);
+
   const ledger = (deps.createLedger ?? ((env) => createDefaultDocAiLedger(env, aiCreditLedger)))(input.env);
-  const append = deps.append ?? dispatchProductMessageAppend;
   const history = isSetup
     ? []
     : await (deps.readHistory ?? defaultReadHistory)(input.env, input.channelId, input.actorUserId);
@@ -225,7 +288,7 @@ export async function runXMatrixAiInFlow(
   };
   const allowedToolNames = isSetup ? DOC_AI_SETUP_TOOL_NAMES : DOC_AI_TOOL_NAMES;
   const toolFactory = deps.createToolExecutor ?? registeredToolExecutorFactory;
-  if (!toolFactory) return { handled: false, reason: "disabled" };
+  if (!toolFactory) return replyUnavailable("disabled", locale);
   const executeTool = toolFactory({
     env: input.env,
     spaceId,
@@ -273,6 +336,9 @@ export async function runXMatrixAiInFlow(
       else if (event.type === "error") streamError = true;
     }
 
+    if (streamError) {
+      return replyUnavailable("error", locale);
+    }
     const trimmed = replyText.trim();
     if (trimmed) {
       await appendFlowReply({
@@ -286,10 +352,19 @@ export async function runXMatrixAiInFlow(
       });
       return { handled: true };
     }
-    if (!streamError && toolCallsCount > 0) {
+    if (toolCallsCount > 0) {
+      await appendFlowReply({
+        env: input.env,
+        channelId: input.channelId,
+        messageId: input.messageId,
+        actorUserId: input.actorUserId,
+        body: locale === "zh" ? "已完成当前配置引导操作。" : "Completed the requested setup action.",
+        mode,
+        append,
+      });
       return { handled: true };
     }
-    return { handled: false, reason: "error" };
+    return replyUnavailable("error", locale);
   } catch (error) {
     if (!isSetup && error instanceof ControlError && (error.status === 402 || CREDIT_ERROR_CODES.has(error.code))) {
       await appendFlowReply({
@@ -304,6 +379,6 @@ export async function runXMatrixAiInFlow(
       });
       return { handled: true, blockedByCredits: true };
     }
-    return { handled: false, reason: "error" };
+    return replyUnavailable("error", locale);
   }
 }

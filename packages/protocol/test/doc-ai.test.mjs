@@ -139,9 +139,18 @@ test("docAiGatewaySigningPayload formats canonical Ed25519 and HMAC strings", ()
   assert.equal(hasXMatrixAiMention("@xmatrix help"), true);
   assert.equal(hasXMatrixAiMention("`@xmatrix`"), false);
   assert.equal(classifyXMatrixAiFlowMode("@xmatrix 帮我连接 GitHub"), "setup_guide");
+  assert.equal(classifyXMatrixAiFlowMode("你能干什么？"), "setup_guide");
+  assert.equal(classifyXMatrixAiFlowMode("@xmatrix What can you do?"), "setup_guide");
+  assert.equal(classifyXMatrixAiFlowMode("连接 Slack"), "setup_guide");
+  assert.equal(classifyXMatrixAiFlowMode("连接 Gmail"), "setup_guide");
+  assert.equal(classifyXMatrixAiFlowMode("连接 Google Calendar"), "setup_guide");
   assert.equal(classifyXMatrixAiFlowMode("@xmatrix connect GitHub and check status"), "setup_guide");
   assert.equal(classifyXMatrixAiFlowMode("@xmatrix 帮我查一下公司定价页"), "business");
+  assert.equal(classifyXMatrixAiFlowMode("@xmatrix 帮我查一下 Gmail 邮件"), "business");
+  assert.equal(classifyXMatrixAiFlowMode("@xmatrix read my Slack messages"), "business");
+  assert.equal(classifyXMatrixAiFlowMode("@xmatrix 查一下 Google Calendar 今天的日程"), "business");
   assert.equal(classifyXMatrixAiFlowMode("@xmatrix 帮我连接 GitHub 顺便读一下定价文档"), "business");
+  assert.equal(classifyXMatrixAiFlowMode("@xmatrix 帮我连接 Slack 顺便读一下定价文档"), "business");
   assert.equal(classifyXMatrixAiFlowMode("@xmatrix read LambdaLabsHQ/xmatrix README"), "business");
   assert.equal(classifyXMatrixAiFlowMode("@xmatrix 帮我写一封推广邮件"), "business");
 });
