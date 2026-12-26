@@ -1,4 +1,5 @@
-import { ControlError } from "./control-error.js";
+import { cardInstanceId, secretCardNotification, secretCardTarget, SpaceSecretError, type SecretCardProof } from "./secret-card-target.js";
+export { SpaceSecretError } from "./secret-card-target.js";
 import type { QueryResultRow } from "pg";
 import {
   isLiveAgentStatus, isSpaceSecretAccess, SECRET_ENV_NAME_PATTERN, utf8ByteLength,
@@ -110,13 +111,6 @@ async function admissionWork(tx: DatabaseTransaction, spaceId: string, run: RunS
   // Work for two programs at once names neither.
   return rows.length === 1 ? { program: `${String(rows[0]!.page_id)}/${String(rows[0]!.page_name)}`, digest: String(rows[0]!.digest) }
     : undefined;
-}
-
-export class SpaceSecretError extends ControlError {
-  override name = "SpaceSecretError";
-  constructor(code: string, status: number, message: string = code, retryable = false) {
-    super(code, status, message, retryable);
-  }
 }
 
 /** The live Agent Run asking, as its token proves it; `spaceId` is its token's Space. */
@@ -240,7 +234,7 @@ async function runViews(tx: DatabaseTransaction, spaceId: string, runId: string,
     text: `SELECT ${SECRET_METADATA_COLUMNS}${values ? `,s.value_version,
     CASE WHEN ${RUN_READABLE_SQL} THEN s.encrypted_value_json END AS encrypted_value_json` : ""},
     ${RUN_READABLE_SQL} AS readable FROM data.space_secrets s
-    LEFT JOIN data.run_secret_approvals a ON a.run_id=$2 AND a.secret_ref=s.secret_ref AND a.space_id=s.space_id
+    LEFT JOIN data.run_secret_approvals a ON a.run_id=$2 AND a.pending_wake IS NOT TRUE AND a.secret_ref=s.secret_ref AND a.space_id=s.space_id
     WHERE s.space_id=$1 AND ($3::text[] IS NULL OR s.secret_ref=ANY($3::text[]))
       AND ($4::text IS NULL OR s.secret_ref>$4) ORDER BY s.secret_ref LIMIT $5`,
     values: [spaceId, runId, refs ?? null, after, SECRET_READ_PAGE_ROWS], maxRows: SECRET_READ_PAGE_ROWS }),
@@ -409,17 +403,20 @@ export class PostgresSpaceSecretRepository {
    * Space has no such secret yet (or a new one is typed), and lets that Run
    * read it. Repeating it is harmless.
    */
-  async approve(input: SpaceSecretChange & { userId: string; runId: string; channelId: string }) {
+  async approve(input: SpaceSecretChange & { card?: SecretCardProof; userId: string; runId: string; channelId: string }) {
     const ref = secretRefOf(input.secretRef);
     return this.inChannelSpace(input.channelId, "space-secret.approve", "write", async (tx, spaceId) => {
-      await requireRunInChannel(tx, input.runId, input.channelId);
       await requireRole(tx, spaceId, input.userId, SECRET_ADMINS, "approves its secrets");
-      if (input.value !== undefined) await this.write(tx, spaceId, input.userId, { ...input, secretRef: ref }, "upsert");
+      const target = await secretCardTarget(tx, spaceId, input, false);
+      const { wake, replay } = await secretCardNotification(tx, spaceId, input.channelId, target, [ref]);
+      if (replay) return { ...await requestStatus(tx, spaceId, input, ref), wake };
+      if (input.value !== undefined) await this.write(tx, spaceId, input.userId,
+        { ...input, secretRef: ref, ...(target.instanceId ? { access: undefined } : {}) }, "upsert");
       const saved = await tx.query({ name: "space_secret_approve_read_v1", text: `SELECT 1 FROM data.space_secrets
         WHERE space_id=$1 AND secret_ref=$2`, values: [spaceId, ref], maxRows: 1 });
       if (!saved[0]) throw new SpaceSecretError("secret_value_required", 400, "Type the value: this Space has no such secret yet");
-      await approveRun(tx, spaceId, input.runId, ref, input.userId);
-      return requestStatus(tx, spaceId, input, ref);
+      await approveRun(tx, spaceId, target.runId, ref, input.userId, target.pending);
+      return { ...await requestStatus(tx, spaceId, input, ref), wake };
     });
   }
 
@@ -427,15 +424,16 @@ export class PostgresSpaceSecretRepository {
    * A Space admin answers a Run's card asking that secrets be read without
    * asking: each one the admin chose becomes `auto`. Repeating it is harmless.
    */
-  async makeAutomatic(input: { userId: string; runId: string; channelId: string; secretRefs: readonly string[] }) {
+  async makeAutomatic(input: { card?: SecretCardProof; userId: string; runId: string; channelId: string; secretRefs: readonly string[] }) {
     const refs = [...new Set(input.secretRefs.map(secretRefOf))];
     return this.inChannelSpace(input.channelId, "space-secret.make-automatic", "write", async (tx, spaceId) => {
-      await requireRunInChannel(tx, input.runId, input.channelId);
       await requireRole(tx, spaceId, input.userId, SECRET_ADMINS, "changes how its secrets are read");
-      await tx.query({ name: "space_secret_make_automatic_v1", text: `UPDATE data.space_secrets
+      const target = await secretCardTarget(tx, spaceId, input, true);
+      const { wake, replay } = await secretCardNotification(tx, spaceId, input.channelId, target, refs);
+      if (!replay) await tx.query({ name: "space_secret_make_automatic_v1", text: `UPDATE data.space_secrets
         SET access='auto', updated_at=clock_timestamp()
         WHERE space_id=$1 AND secret_ref=ANY($2::text[]) AND access<>'auto'`, values: [spaceId, refs], maxRows: 0 });
-      return accessStatus(tx, spaceId, input, refs);
+      return { ...await accessStatus(tx, spaceId, input, refs), ...(wake ? { wake } : {}) };
     });
   }
 
@@ -663,19 +661,12 @@ async function admissionAudit(tx: DatabaseTransaction, spaceId: string, userId: 
   maxRows: 0 });
 }
 
-/** The card names a live Run and its Channel; they must agree. */
-async function requireRunInChannel(tx: DatabaseTransaction, runId: string, channelId: string) {
-  const rows = await tx.query({ name: "space_secret_run_channel_v2", text: `SELECT 1 FROM data.runs
-    WHERE run_id=$1 AND channel_id=$2 AND status IN ('starting','running') LIMIT 1`, values: [runId, channelId], maxRows: 1 });
-  if (!rows[0]) throw new SpaceSecretError("run_not_found", 404, "That live Agent Run is not in this Channel");
-}
-
-async function approveRun(tx: DatabaseTransaction, spaceId: string, runId: string, ref: string, userId: string) {
+async function approveRun(tx: DatabaseTransaction, spaceId: string, runId: string, ref: string, userId: string, pending = false) {
   await tx.query({ name: "space_secret_approve_run_v2", text: `INSERT INTO data.run_secret_approvals
-    (run_id,secret_ref,space_id,approved_by_user_id,approved_at) VALUES ($1,$2,$3,$4,clock_timestamp())
+    (run_id,secret_ref,space_id,approved_by_user_id,approved_at,pending_wake) VALUES ($1,$2,$3,$4,clock_timestamp(),$5)
     ON CONFLICT (run_id,secret_ref) DO UPDATE SET
       approved_by_user_id=EXCLUDED.approved_by_user_id,
-      approved_at=EXCLUDED.approved_at`, values: [runId, ref, spaceId, userId], maxRows: 0 });
+      approved_at=EXCLUDED.approved_at,pending_wake=EXCLUDED.pending_wake`, values: [runId, ref, spaceId, userId, pending], maxRows: 0 });
 }
 
 interface CardReader { runId: string; channelId: string; userId: string }
@@ -700,9 +691,10 @@ async function cardRows(tx: DatabaseTransaction, spaceId: string, reader: CardRe
     FROM data.runs r JOIN data.channels c ON c.channel_id=r.channel_id AND c.space_id=$1
     LEFT JOIN data.space_members m ON m.space_id=c.space_id AND m.user_id=$4 AND m.role=ANY($5::text[])
     LEFT JOIN data.space_secrets s ON s.space_id=m.space_id AND s.secret_ref=ANY($6::text[])
-    LEFT JOIN data.run_secret_approvals a ON a.run_id=r.run_id AND a.space_id=s.space_id AND a.secret_ref=s.secret_ref
+    LEFT JOIN data.instances i ON i.channel_id=r.channel_id AND i.instance_id=$8
+    LEFT JOIN data.run_secret_approvals a ON a.run_id=COALESCE(i.run_id,r.run_id) AND a.space_id=s.space_id AND a.secret_ref=s.secret_ref
     WHERE r.run_id=$2 AND r.channel_id=$3 ORDER BY s.secret_ref LIMIT $7`,
-    values: [spaceId, reader.runId, reader.channelId, reader.userId, SECRET_READERS, refs, limit], maxRows: limit });
+    values: [spaceId, reader.runId, reader.channelId, reader.userId, SECRET_READERS, refs, limit, cardInstanceId(reader.runId, reader.channelId)], maxRows: limit });
   if (!rows[0]) throw new SpaceSecretError("run_not_found", 404, "That Agent Run is not in this Channel");
   if (!rows[0].role) throw new SpaceSecretError("forbidden", 403, "Only a Space member sees its secret requests");
   if (rows[0].channel_readable !== true) throw new SpaceSecretError("run_not_found", 404, "That Agent Run is not in this Channel");
