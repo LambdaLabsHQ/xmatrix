@@ -1567,7 +1567,7 @@ function FullMessageRow({
   ]);
   const connectorReceipt = useMemo(() => (message.senderKind !== "app" ? undefined
     : message.provenance === "system_fact" ? parseConnectorReceipt(message.body)
-    : privateEventOwner ? [{ subject: "New message", detail: "", private: true }] : undefined),
+    : privateEventOwner ? [{ subject: "New update", detail: "", private: true }] : undefined),
   [message.senderKind, message.provenance, message.body, privateEventOwner]);
 
   const questionnaire = questionnaireMetadata(message.metadata);

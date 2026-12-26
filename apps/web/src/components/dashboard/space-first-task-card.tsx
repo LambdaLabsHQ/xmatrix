@@ -51,7 +51,7 @@ export function SpaceFirstTaskCard({
     <SetupCardShell>
       <SetupCardHeader
         icon={Sparkles}
-        title="Send the first message"
+        title="Start the first Flow"
         body="It answers in a new conversation — the room you and an agent share, where whoever you @ gets to work."
       />
 
@@ -91,7 +91,7 @@ export function SpaceFirstTaskCard({
         value={message}
         onChange={(event) => setMessage(event.target.value)}
         rows={3}
-        placeholder="Write a message"
+        placeholder="Write your first note or @mention an agent"
         className="mt-4 w-full resize-y rounded-md border border-border bg-background p-3 text-sm outline-none focus:ring-2 focus:ring-ring"
       />
 

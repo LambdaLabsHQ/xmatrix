@@ -577,7 +577,7 @@ export function MentionOnlyChip({ rejection, labelContent, onStart }: {
       {starting === "failed" && <p
         role="alert"
         className="app-invocation-action-error text-destructive"
-      >The start was not accepted. Refresh the message and try again.</p>}
+      >The start was not accepted. Refresh the block and try again.</p>}
       <p className={INVOCATION_DESC_CLASS}>An Agent starts one with <code>⟦say launch⟧</code>.</p>
     </MentionProseCard>
   );

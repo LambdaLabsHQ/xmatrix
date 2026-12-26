@@ -74,7 +74,7 @@ export function SpaceDangerZone({
     <ToolDetailSection title="Delete this Space">
       <ToolSettingRow
         title={`Delete ${space.name}`}
-        description="Everyone loses access at once and running agents stop. You can restore it here for 7 days; after that its channels, messages and files are deleted for good."
+        description="Everyone loses access at once and running agents stop. You can restore it here for 7 days; after that its flows, pages and files are deleted for good."
         control={!open ? (
           <button type="button" onClick={() => setOpen(true)} className={actionClass({ variant: "danger" })}>
             Delete Space…

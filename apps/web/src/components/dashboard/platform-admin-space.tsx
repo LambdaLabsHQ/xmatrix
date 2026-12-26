@@ -45,7 +45,7 @@ function SpaceDetailBody({ detail }: { detail: AdminSpaceDetail }) {
     <>
       <AdminDetailHeader title={space.name} truncated={detail.truncated}>
           Owner {space.ownerEmail || space.ownerUserId} · created {adminUtc(space.createdAt)}
-          {space.lastMessageAt && ` · last message ${adminAge(space.lastMessageAt)}`}
+          {space.lastMessageAt && ` · last update ${adminAge(space.lastMessageAt)}`}
       </AdminDetailHeader>
 
       <ToolDetailSection title="Usage">
@@ -54,7 +54,7 @@ function SpaceDetailBody({ detail }: { detail: AdminSpaceDetail }) {
             hint: `${formatAdminCount(totals.activeInvites)} open invites · ${formatAdminCount(totals.pendingJoinRequests)} join requests` },
           { label: "Channels", value: formatAdminCount(totals.channels) },
           { label: "Agents", value: formatAdminCount(totals.agents) },
-          { label: "Messages", value: formatAdminCount(totals.messages),
+          { label: "Blocks", value: formatAdminCount(totals.messages),
             hint: `${formatAdminCount(totals.messagesLast7d)} in 7d · ${formatAdminCount(totals.messagesLast30d)} in 30d` },
           { label: "Agent share", value: `${agentShare}%`,
             hint: `${formatAdminCount(totals.agentMessages)} agent · ${formatAdminCount(totals.humanMessages)} human` },
@@ -65,8 +65,8 @@ function SpaceDetailBody({ detail }: { detail: AdminSpaceDetail }) {
         ]} />
       </ToolDetailSection>
 
-      <ToolDetailSection title={`Messages per day, last ${detail.activity.length} days`}>
-        <AdminMessageBars label="This Space's daily messages" activity={detail.activity} />
+      <ToolDetailSection title={`Blocks per day, last ${detail.activity.length} days`}>
+        <AdminMessageBars label="This Space's daily blocks" activity={detail.activity} />
       </ToolDetailSection>
 
       <ToolDetailSection title="Billing">

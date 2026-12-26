@@ -118,7 +118,7 @@ test("a return with independently loaded Memory paints a cache hit on the first 
   await expect(message).toBeInViewport();
   await conversationOpened(page);
   await page.locator('[data-channel-row-id="channel-quiet"]').click();
-  await expect(page.getByText("No messages yet.", { exact: true })).toBeVisible();
+  await expect(page.getByText("No content yet.", { exact: true })).toBeVisible();
   await deferAllChannelReads(page, general.id);
   const row = '[data-channel-row-id="channel-general"]';
   await recordPaintedTimelineFrames(page, row + ".app-channel-row-active");
@@ -331,7 +331,7 @@ test("an opening bundle that advances contentRevision keeps its bundled edits wi
     responder: { kind: "deferred", forChannelId: id, json: { history: rev6History, openBundle: buildSwitchBundle(id) } },
   });
   await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
-  await expect(page.getByText("No messages yet.", { exact: true })).toBeVisible();
+  await expect(page.getByText("No content yet.", { exact: true })).toBeVisible();
   await expect.poll(async () => (await fixtureRequestBodies(page, "rev-advance-open-b")).map(body => body.channelId)).toEqual([id]);
   await deferAllChannelReads(page, id);
   const row = page.locator(`[data-channel-row-id="${id}"]`);
@@ -653,7 +653,7 @@ test("Live Overview paints with links held, skips full-doc/edit reads, and stays
   await fixtureRule(page, { id: "overview-edits", pattern: `**/api/xmatrix/channels/${id}/page-edits/query`, responder: { kind: "deferred", json: { edits: [] } } });
 
   await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
-  await expect(page.getByText("No messages yet.", { exact: true })).toBeVisible();
+  await expect(page.getByText("No content yet.", { exact: true })).toBeVisible();
   const row = page.locator(`[data-channel-row-id="${id}"]`);
   await row.click();
   // First frame must paint while `page-links`, `page-edits`, and `pages/*` remain completely blocked.
@@ -671,7 +671,7 @@ test("Live Overview paints with links held, skips full-doc/edit reads, and stays
 
   // Returning to the Live Overview with all network reads held must paint immediately as a cache hit.
   await page.locator(`[data-channel-row-id="${base.id}"]`).click();
-  await expect(page.getByText("No messages yet.", { exact: true })).toBeVisible();
+  await expect(page.getByText("No content yet.", { exact: true })).toBeVisible();
   await deferAllChannelReads(page, id);
   const elapsed = await switchTime(page, id, `${id}-msg-27`, "Overview digest note 26");
   console.log("[channel-visible-ms]", JSON.stringify({ kind: "live-overview-hit", elapsed }));
@@ -766,7 +766,7 @@ test("normal Flow skips full-page reads for read-only links while preserving man
   await fixtureRule(page, { id: "readonly-page-docs", pattern: "**/api/xmatrix/spaces/*/pages/88888888-**", responder: { kind: "deferred", json: {} } });
 
   await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
-  await expect(page.getByText("No messages yet.", { exact: true })).toBeVisible();
+  await expect(page.getByText("No content yet.", { exact: true })).toBeVisible();
   await page.locator(`[data-channel-row-id="${id}"]`).click();
   await expect(page.locator(`[id="message:${id}-m2"]`)).toBeInViewport({ timeout: 3000 });
   await expect(page.getByText(manualSliceText).first()).toBeVisible();
@@ -816,7 +816,7 @@ test("an uncached miss whose bare WS messages arrive before /open settles does n
     responder: { kind: "deferred", forChannelId: id, json: { history, openBundle: bundle } },
   });
   await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
-  await expect(page.getByText("No messages yet.", { exact: true })).toBeVisible();
+  await expect(page.getByText("No content yet.", { exact: true })).toBeVisible();
   expect(await fixtureRequests(page, "miss-target-open")).toHaveLength(0);
   await deferAllChannelReads(page, id, { allowOpen: true });
   await page.locator(`[data-channel-row-id="${id}"]`).click();
@@ -893,7 +893,7 @@ test("pressing a sidebar row action button does not preload /open or arm switch 
   });
 
   await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
-  await expect(page.getByText("No messages yet.", { exact: true })).toBeVisible();
+  await expect(page.getByText("No content yet.", { exact: true })).toBeVisible();
   const actionButton = page.locator(`[data-channel-row-id="${id}"] [data-channel-row-action="true"]`).first();
   await actionButton.dispatchEvent("pointerdown", { pointerType: "mouse", button: 0, bubbles: true });
   await page.waitForTimeout(150);

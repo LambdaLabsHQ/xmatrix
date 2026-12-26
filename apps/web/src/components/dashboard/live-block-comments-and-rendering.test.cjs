@@ -533,7 +533,7 @@ test("inline-preview-markdown, channel-row-preview, and jump target resolution h
 
   assert.deepEqual(channelPreviewModel({ lastMessage: { from: { label: "Y" }, bodyPreview: "" }, topic: "T" }), { kind: "plain", text: "Y" });
   assert.deepEqual(channelPreviewModel({ topic: "T" }), { kind: "plain", text: "T" });
-  assert.deepEqual(channelPreviewModel({}), { kind: "plain", text: "No messages yet" });
+  assert.deepEqual(channelPreviewModel({}), { kind: "plain", text: "No content yet" });
   assert.deepEqual(
     channelPreviewModel({ lastMessage: { from: { label: "D" }, bodyPreview: "```comment\ntarget: m-1\n```\n批注正文" } }),
     { kind: "rich", label: "D", body: "批注正文" },
