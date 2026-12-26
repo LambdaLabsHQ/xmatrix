@@ -323,6 +323,25 @@ test("channel activity, evaluation traces, anchor fallback, legacy trace discard
   fb.session.presentation = { runtimeState: { activeChannelId: "channel", activeMessageId: "deleted-anchor" } };
   const fbLog = await capturingConsole(() => fb.port.execute(fb.session, { type: "channel_activity", requestId: "rf", channelId: "channel", activity: { kind: "work", startedAt: "2026-12-01T18:00:00Z", endedAt: "2026-12-01T18:00:05Z", steps: [] } }));
   assert.deepEqual([attempts, fb.commands.at(-1).input.afterMessageId, fbLog.error.length], [2, undefined, 0]);
+
+  // PR activity whose inferred activeMessageId anchor is rejected must also drop that stale underMessageId before subscribing/creating the PR fact block.
+  let prFallbackAttempts = 0;
+  const prFallbackOpened = [];
+  const prFb = makeAct({
+    pullRequestOpened: async (i) => prFallbackOpened.push(i),
+    respond: (_f, i) => messageCall("append-message", async () => {
+      prFallbackAttempts += 1;
+      if (i.afterMessageId === "deleted-anchor") throw new MessageAuthorityError("invalid_position_target", 400, "gone");
+      return { sequence: 9 };
+    }),
+  });
+  prFb.session.presentation = { runtimeState: { activeChannelId: "channel", activeMessageId: "deleted-anchor" } };
+  await prFb.port.execute(prFb.session, { type: "channel_activity", requestId: "rf-pr", channelId: "channel", activity: { kind: "pull_request", url: "https://github.com/LambdaLabsHQ/xmatrix/pull/4220" } });
+  assert.deepEqual([prFallbackAttempts, prFb.commands.at(-1).input.afterMessageId, prFallbackOpened[0].underMessageId], [2, undefined, undefined]);
+  prFb.session.presentation = { runtimeState: { activeChannelId: "channel", activeMessageId: "live-anchor" } };
+  await prFb.port.execute(prFb.session, { type: "channel_activity", requestId: "rf-pr-live", channelId: "channel", activity: { kind: "pull_request", url: "https://github.com/LambdaLabsHQ/xmatrix/pull/4221" } });
+  assert.equal(prFallbackOpened[1].underMessageId, "live-anchor");
+
   await assert.rejects(fb.port.execute(fb.session, { type: "channel_activity", requestId: "rc", channelId: "channel", afterMessageId: "a", underMessageId: "b", activity: { kind: "work", startedAt: "2026-12-01T18:00:00Z", endedAt: "2026-12-01T18:00:05Z", steps: [] } }), (e) => e.failure?.code === "invalid_channel_activity");
 
   // Legacy llm_trace discarded before authority queue; trace request budget evicts held live reads, rejects immediate overload, and separates receivedOrder.

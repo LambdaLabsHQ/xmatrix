@@ -4,6 +4,7 @@ import { Hono } from "hono";
 import { PostgresTraceAccessRepository } from "@xmatrix/db";
 import { POSTGRES_READINESS_PATH, registerIndexRoutesPostgresReadiness } from "../src/postgres-readiness.ts";
 import { createPostgresAuthorityFleet } from "../src/postgres-authority-fleet.ts";
+import { POSTGRES_MESSAGE_CONNECT_TIMEOUT_MS } from "../src/postgres-message-database-policy.ts";
 import { stablePostgresCacheKey } from "../src/postgres-cache-key.ts";
 import { sealMessageAttachments } from "../src/postgres-content-authority.ts";
 import { listOwnerWorkspaces, workspaceRepository } from "../src/postgres-workspace-authority.ts";
@@ -104,6 +105,13 @@ test("authority fleet routes placed shards, rejects partial/duplicate bindings, 
   }, { applicationName: "fleet-test" }, { createDatabase: (opts) => fakeDb(opts, calls) });
   assert.equal(fleet.defaultShardId, "shard-0");
   assert.deepEqual(fleet.physicalShards.map((s) => s.shardId), ["shard-0", "shard-1"]);
+  // Fleet defaults connectTimeoutMs to the 8s Hyperdrive checkout budget so callers omitting it do not fall back to the 3s driver default.
+  assert.deepEqual(calls.map((c) => c.connectTimeoutMs), [POSTGRES_MESSAGE_CONNECT_TIMEOUT_MS, POSTGRES_MESSAGE_CONNECT_TIMEOUT_MS]);
+  const explicitTimeoutCalls = [];
+  createPostgresAuthorityFleet({
+    RELAY_POSTGRES: { connectionString: "postgres://directory" }, RELAY_POSTGRES_SHARD_ID: "shard-0",
+  }, { applicationName: "fleet-explicit-timeout", connectTimeoutMs: 3_000 }, { createDatabase: (opts) => fakeDb(opts, explicitTimeoutCalls) });
+  assert.deepEqual(explicitTimeoutCalls.map((c) => c.connectTimeoutMs), [3_000]);
   const routed = await fleet.database.transaction(
     { requestId: "request-1", operation: "fleet.route", placement: { spaceId: "space-1", shardId: "shard-1", placementEpoch: 2 } },
     (tx) => tx.query({ name: "fleet_route_test_v1", text: "SELECT 1", maxRows: 1 }),
