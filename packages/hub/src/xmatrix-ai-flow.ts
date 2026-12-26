@@ -24,7 +24,7 @@ import { readDocumentExcerpt } from "./channel-document-window";
 import { createDocAiGateway, type DocAiGateway } from "./doc-ai-gateway";
 import { createDefaultDocAiLedger } from "./doc-ai-ledger";
 import { prepareDocAiTurn } from "./doc-ai-orchestrator";
-import { createHubDocAiToolExecutor, type DocAiToolExecutor } from "./doc-ai-tools";
+import type { DocAiToolContext, DocAiToolExecutor } from "./doc-ai-tools";
 import { productAgentSystemNoticeSenderSnapshot } from "./product-agent-mention-authority-adapter";
 import { dispatchProductMessageAppend } from "./product-message-append";
 import { admitRequest } from "./request-rate-limit";
@@ -32,6 +32,18 @@ import { channelSpaceId, getSpace } from "./space-reads";
 import type { Env } from "./types";
 import { recordDocAiUsage } from "./usage-cost-metering";
 import { readLocalePreference } from "./user-preference-postgres-authority";
+
+type ToolExecutorFactory = (ctx: DocAiToolContext) => DocAiToolExecutor;
+
+let registeredToolExecutorFactory: ToolExecutorFactory | null = null;
+
+/**
+ * Registers the Hub tool executor from the top-level Worker entrypoint (`index.ts`)
+ * so `xmatrix-ai-flow.ts` stays strictly acyclic with connector/page route modules.
+ */
+export function registerXMatrixAiToolExecutorFactory(factory: ToolExecutorFactory): void {
+  registeredToolExecutorFactory = factory;
+}
 
 const CREDIT_ERROR_CODES = new Set([
   "ai_trial_exhausted",
@@ -212,7 +224,9 @@ export async function runXMatrixAiInFlow(
     name: "Space member",
   };
   const allowedToolNames = isSetup ? DOC_AI_SETUP_TOOL_NAMES : DOC_AI_TOOL_NAMES;
-  const executeTool = (deps.createToolExecutor ?? createHubDocAiToolExecutor)({
+  const toolFactory = deps.createToolExecutor ?? registeredToolExecutorFactory;
+  if (!toolFactory) return { handled: false, reason: "disabled" };
+  const executeTool = toolFactory({
     env: input.env,
     spaceId,
     authUser,

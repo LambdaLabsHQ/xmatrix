@@ -695,6 +695,7 @@ test("zero-AI-credit user completes Flow setup at 0 credits, then hits credit ch
         admit: async () => true,
         readHistory: async () => [],
         resolveLocale: async () => "zh",
+        createToolExecutor: () => async () => assert.fail("tool must not run when credits exhausted"),
         append: fakeAppend,
       },
     );
