@@ -1,6 +1,6 @@
-# Message interaction protocol v1
+# Document interaction protocol v1
 
-Message syntax, target descriptions and execution selection are shared protocol
+Block syntax, target descriptions and execution selection are shared protocol
 contracts. The Hub owns resolution and authorization. Clients render the
 permission-filtered descriptions and domain receipts; syntax never grants access.
 
@@ -11,7 +11,7 @@ artifact. Rules contain literals, typed arguments, whitespace and bounded option
 sequences. The argument vocabulary and limits are part of the same artifact.
 Catalogs reference rule IDs and cannot supply regular expressions or executable
 code. TypeScript and Rust consume the artifact and the same test vectors; offsets
-are UTF-16 positions in the original message, including on Rust clients.
+are UTF-16 positions in the original block, including on Rust clients.
 
 The shared grammar covers runtime model/effort commands, stop/kill, reborn,
 handoff, launch addresses and connector actions. Launch condition validation,
@@ -19,16 +19,15 @@ repository/path canonicalization, human-name matching and Markdown context remai
 owned by their existing shared protocol modules. Retired launch spellings remain
 recognizable for rejection and historical display only.
 
-Composer field completion matches the field a candidate inserts. A `pwd:`
+Editor field completion matches the field a candidate inserts. A `pwd:`
 choice may also bind its machine, but it is offered only for `pwd:`, never
 for `machine:`. Machine constraints match either the stable machine ID or
 the owner-assigned name through the shared machine-tag selection rule.
 
-`parseMessageInteraction` produces the message's interpretation plan. Whole-message
-controls are exclusive with ordinary launches. Model/effort batches retain their
-all-lines-or-none rule and eight-statement limit. Handoff consumes its successor
-address as part of one invocation. Code, quotations, links and escaped addresses
-do not become operational commands.
+`parseMessageInteraction` interprets the committed block. Historical imperative
+controls are recognized for rejection and rendering. Edit the Agent declaration
+or use the Collaborators panel to manage live Instances. Code, quotations,
+links and escaped addresses remain inert.
 
 GFM can turn a URL or email inside JSON or a multiline paragraph into an autolink
 without source positions. Context filtering recovers offsets only when the nearest
@@ -37,7 +36,7 @@ verbatim, allowing only CommonMark's stripped horizontal whitespace around line
 breaks and paragraph ends. Link offsets then follow exact UTF-16 source positions
 rather than searching for another copy of the URL. Overlapping exclusions are
 merged. Entities, escapes, unsupported structure or other unmappable unpositioned
-literals still reject the whole message, and addresses inside recovered links
+literals still reject the whole block, and addresses inside recovered links
 remain ineligible. Standalone connector statements evaluate operational context
 against their first statement line (including leading whitespace before it) so
 multiline JSON/GraphQL/Markdown payloads on later lines cannot fail-close the
@@ -46,8 +45,8 @@ the original source coordinates (or strips positions when the split autolink was
 unpositioned) so split links never shadow earlier mentions.
 
 The Hub's post-commit entry point selects lifecycle and runtime executors from
-this plan. HTTP, WebSocket and scheduled messages continue through the same
-post-commit path. Domain adapters use their existing source-message binding,
+this plan. HTTP, WebSocket and scheduled blocks continue through the same
+post-commit path. Domain adapters use their existing source-block binding,
 current grants, idempotency keys, transactions and receipts. The protocol creates
 no second Run or authorization store.
 
@@ -63,7 +62,7 @@ A target carries at most 64 operations (`limits.operations` in the grammar
 artifact). A connector's projection lists `policy`, `subscribe` and
 `unsubscribe` first, so the operations that control a connector always fit, and
 a Hub test fails when any manifest declares more than the registry resolves: an
-operation past the bound is accepted as a message and then never runs.
+operation past the bound is accepted as text but would never run.
 
 Connector dispatch builds its catalog from installed executors and manifests.
 An operation must resolve in that catalog and be accepted by the installed domain
@@ -77,9 +76,9 @@ publish a raw global member/registration inventory through this registry.
 
 An invocation binds the stable target, operation, descriptor revision, typed
 arguments, source and Space/Channel scope. Only an authenticated domain boundary
-constructs an executable invocation. Text origins bind message revision/hash and
+constructs an executable invocation. Text origins bind block revision/hash and
 span; automation origins retain occurrence and author authority; interactions bind
-a choice or the original invocation and expected revision. A first-message
+a choice or the original invocation and expected revision. A first-block
 decision launches nothing itself: it is summoned by an ordinary `@<harness>` reply.
 
 Receipts reference the owning domain's evidence. Accepted, running, completed,
@@ -97,24 +96,15 @@ Connector command presentation claims the original first-line statement from
 uses the same statement parser. Mailboxes, URLs, escapes, entities and formatting
 punctuation inside that span remain literal command arguments rather than splitting
 the command into Markdown nodes. The remaining body keeps Markdown rendering and
-its original source offsets. Quotes, code and edited messages do not acquire an
+its original source offsets. Quotes, code and edited blocks do not acquire an
 executable command chip.
 
-A command's answer is drawn on the command, the way a summon's progress is drawn
-on its `@`, and it is not a message. When the Hub answers a model or effort
-switch, a stop that fenced no Run, or a refused reborn or handoff, it records the
-answer as a system annotation (`xmatrix.command-result`) on the message that
-wrote the command: `controls` holds one outcome per statement, in order, and
-each `note` holds one fact in the Hub's words (a stop note that settles the stop
-carries `stopOutcome`). When a message's `@` delivery cancels a busy live
-Instance's running turn (`interruptRequested && !steerAllowed`), the Hub records
-those Instances in `interrupts` on the same annotation so the sent mention chip
-shows `Interrupted` live and on reload without creating another message. Messages
-carry the merged `commandResult`, and a `channel_message_interactions_updated`
-event applies a new annotation to every client that holds the message. Because it
-is not a message, the answer neither previews in the conversation list, counts as
-unread, nor wakes an Agent. `xmatrix channel history` prints it under the command
-as `[result]` lines, so an Agent reads what a person sees.
+Command outcomes stay on their source block. The Hub stores ordered
+`controls`, individual notes and any `interrupts` in the
+`xmatrix.command-result` annotation. The interruption chip survives reload.
+The `channel_message_interactions_updated` event propagates the merged
+`commandResult`. Updating an annotation creates no new paragraph, preview,
+unread item or Agent wake. Older history clients display `[result]` lines.
 
 A model or effort switch is decided against the Hub's own record of the
 addressed Instance before and after its Runtime is asked
@@ -131,7 +121,7 @@ addressed Instance before and after its Runtime is asked
   that hibernated keeps a compact session without it, and used to answer that
   the Instance offered no such model.
 - An Instance no cell holds is named for what it is: still starting, asleep
-  until its next message, or stopped until a reborn. Only an address that
+  until its next request, or stopped until a reborn. Only an address that
   names no Instance of the Channel is `no_instance`.
 - A listed catalog marks the models that are used up (`usedUp`).
 
@@ -184,37 +174,27 @@ same command-result reducer. A partial snapshot retains notes absent from it;
 each note's annotation id deduplicates replay, and its recording time keeps a
 late read or event from undoing a newer wording. Equal-time notes sort by id.
 A notes-only snapshot retains the command's statement-ordered control answer.
-A recalled message still clears its judgments. The wire shape is unchanged;
+Removing a block clears its judgments. The wire shape is unchanged;
 older clients continue to read the same result fields.
 
-What the Hub asks of one Agent Instance (continue a turn a switch cancelled,
-retry a turn capacity cut short, co-write a page) is an instruction to that
-Instance, not something said in the Channel. A switch continuation goes as an
-`agent_switch_continuation` frame on the Instance's own socket to a runtime that
-lists `switch_continuation_frame`. The rest, and a continuation for an older
-runtime, are committed in the Channel log as its durable inbox (a resting or
-reconnecting Instance still reads them), with a kind in
-`AGENT_INSTRUCTION_MESSAGE_KINDS`: no person reads them, so they never preview in
-the conversation list, count as unread, or take a timeline row.
+Runtime instructions such as retries and page co-writing travel through
+the [Agent Inbox](../architecture/live-document-boundaries.md). They do
+not enter the document. A failed start or fallback is attached to the
+summon by Run ID. A stop result belongs to its control.
 
-Machine facts about a Run a message asked for answer on that message too: a
-summoned Run's failed start or fallback is a note on the summon (shown on its
-chip by `runId`), and a channel stop's failed or cleanup result is a note on the
-stop command. A Run nothing in the Channel asked for still posts its notice.
-
-## First-message choice
+## Choosing an Agent for the opening block
 
 The author has three seconds to choose, counted from when they see Jev's reading
-rather than from sending (`FIRST_MESSAGE_LAUNCH_WINDOW_MS`, plus
+rather than from the initial save (`FIRST_MESSAGE_LAUNCH_WINDOW_MS`, plus
 `FIRST_MESSAGE_LAUNCH_SEEN_MS` for the reading to reach their screen). The window
-never closes later than thirty seconds after sending
+never closes later than thirty seconds after the initial save
 (`FIRST_MESSAGE_LAUNCH_HOLD_LIMIT_MS`). The stored database deadline is
 authoritative. An author can claim only before it; Jev can claim only at or after
 it. Both contend on the same row, so only one decision wins. The winning harness
-is summoned by an `@<harness>` reply whose id derives from the first message, so
+is summoned by an `@<harness>` block whose id derives from the first block, so
 an idempotent retry does not create a new launch.
 
-An Agent's mention-free first message in an unnamed conversation uses the same
+An Agent's mention-free opening block in an unnamed Flow uses the same
 durable decision and summon. Its owner is checked through the source Instance's
 registration binding. It has no Human picker window: the database deadline is
 immediate, and the routing model claims the decision before the summon is posted.
@@ -231,7 +211,7 @@ formats and persistent evidence remain readable; v1 descriptors do not authorize
 new public mutation routes. Unknown syntax/operations are not executable.
 
 Intentional corrections are rejection of model/effort controls in literal
-Markdown, exclusive control-message launch selection, and server enforcement of
+Markdown, exclusive control-block launch selection, and server enforcement of
 the author's stored choice deadline. Validation covers shared TS/Rust grammar
 vectors, malformed/retired syntax, Unicode offsets, source contexts, ambiguous
 names, catalog mutation, current domain authority tests and real PostgreSQL

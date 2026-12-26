@@ -22,7 +22,7 @@ write programs; they do not author nodes and edges.
 
 ## Problem
 
-Page Schedules, declared message waits, approval cards, PR subscriptions and
+Page Schedules, waits on document blocks, approval cards, PR subscriptions and
 Agent lifecycle recovery currently have different owners and settlement rules.
 Their useful commonality is durable cooperation: request work or observe a fact,
 suspend, and continue when a result or deadline arrives.
@@ -33,7 +33,7 @@ completion evidence, and a wait timing out does not prove its recipient stopped.
 The host needs explicit request identity, causal outcomes and current authority
 before it can provide convenient language constructs over those facts.
 
-The existing [message asks](../architecture/message-asks.md)
+The existing [requests anchored to blocks](../architecture/message-asks.md)
 document describes shipped boundaries separately from their future extensions.
 This proposal preserves that distinction.
 
@@ -114,7 +114,7 @@ an observation/cursor and a registration recheck so an event cannot fall between
 observing a false condition and subscribing.
 
 Correlate source publication, request generation, PR/SHA, release and execution
-evidence as appropriate. A later unrelated message, passing intent or general
+evidence as appropriate. A later unrelated edit, passing intent or general
 Channel subscription does not prove successful release of the requested code.
 
 Event delivery acknowledgement follows durable ingestion. Interrupted fan-out
@@ -175,7 +175,7 @@ computation over it (Norn spec [§9](https://github.com/norn-lang/norn/blob/main
 The earlier shadow comparison, which stored a candidate's machine state beside
 existing executions, was retired with that stored-state runtime. The first host
 increment lets Agents make typed requests of each other from a program in a
-message ([Norn host](../architecture/norn-host.md)). The Hub carries
+document block ([Norn host](../architecture/norn-host.md)). The Hub carries
 the current Norn checker, evaluator and ledger as a
 [pinned snapshot](../../packages/hub/src/vendor/norn/README.md).
 

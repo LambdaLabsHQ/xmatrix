@@ -20,27 +20,27 @@ narrow screens without horizontal scrolling.
   90 days or all time (`&range=`), so changing the range asks the Hub nothing.
   It shows, for the range and against the range before it: people active,
   average daily active, stickiness (average daily ÷ 30-day active), new
-  accounts, messages people wrote, all messages, active Spaces and Runs
+  accounts, blocks people wrote, all blocks, active Spaces and Runs
   started; daily, 7-day and 30-day active people; new and total registered
   accounts; the activation of accounts registered in the range (Space,
-  Machine, Agent, a message of their own, active in the last 7 days); weekly
-  retention by registration week; messages per day by people, Agents and apps;
+  Machine, Agent, a block of their own, active in the last 7 days); weekly
+  retention by registration week; blocks per day by people, Agents and apps;
   a sortable daily table with CSV; and the platform totals. Storage appears
   only where the deployment measures it.
 
-  A person is **active** on a UTC day they send a message of their own: text a
+  A person is **active** on a UTC day they write a block of their own: text a
   member of the Space typed (`xmatrix.message.text`, not a `system:` or
   `scheduled-message:` id), the same definition as the new-user funnel.
-  Agents' messages, onboarding notices, scheduled posts and imports do not
+  Agents' blocks, onboarding notices, scheduled posts and imports do not
   count. Session refreshes (the CLI and apps included) are shown beside it as
   "signed in", never as activity.
 - **Users**: every registered user with sign-in methods, registration, last
   access, sessions, active days in the last 30, Spaces, Agents, Machines, and
-  messages. Opening a user
+  blocks. Opening a user
   (`&user=<id>`) reads `GET /api/admin/users/:userId`: account facts, usage
-  (messages 7d/30d, Runs by status, Spaces owned, pages created), their own
-  messages per day for 30 days, and tables of their Spaces (role, members,
-  their messages, plan and billing status), Agent registrations, Machines
+  (blocks 7d/30d, Runs by status, Spaces owned, pages created), their own
+  blocks per day for 30 days, and tables of their Spaces (role, members,
+  their blocks, plan and billing status), Agent registrations, Machines
   (status and timestamps), connectors they added (provider, status and activity), and
   sessions (signed in, last active, expires). Operators can also delete a
   non-admin test account from the user detail (`GET /api/admin/users/:userId/deletion`
@@ -51,7 +51,7 @@ narrow screens without horizontal scrolling.
   a `FOR UPDATE` Space lock), refuses self-deletion, platform admins, shared
   owned Spaces, pinned Spaces, active paid subscriptions, pending checkouts,
   and active executions, and frees the email immediately for onboarding tests.
-- **Spaces**: name, owner, members, Channels, Agents, messages, 7-day messages,
+- **Spaces**: name, owner, members, Channels, Agents, blocks, 7-day blocks,
   created, last activity.
 - **Operations**: Machines and their runtimes, Runs, and Automations. It
   reports no event-delivery backlog: `data.outbox` keeps publication envelopes
@@ -74,9 +74,9 @@ several HTTP calls. Counts require the exact connection, Space and provider.
 
 Event counts are retained, non-deleted standard event posts in `data.messages`
 (`author_kind = app`, exact provider and Space, canonical `app:<provider>:`
-message ID prefix). This covers GitHub and the shared connector event dispatcher,
+block ID prefix). This covers GitHub and the shared connector event dispatcher,
 including webhook events. Action receipts use a separate ID prefix and are
-excluded. Each destination Channel counts once; retries under the same message
+excluded. Each destination Channel counts once; retries under the same block
 ID do not add a row. Events with no Channel post, native paths with other ID
 formats, removed history and raw incoming HTTP attempts cannot be inferred from
 these counts. They must not be presented as the number of webhook requests
@@ -94,12 +94,12 @@ CSV exports include exact numeric totals, 30-day counts and each execution statu
 ## What it deliberately does not show
 
 Operators see metadata only: identities, roles, counts, statuses, and
-timestamps. No message or page text, Channel name or topic, page title, secret
+timestamps. No block or page text, Channel name or topic, page title, secret
 value, attachment, prompt, connector payload or error text, `metadata_json`,
 Agent configuration, Machine host name, or session IP address and user agent
 crosses this path. Each query names its columns, and
 `packages/hub/test/postgres-admin-user-detail.test.mjs` fails if an admin query
-names a content column; the Hub e2e suite asserts message text and Channel
+names a content column; the Hub e2e suite asserts block text and Channel
 names never appear in a response. Holding operator authority is therefore never
 the same thing as holding a content-read authority over other people's work.
 
@@ -168,31 +168,31 @@ back in.
 
 ## Cost and bounds
 
-Message activity is read from settled days. `data.admin_activity_days` holds,
-per Space, UTC send day, author kind and the person a message counts for (the
+Block activity is read from settled days. `data.admin_activity_days` holds,
+per Space, UTC creation day, author kind and the person a block counts for (the
 author for people, the send-time owner for Agents, nobody for apps), the number
-of retained messages, how many were the person's own, and the latest send
+of retained blocks, how many were the person's own, and the latest write
 time. The scheduled tick settles each shard once a day, at minute 41 of the
 hour: a day settles two days after it began (`settled_through` is the day
-before yesterday), from the messages present then, in one transaction that
+before yesterday), from the blocks present then, in one transaction that
 replaces that day's rows. A shard's first roll-up reads its whole history once;
-until then the overview reads every message, as before.
+until then the overview reads every block, as before.
 
 The overview reads each shard's `settled_through` first, then one statement:
-settled rows plus the retained messages sent after them, through the
+settled rows plus the retained blocks written after them, through the
 `sent_at` index. The statement re-reads the boundary in its own snapshot and
 uses the later of the two, so a roll-up that commits in between never counts a
-day twice. The cost follows days and people, not messages: on production the
+day twice. The cost follows days and people, not blocks: on production the
 whole history settles into about 1,100 rows. What a settled day does not
-change: a message that reaches xMatrix more than a day after it was sent, or
+change: a block that reaches xMatrix more than a day after it was written, or
 is deleted after its day settled. Deleting a Space purges its days; a Space
-move carries them with its messages.
+move carries them with its blocks.
 
 Shards are read concurrently. Daily, 7-day and 30-day active people are counted
 across shards from each person's active days, so a person in Spaces on two
 shards counts once; new accounts per day come from the registered-user
 inventory and are left out when that inventory was cut off. A user's detail
-reads its message counts and 30-day series the same way.
+reads its block counts and 30-day series the same way.
 
 After operator authorization the audit write, the auth directory inventory
 and the physical-shard aggregates run concurrently. Each read still checks
