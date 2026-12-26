@@ -8,12 +8,12 @@ Legacy `@auto harness:codex` remains accepted; a contradictory harness tag
 on a direct address is rejected. Instance addresses such as `@codex:1` retain
 their existing meaning. Roll out the shared protocol, Hub and Web together;
 older Hubs reject conditions on direct runtime addresses.
-The complete Channel message and its surrounding context reach the Agent
+The complete Channel block and its surrounding context reach the Agent
 through the ordinary delivery path. `@xMatrix` retains its
 management-assistant meaning. Auto uses the existing
-Channel launch and Space routing authorities. Explicit Profile/Instance and lifecycle mentions remain compatible.
+Channel launch and Space routing authorities. Use the [Agent declaration](../agent-operation-syntax.md) to manage collaborators.
 
-## Composer
+## Editor completion
 
 The same `@` search offers Auto, authorized repository references, registered
 directories, machine labels, declared/reported models, reasoning effort and
@@ -23,11 +23,9 @@ its first screen names every kind of condition rather than the first field's
 many values; a registration with no declared models offers the efforts its
 runtime reports for the default model. Selecting a condition establishes an Auto invocation automatically;
 users need not learn a parameter syntax. Directories bind their exact machine.
-The message text is the source of truth. There is no separate request field or
-selected-condition header. The native textarea contains the complete message;
-an aria-hidden background projection highlights mentions without changing its
-text, selection, caret, or IME behavior. The parser interprets each recognized
-mention in the committed message without creating a separate request field.
+The document text is the source of truth. Completion highlights the active
+mention without changing text, selection, caret or IME behavior. The parser
+reads recognized mentions directly from the saved block.
 
 Harness-first selection inserts a direct runtime address. Runtime rows show
 the address; other completion rows show `key:value` spelling. A bare `@` lists
@@ -45,11 +43,11 @@ summon. Selecting a runtime on an unfinished summon replaces its address and
 preserves its condition values. Other condition picks preserve existing text.
 
 Arrow keys navigate and Tab/Enter accept a candidate. After selection, the
-remaining suggestions are passive: typing continues the message, while
+remaining suggestions are passive: typing continues the paragraph, while
 ArrowDown activates the list again. Escape dismisses suggestions. IME retains
-its normal key handling. Sending preserves the message verbatim, including
+its normal key handling. Saving preserves the block verbatim, including
 malformed or retired syntax, for server-side parsing and execution. Syntax is
-not a client-side send gate; whitespace-only drafts retain the existing rule.
+not a client-side save gate; whitespace-only drafts retain the existing rule.
 Suggestions and highlights do not grant authority or promise availability.
 
 ## Portable text
@@ -63,17 +61,17 @@ condition (`@repo:` alone, an unknown key) is prose. In conditions, a colon sepa
 with doubled quotes exactly as a workspace tail is (`pwd:"/Users/me/my work"`).
 Fields are `repo`, `pwd`, `machine` (stable ID), `model`, `effort`, `harness`,
 and runtime-discovered `param.<id>:<value>` choices. The retired `launch:force`
-still parses, so old messages keep their summon range, but it asks nothing and
-the composer does not offer it.
+still parses, so old blocks keep their summon range, but it asks nothing and
+the editor does not offer it.
 `fast:on` is the `param.fast:on` alias when advertised. Generic parameter IDs
 and values come from runtime snapshots rather than a list of tag names in the
-composer. See [harness parameters](harness-parameters.md) for discovery and
+editor. See [harness parameters](harness-parameters.md) for discovery and
 rollout boundaries. Order is arbitrary. Invalid or duplicate values prevent launch.
-A completed turn leaves the Agent available for follow-up messages. Temporary
+A completed turn leaves the Agent available for follow-up requests. Temporary
 helpers with a completed assignment and no remaining work send a final receipt
 and stop their own Instance. Waiting on a person or required CI result remains
 unfinished work. An exact Instance assignment is context for peers, including
-catch-up delivery; unaddressed messages and broadcasts remain shared. Existing idle sleep,
+catch-up delivery; unaddressed blocks and broadcasts remain shared. Existing idle sleep,
 wake, explicit stop and Automation execution deadlines remain separate
 lifecycle mechanisms.
 
@@ -82,16 +80,16 @@ lifetime choice in the API, routing evaluator, decision evidence or daemon spawn
 Bare harness summons, composite registration launches and
 routing HTTP requests use the same lifecycle.
 Repository worktrees and existing registered directories are mutually exclusive.
-The composer has no retired start-action schema, target stage, or suffix
+The editor has no retired start-action schema, target stage, or suffix
 insertion helpers. Sending a restored old draft preserves its text for server
 validation instead of rewriting its dangling suffix into another old command.
 
-The message continues at the first word that is not a condition, so an unknown
+Prose continues at the first word that is not a condition, so an unknown
 key is ordinary prose rather than an error. Repeated, conflicting or invalid
 fields still fail closed. Markdown examples, quotes and links do not execute.
 
-The parser executes each recognized mention in the committed message. Each
-invocation is prepared under a command id derived from the message and its
+The parser executes each recognized mention in the committed block. Each
+invocation is prepared under a command id derived from the block and its
 position, stable across replay. One malformed invocation reports its own
 error without changing how the others are parsed. Agent
 publications use the same owner-bound Channel authority as
@@ -105,43 +103,32 @@ assigned — a mention may itself be written inside brackets — and escaped val
 as JSON rather than the way every other quoted tail does. A body still carrying
 it is not a mention, so it reads as the prose it looks like and starts nothing.
 
-## A new conversation's first message
+## Launch from the opening block
 
-A new conversation (a Channel still automatically named: the web's New
-conversation, or `xmatrix channel create` without a name), or a discussion
-started from a page or selected message passage, needs no mention to
-start an Agent. People and Agents are treated alike: when its first message,
-whoever wrote it, summons nobody, the Hub asks Jev whether the author wants an
+An automatically named Flow or a discussion opened from a selected passage
+can start work without an explicit mention. When the opening block summons
+nobody, the Hub asks Jev whether the author wants an
 Agent to start now (`START_INTENT_CATEGORIES`: `summon` or `conversation`) in
 the same call that chooses the harness. A decided harness is never launched
-from there: xMatrix replies to the first message with an ordinary
-`@<harness>` message, appended with `launch: true` because whether to start is
-already decided. The web shows that reply without quoting the
-first message, which is directly above it. That message's author is xMatrix itself (`system:xmatrix`),
-and it launches as the first message's author: the launch authority accepts a
-`system:xmatrix` source only as `xmatrix-summon:<first-message-id>`, and only
-for the author of that message's recorded `start` decision. The message goes
-through the same post-commit pipeline as any summon: Jev chooses the model,
-directory and machine, the launch is prepared and delivered, and the reply
-shows the launch status and any refusal. A preparation refusal also posts an
-idempotent Channel notice whose source is the system summon, without replying
-to that system message: only Human and Agent messages are reply targets.
-Once that notice commits, reconciliation can finish the summon. There is no
-separate first-message launch path. Committed notices also use the ordinary
-live Channel delivery path; a delivery failure does not undo the durable
-receipt or replay launch preparation. Before a harness is decided, `conversation`,
+from the classifier. The Hub inserts an `@<harness>` summon block under
+the opening block with `launch: true`. Its author is `system:xmatrix`.
+The launch authority accepts that source only with the derived ID
+`xmatrix-summon:<opening-block-id>` and the recorded author's `start` decision.
+Normal post-commit routing selects the model, directory and machine. The summon
+shows the outcome. A delivery failure cannot undo a durable receipt or repeat
+launch preparation. Before a harness is decided, `conversation`,
 missing Jev configuration and decision refusals start nothing and post nothing,
 because the author never asked for an Agent; decision refusals other than
-`start_intent_declined` go to the Worker diagnostic log. A
-first message with a mention or picker selection keeps the ordinary summon
-path, an ordinary named Channel is never asked, and later messages are never asked.
+`start_intent_declined` go to the Worker diagnostic log. An
+opening block with a mention or picker selection keeps the ordinary summon
+path, an ordinary named Channel is never asked, and later blocks are never asked.
 Discussions keep their page or passage title: the recorded `fromPageId`, or
 `fromChannelId` together with `fromMessageId`, includes them in this same flow
 without enabling automatic renaming. The
-send answers first; Jev reads the message in the post-commit background work,
+save completes first; Jev reads the block in the post-commit background work,
 so the author never waits on a judgement they did not ask for.
 
-When a Human wrote that first message, its author also gets a three-second
+When a Human wrote that opening block, its author also gets a three-second
 window (`FIRST_MESSAGE_LAUNCH_WINDOW_MS`) to choose, counted from when they see
 Jev's reading: its pick, "start nothing", or why it could not read. Until then
 the card offers the choice without a countdown. Jev's reading is written as
@@ -149,52 +136,51 @@ soon as Jev has chosen the harness, and that starts the Hub's deadline
 (`FIRST_MESSAGE_LAUNCH_SEEN_MS` is added for the author's next refresh). The
 author's `launch-choice` with `shown: true`, sent when the reading appears,
 moves it on. Nothing extends it past `FIRST_MESSAGE_LAUNCH_HOLD_LIMIT_MS` after
-sending, and Jev re-reads the deadline until it has passed. Whether the choice
+saving, and Jev re-reads the deadline until it has passed. Whether the choice
 is still open is the Hub's own `open` in each record, never a comparison with
-the reader's clock. The web shows one line of text under the message, not a
-card and not a list of Agents: "Choosing an Agent…", then Jev's pick and the
+the reader's clock. The web shows the choice under the opening block. It shows "Choosing an Agent…", then Jev's pick and the
 seconds left, with the author's two ways out as words at its end ("Change" or
 "Pick one", and "Don't start"). A ring around the mark of whoever acts next
 leads the line: turning while xMatrix reads or the Agent starts, draining
 with the author's seconds while they may change the pick. Opening the menu claims "start nothing"
 first, so choosing is never a race against the window; the Agent picked there
-is the author's own `@<harness>` message, an ordinary summon, and the menu's
-last row puts that summon in the composer, where model, effort, machine and
-repository are written with the composer's completion. A line that says no
+is the author's own `@<harness>` block, an ordinary summon, and the menu's
+last row puts that summon in the editor, where model, effort, machine and
+repository are written with the editor's completion. A line that says no
 Agent started keeps "Ask an Agent", the same menu. Once anything follows the
-message the line is gone: the summon shows the launch and whose it was.
+block the line is gone: the summon shows the launch and whose it was.
 `data.first_message_launch_choices` holds the
-message's one decision; its `choice` is written once. The author's pick
+block's one decision; its `choice` is written once. The author's pick
 (`POST /api/channels/:channelId/messages/:messageId/launch-choice`, author only,
-body hash checked) writes it at once and posts the `@<harness>` reply. Jev's
+body hash checked) writes it at once and posts the `@<harness>` summon block. Jev's
 reading waits until the window closes and then claims the same row; if the
-author already chose, Jev posts nothing, so a message never summons two Agents.
-The reply's id derives from the first message, so a retry appends and launches
+author already chose, Jev posts nothing, so a block never launches two Agents.
+The summon block's id derives from the opening block, so a retry appends and launches
 nothing new. The invocation query returns the row as `launchChoices`, so the
 line can say which harness is starting until its summon lands; when Jev could
-not read the message and nobody chose, the line gives the refusal's cause
-instead. Only a fresh first message, within the hold limit,
+not read the block and nobody chose, the line gives the refusal's cause
+instead. Only a fresh opening block, within the hold limit,
 opens its author's window: reopening an older conversation shows how its choice
 ended and never counts down or reports `shown` again. An Agent-authored first
-message has no window: Jev's reading decides at once and posts the same reply.
+block has no window: Jev's reading decides at once and posts the same summon block.
 
-The decision and its reply run in the background of the request that sent
-the first message, and that budget can run out before the reply's launch
+The decision and its summon block run in the background of the request that saved
+the opening block, and that budget can run out before the summon block's launch
 dispatches. So once the decision's row exists, the Channel's launch
 coordinator is told about it. A row that is not marked `summoned_at` 20
 seconds after its decision (or, if still undecided, after its deadline) is
 finished by the coordinator's `firstMessageSummon` step. The step posts the
-decided reply, or decides again from the message's own body and then posts.
-The decision is still written once and the reply keeps its derived id, so
+decided summon block, or decides again from the block's own body and then posts.
+The decision is still written once and the summon block keeps its derived id, so
 this never starts a second Agent. A row still unsummoned 15 minutes after it
 was created is given up.
 
-## Live composer launch preview
+## Live editor launch preview
 
-To start work immediately on Send without waiting for a post-send decision or
-the three-second countdown, the Web composer evaluates Jev while the author is
+To start work immediately on save without waiting for a post-save decision or
+the three-second countdown, the Web editor evaluates Jev while the author is
 typing through the read-only Space endpoint `POST /api/spaces/:spaceId/launch-preview`
-(metered as `launch_preview`, writing no Run, message, or R2 decision evidence).
+(metered as `launch_preview`, writing no Run, block, or R2 decision evidence).
 It activates after a short pause (never mid-IME composition) for:
 
 - A new conversation draft (or an empty auto-named / discussion conversation)
@@ -203,19 +189,19 @@ It activates after a short pause (never mid-IME composition) for:
   conversation (`askToStart: false`, preserving written tags as constraints and
   reading authorized recent Channel context on the server when `channelId` is given).
 
-The composer renders Jev's live harness, model, reasoning effort, machine, and
-workspace picks in a single quiet bar inside the composer capsule. Each field
+The editor renders Jev's live harness, model, reasoning effort, machine, and
+workspace picks in a single quiet bar inside the editor capsule. Each field
 can be changed from the Space's authoritative registration and target catalogs
 (or reset to Auto); author-pinned fields survive subsequent text edits while
 Jev re-evaluates only unpinned fields. On Send, the resolved harness and
 parameters materialize into the canonical `@<harness> …` summon in the sent
-message body (keeping message text as the single source of truth so Hub
+block body (keeping block text as the single source of truth so Hub
 allocates immediately with zero extra Jev calls). When the author selects
 "Don't start" (or Jev reads a new conversation draft as `conversation` with no
-manual pin), the composer sends `launch: false`, and Hub records the author's
-`none` first-message decision immediately without opening a post-send countdown.
-If the author sends before the preview settles and pinned nothing, the draft
-falls back seamlessly to the existing post-send first-message path.
+manual pin), the editor submits `launch: false`, and Hub records the author's
+`none` opening-block decision immediately without opening a post-save countdown.
+If the author saves before the preview settles and pinned nothing, the draft
+falls back seamlessly to the existing post-save opening-block path.
 
 To keep preview and launch selection fast, candidate loading batches workspace,
 daemon, and environment observation reads in parallel, and multi-harness
@@ -225,9 +211,9 @@ wave as harness fit instead of a second sequential round-trip.
 ## Routing and rollout
 
 Replay recovers the durable launch before querying candidates or evaluating
-Jev. The published Channel message is the invocation source; no duplicate body
+Jev. The published Channel block is the invocation source; no duplicate body
 is supplied to launch authority or checked against a second hash. Jev sees
-the message with each summon reduced to its written address, so machine IDs and local
+the block with each summon reduced to its written address, so machine IDs and local
 directory tags are omitted from semantic input while the address remains.
 Explicit constraints are reapplied transactionally at
 allocation and receipt and remain in persisted requirements during startup
@@ -249,7 +235,7 @@ present the rejection; no server-selected fallback is introduced.
 Effort travels in typed spawn context. Daemons advertise
 `machine_routing_effort_v1`; older daemons are excluded only when an effort is
 requested. Codex validates against its model catalog, Claude applies its validated
-effort setting, and ACP requires an accepted effort change before message execution.
+effort setting, and ACP requires an accepted effort change before block execution.
 Deploy supporting CLI daemons before offering explicit effort on those machines.
 A registration with no declared models runs the runtime's own default model; an
 explicit effort applies to that model. Its daemon advertises
@@ -270,11 +256,11 @@ existing allocation, receipt-race, replay and expiry tests. Rust tests cover
 typed spawn-context deserialization and daemon handoff of requested effort.
 
 Scoped Worker lifecycle integration tests seed structured launches explicitly
-through the test-only `lifecycle-launch` fixture. It commits an ordinary message
+through the test-only `lifecycle-launch` fixture. It commits an ordinary block
 through the authenticated product route, then uses the existing scoped launch
 port; it neither parses retired syntax nor appears in the production entrypoint.
 This keeps daemon lease, reconnect, stop, cleanup and cross-user authorization
-checks independent of the removed `:new`/`:once` grammar. Scheduled-message and
+checks independent of the removed `:new`/`:once` grammar. Scheduled-block and
 interactive rejection tests still exercise that grammar through real product
-message delivery. Auto parsing/routing and PostgreSQL allocation tests remain
+block delivery. Auto parsing/routing and PostgreSQL allocation tests remain
 the coverage for the supported launch contract, not the lifecycle fixture.
