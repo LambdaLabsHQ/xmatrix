@@ -4,7 +4,12 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 const { createElement } = require("react");
 const { renderToStaticMarkup } = require("react-dom/server");
-const { browserPageMetadata, browserPageOf } = require("@xmatrix/protocol");
+const {
+  CLIENT_COMPATIBILITY_POLICY,
+  browserPageMetadata,
+  browserPageOf,
+  evaluateClientCompatibility,
+} = require("@xmatrix/protocol");
 const { createMemoryStorage, patchGlobals } = require("./test-fixtures.cjs");
 
 require("../components/dashboard/typescript-require.cjs").installTypeScriptRequire();
@@ -514,7 +519,16 @@ test("signup-source BroadcastChannel relay, post-download sign-in prompt, and lo
     window: { location: new URL("https://xmatrix.page/login") },
     document: { referrer: "", addEventListener() {} },
     fetch: async (input, init) => {
-      posted.push({ url: typeof input === "string" ? input : input.url, body: JSON.parse(String(init?.body ?? "null")) });
+      const url = typeof input === "string" ? input : input.url;
+      const body = JSON.parse(String(init?.body ?? "null"));
+      posted.push({ url, body });
+      if (url === "/api/client-compatibility") {
+        return Response.json(evaluateClientCompatibility({
+          component: "app",
+          version: body?.version ?? "99.0.0",
+          protocolVersion: CLIENT_COMPATIBILITY_POLICY.protocolVersion,
+        }));
+      }
       return Response.json({ recorded: true }, { status: 200 });
     },
   });
@@ -539,16 +553,44 @@ test("signup-source BroadcastChannel relay, post-download sign-in prompt, and lo
   assert.equal(kept?.host, "news.ycombinator.com");
   assert.equal(kept?.ref, "hn");
 
-  // sendSignupSource adopts open landing tab's explicit source over BroadcastChannel before posting direct.
+  // sendSignupSource admits client compatibility first, then adopts open landing tab's explicit source before posting.
   __resetSignupSourceForTests();
   __resetSignupSourceSendForTests();
   globalThis.window = { location: new URL("https://xmatrix.page/app") };
   globalThis.document = { referrer: "", addEventListener() {} };
   sendSignupSource("token-123", { newAccount: true });
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.deepEqual(posted.map((entry) => entry.url), [
+    "/api/client-compatibility",
+    "/api/xmatrix/me/signup-source",
+  ]);
+  assert.deepEqual(posted[1].body, expected);
+
+  // A failed signup-source POST (e.g. 426/503) must not lock out retries; once 200 lands, further calls no-op.
+  __resetSignupSourceSendForTests();
+  let signupAttempts = 0;
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const url = typeof input === "string" ? input : input.url;
+    if (url === "/api/xmatrix/me/signup-source") {
+      signupAttempts += 1;
+      return Response.json(
+        signupAttempts === 1 ? { error: "upgrade required" } : { recorded: true },
+        { status: signupAttempts === 1 ? 426 : 200 },
+      );
+    }
+    return prevFetch(input, init);
+  };
+  sendSignupSource("token-123", { newAccount: true });
   await new Promise((resolve) => setTimeout(resolve, 30));
-  assert.equal(posted.length, 1);
-  assert.equal(posted[0].url, "/api/xmatrix/me/signup-source");
-  assert.deepEqual(posted[0].body, expected);
+  assert.equal(signupAttempts, 1);
+  sendSignupSource("token-123", { newAccount: true });
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(signupAttempts, 2);
+  sendSignupSource("token-123", { newAccount: true });
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(signupAttempts, 2);
+  globalThis.fetch = prevFetch;
 
   // Post-download prompt copy, installer detection, and signup-source link handoff.
   assert.equal(isDesktopInstallerHref("/api/desktop/releases/stable/latest-arm64.dmg"), true);
@@ -604,6 +646,7 @@ test("signup-source BroadcastChannel relay, post-download sign-in prompt, and lo
   const body = await okRes.text();
   assert.match(body, /BroadcastChannel\("xmatrix:signup-source"\)/u);
   assert.match(body, /\/api\/xmatrix\/browser-auth\/get-session/u);
+  assert.match(body, /\/api\/client-compatibility/u);
   assert.match(body, /\/api\/xmatrix\/me\/signup-source/u);
   assert.equal((await handleWorkerApiRequest(new Request(new URL("https://xmatrix.page/api/xmatrix/app-sign-in-handoff?next=https%3A%2F%2Fevil.example%2Fcallback")), new URL("https://xmatrix.page/api/xmatrix/app-sign-in-handoff?next=https%3A%2F%2Fevil.example%2Fcallback"))).status, 400);
   assert.equal((await handleWorkerApiRequest(new Request(okUrl, { method: "POST" }), okUrl)).status, 405);

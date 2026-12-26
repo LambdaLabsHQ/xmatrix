@@ -66,6 +66,23 @@ export async function admitAppCompatibility(identity: ClientCompatibilityIdentit
 }
 
 /**
+ * Ensures this window has completed the server compatibility check
+ * (`POST /api/client-compatibility`, which sets `APP_COMPATIBILITY_COOKIE`).
+ * Single-flight cached per window via `admitAppCompatibility`, so callers on
+ * `/login`, `AuthProvider`, and `AppPreparationGate` share one request.
+ */
+export async function ensureAppCompatibilityAdmitted(): Promise<boolean> {
+  if (typeof window === "undefined") return false;
+  try {
+    const identity = await detectAppCompatibilityIdentity();
+    const { decision } = await admitAppCompatibility(identity);
+    return decision.compatible;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * A client the Hub admitted before starts at once on the next load, while the
  * Hub is asked again; a refusal still opens the upgrade wall. Asking first made
  * every load, a notification's included, wait behind the preparation bar.
@@ -155,13 +172,16 @@ async function requestAppCompatibility(identity: ClientCompatibilityIdentity): P
   ) {
     throw new Error("The compatibility service returned an invalid response.");
   }
+  const admission = appAdmission();
   if (decision.compatible) {
-    appAdmission().accepted = { identity, advisory: decision.advisory };
+    admission.accepted = { identity, advisory: decision.advisory };
+    admission.serverAdmitted = true;
     if (typeof window !== "undefined" && typeof window.dispatchEvent === "function" && typeof Event === "function") {
       window.dispatchEvent(new Event(APP_COMPATIBILITY_ADVISORY_EVENT));
     }
   } else {
-    appAdmission().accepted = undefined;
+    admission.accepted = undefined;
+    admission.serverAdmitted = false;
   }
   return { identity, decision };
 }
