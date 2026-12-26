@@ -184,11 +184,17 @@ test("prepareDocAiTurn executes multi-step tool loop, clamps credits, and finali
       callNum += 1;
       if (callNum === 1) {
         assert.equal(req.maxCreditsBudget, 40);
+        assert.deepEqual(req.messages.map((msg) => msg.role), ["user"]);
+        assert.match(req.messages[0].content, /"pageId":"p-1"/u);
+        assert.ok(req.messages[0].content.endsWith("Update Intro"));
         yield { type: "tool_call", id: "tc-1", name: "page_patch_section", arguments: { pageId: "p-1", sectionId: "intro", baseRevision: 3, body: "## Intro\nUpdated" } };
         yield { type: "done", requestId: req.requestId, stopReason: "tool_use", finishReason: "tool_use", creditsCharged: 6, outcomeHint: "completed" };
         return;
       }
       assert.equal(req.maxCreditsBudget, 34);
+      assert.deepEqual(req.messages.map((msg) => msg.role), ["user", "assistant", "tool"]);
+      assert.equal(req.messages[2].toolName, "page_patch_section");
+      assert.equal(req.messages[2].toolCallId, req.messages[1].toolCalls[0].id);
       yield { type: "delta", text: "Updated the Intro section." };
       yield { type: "done", requestId: req.requestId, stopReason: "end_turn", finishReason: "stop", creditsCharged: 5, outcomeHint: "completed" };
     },
@@ -518,7 +524,8 @@ test("a lost settlement acknowledgement reuses the reservation and never invents
 });
 
 test("only explicit zero-cost v2 gateway 5xx rejections refund the reserve", async () => {
-  for (const [version, charged, hint, refund] of [
+  for (const [version, charged, hint, refund, header = XMATRIX_AI_PROTOCOL_HEADER] of [
+    ["2", 0, "failed_refundable", 50, "x-xmatrix-ai-protocol"],
     ["2", 0, "failed_refundable", 50], ["2", 3, "failed_refundable", 0],
     ["2", 0, "aborted_ambiguous", 0], ["1", 0, "failed_refundable", 0],
     ["2", undefined, "failed_refundable", 0],
@@ -527,7 +534,7 @@ test("only explicit zero-cost v2 gateway 5xx rejections refund the reserve", asy
       { XMATRIX_AI_GATEWAY_URL: "https://gateway.example.test", XMATRIX_AI_SERVICE_TOKEN: "test" },
       async () => Response.json({
         error: { code: "draining", message: "Retry later", retryable: true, creditsCharged: charged, outcomeHint: hint },
-      }, { status: 503, headers: { [XMATRIX_AI_PROTOCOL_HEADER]: version } }),
+      }, { status: 503, headers: { [header]: version } }),
     );
     const turn = await prepareDocAiTurn({ ...creditTestInput(), gateway });
     const error = (await Array.fromAsync(turn.stream())).at(-1);

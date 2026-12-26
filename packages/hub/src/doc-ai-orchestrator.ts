@@ -57,27 +57,15 @@ export interface PreparedDocAiTurn {
   stream(): AsyncGenerator<DocAiTurnEvent>;
 }
 
-function buildInitialMessages(spaceId: string, req: DocAiTurnRequest): DocAiGatewayMessage[] {
-  const contextBits = [
-    `Space ID: ${spaceId}`,
-    req.containerKind ? `Active surface: ${req.containerKind}` : null,
-    req.pageId ? `Active Page ID: ${req.pageId}` : null,
-    req.channelId ? `Active Channel ID: ${req.channelId}` : null,
-    req.locale ? `User locale: ${req.locale}` : null,
-  ].filter((line): line is string => Boolean(line));
-
-  const systemPrompt = [
-    "You are xMatrix Built-in Document AI operating directly inside the user's live workspace.",
-    "Use the provided whitelisted tools to read or patch Pages, summarize Channels, or read connected apps when helpful.",
-    "Before patching a Page section, read the Page first to obtain its exact baseRevision and sectionId.",
-    "Keep responses concise, grounded in workspace facts, and clearly report any edits made.",
-    contextBits.join("\n"),
-  ].join("\n\n");
-
+function buildInitialMessages(req: DocAiTurnRequest): DocAiGatewayMessage[] {
+  // The gateway owns system instructions. Keep client-supplied surface IDs in
+  // the user's message, at the same trust level as the prompt and history.
+  const context = req.containerKind || req.pageId || req.channelId
+    ? JSON.stringify({ containerKind: req.containerKind, pageId: req.pageId, channelId: req.channelId })
+    : undefined;
   return [
-    { role: "system", content: systemPrompt },
     ...req.history.map((msg): DocAiGatewayMessage => ({ role: msg.role, content: msg.content })),
-    { role: "user", content: req.prompt },
+    { role: "user", content: context ? `Active document: ${context}\n\n${req.prompt}` : req.prompt },
   ];
 }
 
@@ -127,7 +115,7 @@ export async function prepareDocAiTurn(input: DocAiTurnExecutionInput): Promise<
 
   async function* stream(): AsyncGenerator<DocAiTurnEvent> {
     const startedAt = Date.now();
-    const messages = buildInitialMessages(input.spaceId, input.request);
+    const messages = buildInitialMessages(input.request);
     const pageEdits: DocAiPageEditReceipt[] = [];
     let totalCreditsCharged = 0;
     let totalToolCalls = 0;
@@ -276,7 +264,7 @@ export async function prepareDocAiTurn(input: DocAiTurnExecutionInput): Promise<
           messages.push({
             role: "tool",
             toolCallId: call.id,
-            name: call.name,
+            toolName: call.name,
             content: toolResult.content,
             ...(!toolResult.ok ? { isError: true } : {}),
           });

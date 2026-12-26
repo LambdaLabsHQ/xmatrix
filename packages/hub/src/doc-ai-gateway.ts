@@ -342,7 +342,9 @@ export function createDocAiGateway(
 
       if (!response.ok) {
         const body = await response.json().catch(() => null) as Record<string, unknown> | null;
-        const v2 = response.headers.get(XMATRIX_AI_PROTOCOL_HEADER) === XMATRIX_AI_PROTOCOL_VERSION;
+        const version = response.headers.get(XMATRIX_AI_PROTOCOL_HEADER)
+          ?? response.headers.get("x-xmatrix-ai-protocol");
+        const v2 = version === XMATRIX_AI_PROTOCOL_VERSION;
         const detail = v2 && body?.error && typeof body.error === "object" && !Array.isArray(body.error)
           ? body.error as Record<string, unknown>
           : body;

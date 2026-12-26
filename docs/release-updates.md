@@ -14,7 +14,7 @@ Ship Hub and beta CLI. Verify protocol/DB three-tier capability gating, Hub `cha
 
 ## Unreleased — Let Document AI use the remaining balance and settle interrupted turns
 
-When Web omits a task budget, Hub can reserve the remaining positive balance up to the tier default. Explicit budgets still require the full amount. Concurrent Spaces share one account trial. Reusing a command ID returns HTTP 409 before another inference or tool execution. A cancelled stream settles the reservation using the last known outcome. An explicit zero-cost refundable v2 gateway rejection releases the reservation. Ambiguous server errors keep the existing charge policy.
+Hub sends the active document with the user prompt and returns tool names in the gateway v2 format. The gateway supplies system instructions. When Web omits a task budget, Hub can reserve the remaining positive balance up to the tier default. Explicit budgets still require the full amount. Concurrent Spaces share one account trial. Reusing a command ID returns HTTP 409 before another inference or tool execution. A cancelled stream settles the reservation using the last known outcome. An explicit zero-cost refundable v2 gateway rejection releases the reservation. Ambiguous server errors keep the existing charge policy.
 
 Release Hub through Production Release Intent. Check the PostgreSQL credit ledger and Hub orchestration tests, then verify the signed-in status and a second turn on a trial account. No schema change. Recover with a CI-validated Hub revert.
 
