@@ -23,8 +23,6 @@ import { listAgentRegistrations } from "./agent-registrations";
 import { readGitHubFile, readGitHubRepositoryForImport } from "./app-connectors";
 import { findAppConnection, listAppConnections } from "./apps";
 import type { AuthUser } from "./auth";
-import { recordedRead } from "./index-routes-connector-call";
-import { createProductPage } from "./index-routes-pages";
 import { listOwnerMachineDaemons, machineRepository } from "./machines";
 import { pageRepository, sessionCall, sessionPrincipal } from "./page-session-client";
 import { readDocumentExcerpt } from "./channel-document-window";
@@ -37,7 +35,6 @@ import {
   settingsCardBody,
   settingsCardMetadata,
 } from "./settings-card";
-import { SETTING_DOMAIN_RESOLVERS } from "./settings-domains";
 import { describeSettings, parseSettingAddresses } from "./settings-registry";
 import { channelSpaceId } from "./space-reads";
 import type { Env } from "./types";
@@ -287,6 +284,7 @@ export function createHubDocAiToolExecutor(ctx: DocAiToolContext): DocAiToolExec
           if (!title) return toolFailure("title is required", "invalid_args");
           const body = optString(args, "body", 60_000);
           const parentPageId = optString(args, "parentPageId", 120);
+          const { createProductPage } = await import("./index-routes-pages");
           const created = await createProductPage(ctx.env, {
             spaceId: ctx.spaceId,
             authUser: ctx.authUser,
@@ -378,6 +376,7 @@ export function createHubDocAiToolExecutor(ctx: DocAiToolContext): DocAiToolExec
           if (!(await assertChannelInSpace(ctx.env, ctx.spaceId, channelId))) {
             return toolFailure("Channel is not in the current Space", "channel_out_of_scope");
           }
+          const { recordedRead } = await import("./index-routes-connector-call");
           const result = await recordedRead(ctx.env, {
             channelId,
             spaceId: ctx.spaceId,
@@ -461,6 +460,7 @@ export function createHubDocAiToolExecutor(ctx: DocAiToolContext): DocAiToolExec
           const reason = optString(args, "reason", 500);
           const askedAt = new Date().toISOString();
           const asker = { userId: ctx.authUser.id, channelId, agentName: "xMatrix AI" };
+          const { SETTING_DOMAIN_RESOLVERS } = await import("./settings-domains");
           const descriptors = await describeSettings(
             { env: ctx.env, spaceId: ctx.spaceId, userId: ctx.authUser.id, since: askedAt, channelId, asker },
             parsed,
@@ -475,7 +475,7 @@ export function createHubDocAiToolExecutor(ctx: DocAiToolContext): DocAiToolExec
             messageKind: SETTINGS_REQUEST_MESSAGE_KIND,
             label: "xMatrix settings request",
             owner: { id: ctx.authUser.id, email: ctx.authUser.email },
-            appMetadata: settingsCardMetadata(asker, entries, { ...(reason ? { reason } : {}) }),
+            appMetadata: settingsCardMetadata(asker, entries, reason ? { reason } : {}),
           });
           const sequence = await appendHubCard(ctx.env, channelId, append);
           return {
