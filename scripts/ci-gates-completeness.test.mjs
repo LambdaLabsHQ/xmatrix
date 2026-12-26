@@ -292,3 +292,28 @@ test("shared Hub E2E worker env allowlists stay in sync and e2e-shared files nev
   }
   assert.deepEqual(violations, [], `e2e-shared tests silently bypassing shared Workerd:\n${violations.join("\n")}`);
 });
+
+test("heavy hub-packages suites stay decoupled from monolithic PostgresMessageRepository and message-asks repository", () => {
+  const decoupledTests = [
+    "packages/db/test/index-and-migration-postgres.test.mjs",
+    "packages/db/test/app-postgres.test.mjs",
+    "packages/db/test/runtime-operations-postgres.test.mjs",
+    "packages/db/test/instance-records-postgres.test.mjs",
+  ];
+  for (const rel of decoupledTests) {
+    const src = fs.readFileSync(path.join(REPO_ROOT, rel), "utf8");
+    assert.doesNotMatch(
+      src,
+      /\bPostgresMessageRepository\b/u,
+      `${rel} must use focused DB helpers instead of monolithic PostgresMessageRepository so message edits do not invalidate unrelated heavy PostgreSQL suites`,
+    );
+  }
+  for (const rel of ["packages/db/src/message-control-mutations.ts", "packages/db/src/runtime-control.ts"]) {
+    const src = fs.readFileSync(path.join(REPO_ROOT, rel), "utf8");
+    assert.doesNotMatch(
+      src,
+      /from\s+["']\.\/message-asks\.js["']/u,
+      `${rel} must import shared ask SQL helpers from ./message-ask-sql.js instead of ./message-asks.js`,
+    );
+  }
+});

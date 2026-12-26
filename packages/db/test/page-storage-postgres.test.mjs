@@ -26,6 +26,88 @@ const r = () => crypto.randomUUID();
 // ── Page read cost & recovery ─────────────────────────────────────────────────
 
 describe("page storage postgres", { concurrency: 2 }, () => {
+integration("page_bundle_pages_batch_read_v2 deduplicates block bodies across 16 revisions and reads 16x2000 active blocks", async (t) => {
+  await withIsolatedDb("bundle_shared_blocks", async ({ client, db }) => {
+    const suffix = randomUUID().slice(0, 8);
+    const spaceId = `sp-shared-${suffix}`, userId = `u-shared-${suffix}`;
+    const principal = { kind: "user", id: userId, label: "Ada" };
+    await seedSpaceGraph(client, { spaceId, ownerUserId: userId, spaceName: "BundleSharedBlocks" });
+
+    const repo = new PostgresPageRepository(db, { creditsWaivedSpaceId: spaceId, isBlockStorageEnabled: (s) => s === spaceId, mirrorPageRevisions: false });
+    const staticBlocks = Array.from({ length: 159 }, (_, i) => `Section paragraph ${String(i + 2).padStart(3, "0")} ${"x".repeat(72)}.`);
+    const build161 = (rev) => reassemblePageMarkdownFromBlocks([{ body: "# Shared Block Benchmark" }, { body: `Lead status revision ${rev} ${"y".repeat(72)}.` }, ...staticBlocks.map((body) => ({ body }))]);
+    const expectedByRev = new Map([[1, build161(1)]]);
+    const pageId = (await repo.create({ requestId: "sb-create", spaceId, principal, body: expectedByRev.get(1) })).page.pageId;
+    for (let rev = 2; rev <= 16; rev += 1) {
+      expectedByRev.set(rev, build161(rev));
+      await repo.edit({ requestId: `sb-edit-${rev}`, spaceId, pageId, principal, baseRevision: rev - 1, body: expectedByRev.get(rev) });
+    }
+
+    const tx = boundedPostgresTransaction(client);
+    const pairs = Array.from({ length: 16 }, (_, i) => ({ pageId, revision: i + 1, isBlocks: true, isHead: i + 1 === 16, isExplicit: i + 1 < 16, isAlwaysPrev: i + 1 === 15 }));
+    let envelope;
+    for (const statsMode of ["stale", "fresh"]) {
+      if (statsMode === "fresh") await client.query("ANALYZE data.pages, data.page_revisions, data.container_blocks, data.container_revisions, data.messages, data.block_revisions");
+      envelope = (await checkReadBudget(client, { queries: ["page_bundle_pages_batch_read_v2"], rows: 1, receivedBytes: 45_000, rowWork: 256 * 16 + 24 * (16 * 161), bufferAccesses: 6_000 }, (btx) => queryBundlePagesEnvelopeInTx(btx, { spaceId, pairs }))).result;
+    }
+    assert.deepEqual([envelope.blocks_json?.length, envelope.block_layouts_json?.length], [176, 16]);
+    assert.ok(Buffer.byteLength(JSON.stringify(envelope), "utf8") < 45_000);
+
+    const treeById = new Map([[pageId, { page_id: pageId, title: "Shared Block Benchmark", head_revision: 16, storage_mode: "blocks" }]]);
+    const readBatch = (documentPageIds, revisions, alwaysPrevRevisionPageIds) => readBundlePagesInTx({
+      tx, spaceId, treeById, documentPageIds, summaryPageIds: [], revisions, alwaysPrevRevisionPageIds, maxRevisions: 24,
+      summaryOf: (row) => ({ pageId: row.page_id, title: row.title ?? "Untitled", headRevision: Number(row.head_revision) }),
+      revisionInfoOf: (rev) => ({ revision: Number(rev.revision), kind: rev.kind, authors: [], conversationIds: [], basedOnRevision: null, createdAt: String(rev.created_at) }),
+    });
+    const assembled = await readBatch([pageId], Array.from({ length: 15 }, (_, i) => ({ pageId, revision: i + 1 })), new Set([pageId]));
+    assert.equal(assembled.pageDocuments[pageId]?.body, expectedByRev.get(16));
+    for (let rev = 1; rev <= 15; rev += 1) assert.equal(assembled.pageRevisions[`${pageId}:${rev}`]?.body, expectedByRev.get(rev));
+
+    const positions2000 = allocateBalancedPagePositions(2_000, null, null);
+    const nowIso = new Date().toISOString();
+    const largePageIds = [], expectedLarge = new Map();
+    for (let p = 0; p < 16; p += 1) {
+      const pid = `pg-2000-${p}-${suffix}`;
+      largePageIds.push(pid);
+      await client.query(`INSERT INTO data.pages (space_id,page_id,parent_page_id,position,access_mode,head_revision,agent_suggest_only,storage_mode,version,created_by_user_id,created_at,updated_at) VALUES ($1,$2,NULL,$3,'open',1,false,'blocks',1,$5,$4::timestamptz,$4::timestamptz)`, [spaceId, pid, positions2000[p], nowIso, userId]);
+      await client.query(`INSERT INTO data.page_revisions (space_id,page_id,revision,kind,body,based_on_revision,authors_json,conversation_ids,created_at) VALUES ($1,$2,1,'edit','',NULL,'[]'::jsonb,'{}'::text[],$3::timestamptz)`, [spaceId, pid, nowIso]);
+      const blockIds = Array.from({ length: 2_000 }, (_, k) => `blk-${p}-${k}-${suffix}`);
+      const bodies = Array.from({ length: 2_000 }, (_, k) => (k === 0 ? `# Large Page ${p}` : `P${p}B${k}`));
+      const seqs = Array.from({ length: 2_000 }, (_, k) => k + 1);
+      const kinds = Array.from({ length: 2_000 }, (_, k) => (k === 0 ? "heading" : "prose"));
+      expectedLarge.set(pid, reassemblePageMarkdownFromBlocks(bodies.map((body) => ({ body }))));
+      await client.query(`INSERT INTO data.messages (space_id,channel_id,message_id,timeline_sequence,entity_version,author_kind,author_id,message_kind,content_hash,payload_kind,payload_ref,body_hash,preview_json,sent_at,created_at,updated_at,search_rank_sequence,container_kind,block_kind,home_container_id)
+        SELECT $1,$2,u.b,u.s,1,'user',$3,'xmatrix.page.block','h','hot-inline','inline:h','h','{}'::jsonb,$4::timestamptz,$4::timestamptz,$4::timestamptz,u.b,'page',u.k,$2 FROM unnest($5::text[],$6::bigint[],$7::text[]) AS u(b,s,k)`, [spaceId, pid, userId, nowIso, blockIds, seqs, kinds]);
+      await client.query(`INSERT INTO data.block_revisions (space_id,block_id,revision,kind,body,content_hash,authors_json,source_container_id,created_at,updated_at)
+        SELECT $1,u.b,1,'create',u.body,'h','[]'::jsonb,$2,$3::timestamptz,$3::timestamptz FROM unnest($4::text[],$5::text[]) AS u(b,body)`, [spaceId, pid, nowIso, blockIds, bodies]);
+      await client.query(`INSERT INTO data.container_blocks (space_id,container_id,block_id,container_kind,home_container_id,position,parent_block_id,role,local_sequence,heading_slug,placed_at,updated_at,removed_at)
+        SELECT $1,$2,u.b,'page',$2,u.pos,NULL,'body',u.s,NULL,$3::timestamptz,$3::timestamptz,NULL FROM unnest($4::text[],$5::text[],$6::bigint[]) AS u(b,pos,s)`, [spaceId, pid, nowIso, blockIds, positions2000, seqs]);
+      treeById.set(pid, { page_id: pid, title: `Large Page ${p}`, head_revision: 1, storage_mode: "blocks" });
+    }
+    const before = client.connection.stream.bytesRead;
+    const largeBatch = await readBatch(largePageIds, [], new Set());
+    const fullBytes = client.connection.stream.bytesRead - before;
+    for (const pid of largePageIds) assert.equal(largeBatch.pageDocuments[pid]?.body, expectedLarge.get(pid));
+
+    // Compare actual PG traffic. Discarding prose after the query must fail the budget.
+    const { result: chips, cost } = await checkReadBudget(client, {
+      queries: ["page_bundle_pages_batch_read_v2"], rows: 1, receivedBytes: 12_000,
+      rowWork: 16 * 2_000 * 12, bufferAccesses: 16 * 2_000 * 6,
+    }, (btx) => readBundlePagesInTx({
+      tx: btx, spaceId, treeById, documentPageIds: [], summaryPageIds: largePageIds,
+      sectionSummaryPageIds: largePageIds, revisions: [], alwaysPrevRevisionPageIds: new Set(),
+      maxRevisions: 0,
+    }));
+    t.diagnostic(`16 × 2000 blocks, full PG bytes=${fullBytes}, section chips=${cost.receivedBytes}`);
+    assert.deepEqual(chips.pageDocuments, {});
+    assert.deepEqual(chips.pageRevisions, {});
+    assert.equal(chips.summaries.length, 16);
+    for (const [i, chip] of chips.summaries.entries()) {
+      assert.deepEqual(chip.sections, { [`large-page-${i}`]: `Large Page ${i}` });
+    }
+  });
+});
+
 integration("page reads keep linear work and bounded response costs across statistics changes", async (t) => {
   await withIsolatedDb("page_read_cost", async ({ client }) => {
     const tables = ["data.container_blocks", "data.messages", "data.block_revisions", "data.container_revisions"];
@@ -80,69 +162,6 @@ integration("page reads keep linear work and bounded response costs across stati
       }
     }
   }, { authority: false });
-});
-
-integration("page.read recovers a lost BEGIN without replaying a commit (XMATRIX-HUB-CX)", async () => {
-  let fault;
-  const { f, clients, pages, input } = await recoveringPageRepository(() => fault);
-  let page;
-  const countSql = (pattern) => clients.reduce((n, c) => n + c.queries.filter((s) => pattern.test(s)).length, 0);
-  const countTable = (table) => f.client.query(`SELECT count(*)::int AS n FROM data.${table} WHERE space_id=$1 AND page_id=$2`, [f.ids.space, page.pageId]).then((x) => x.rows[0].n);
-  try {
-    ({ page } = await pages.create({ ...input, body: "Recovered body" }));
-    const read = () => pages.read({ ...input, pageId: page.pageId });
-    assert.equal((await read()).page.body, "Recovered body");
-    assert.deepEqual([await countTable("page_links"), await countTable("page_cursor_trail")], [0, 0]);
-
-    const revisionReadSql = /FROM data\.page_revisions\b[\s\S]*WHERE (?:r\.)?space_id=\$1 AND (?:r\.)?page_id=\$2 AND (?:r\.)?revision=\$3/u;
-    for (const matches of [/SELECT role FROM data\.space_members/u, revisionReadSql]) {
-      const before = clients.length;
-      fault = { matches, remaining: 1, error: new Error("Query read timeout"), checkouts: [] };
-      assert.equal((await read()).page.body, "Recovered body");
-      assert.equal(fault.checkouts.length, 1);
-      assert.equal(fault.checkouts[0].ended, true);
-      assert.ok(clients.indexOf(fault.checkouts[0]) < clients.length - 1);
-      assert.ok(clients.slice(before).every((e) => e.ended && !e.queries.some((s) => /^(BEGIN|COMMIT)/u.test(s))));
-    }
-    fault = { matches: revisionReadSql, remaining: 3, error: new Error("Query read timeout"), checkouts: [] };
-    await assert.rejects(read(), /Query read timeout/u);
-    assert.equal(fault.checkouts.length, 2);
-    fault = { matches: revisionReadSql, remaining: 3, error: Object.assign(new Error("statement timeout"), { code: "57014" }), checkouts: [] };
-    await assert.rejects(read(), /statement timeout/u);
-    assert.equal(fault.checkouts.length, 1);
-
-    const traced = () => pages.read({ ...input, pageId: page.pageId, conversationId: f.ids.channel });
-    fault = undefined;
-    assert.equal((await traced()).page.pageId, page.pageId);
-    assert.deepEqual([await countTable("page_links"), await countTable("page_cursor_trail")], [0, 1]);
-    const beforeBegin = countSql(/^BEGIN/u), beforeCommit = countSql(/^COMMIT$/u);
-    fault = { matches: /^BEGIN/u, remaining: 1, error: new Error("Query read timeout"), checkouts: [] };
-    assert.equal((await traced()).page.body, "Recovered body");
-    assert.equal(fault.checkouts.length, 1);
-    assert.equal(fault.checkouts[0].ended, true);
-    assert.ok(fault.checkouts[0].queries.some((s) => s.startsWith("BEGIN")));
-    assert.ok(!fault.checkouts[0].queries.some((s) => s.includes("page_cursor_trail")));
-    assert.ok(clients.at(-1).queries.some((s) => s.includes("INSERT INTO data.page_cursor_trail")));
-    assert.equal(clients.at(-1).queries.at(-1), "COMMIT");
-    assert.deepEqual([countSql(/^BEGIN/u), countSql(/^COMMIT$/u), await countTable("page_cursor_trail")], [beforeBegin + 2, beforeCommit + 1, 2]);
-
-    fault = { matches: /^BEGIN/u, remaining: 3, error: new Error("Query read timeout"), checkouts: [] };
-    await assert.rejects(traced(), /Query read timeout/u);
-    assert.equal(fault.checkouts.length, 2);
-    fault = { matches: /INSERT INTO data\.page_cursor_trail/u, remaining: 3, error: Object.assign(new Error("deadlock detected"), { code: "40P01" }), checkouts: [] };
-    await assert.rejects(traced(), /deadlock detected/u);
-    assert.deepEqual([fault.checkouts.length, await countTable("page_cursor_trail")], [1, 2]);
-
-    const commits = countSql(/^COMMIT$/u);
-    fault = { matches: /^COMMIT$/u, remaining: 1, error: new Error("Query read timeout"), checkouts: [] };
-    await assert.rejects(traced(), (e) => e instanceof DatabaseCommitUnknownError);
-    assert.deepEqual([fault.checkouts.length, countSql(/^COMMIT$/u), await countTable("page_cursor_trail")], [1, commits + 1, 3]);
-  } finally {
-    fault = undefined;
-    await f.client.query("DELETE FROM data.page_cursor_trail WHERE space_id=$1", [f.ids.space]);
-    await f.client.query("DELETE FROM data.page_links WHERE space_id=$1", [f.ids.space]);
-    await f.close();
-  }
 });
 
 // ── Page block storage, mirroring, and shared-blocks batch read ───────────────
@@ -260,162 +279,6 @@ integration("Phase 3b PostgreSQL page block storage: create, diff edit, unmirror
   });
 });
 
-integration("mirrored block pages skip redundant batch block assembly while unmirrored block pages still assemble", async () => {
-  await withIsolatedDb("page_blocks_mirror_skip", async ({ client, url }) => {
-    const suffix = randomUUID().slice(0, 8);
-    const observed = [];
-    const db = createAuthorityDatabase({ shardId: "shard-0", connectionString: url.toString(), observer: (e) => observed.push({ queryName: e.queryName, rowCount: e.rowCount }) });
-    try {
-      const spaceId = `space-p3b-skip-${suffix}`, userId = `user-p3b-skip-${suffix}`, channelId = `chan-p3b-skip-${suffix}`;
-      const principal = { kind: "user", id: userId, label: "Ada" };
-      await seedSpaceGraph(client, { spaceId, ownerUserId: userId, spaceName: "Phase3b", channels: [channelId], channelRoutes: true });
-
-      const mirroredRepo = new PostgresPageRepository(db, { creditsWaivedSpaceId: spaceId, isBlockStorageEnabled: (s) => s === spaceId, mirrorPageRevisions: true });
-      const unmirroredRepo = new PostgresPageRepository(db, { creditsWaivedSpaceId: spaceId, isBlockStorageEnabled: (s) => s === spaceId, mirrorPageRevisions: false });
-      const libBody = "# Mirrored Lib\n\nContains NEEDLE_MIRRORED.\n\n```norn 1 lib\npub let one = 1\n```\n";
-      const plainBody = "# Plain Mirrored Doc\n\nRegular notes paragraph one.\n\nRegular notes paragraph two.\n";
-      const headinglessBody = "Mirrored body without a markdown heading.\n\nSecond paragraph.\n";
-
-      const libPage = await mirroredRepo.create({ requestId: "ms-lib", spaceId, principal, body: libBody, conversationId: channelId });
-      const plainPage = await mirroredRepo.create({ requestId: "ms-plain", spaceId, principal, body: plainBody, conversationId: channelId });
-      for (const pid of [libPage.page.pageId, plainPage.page.pageId]) {
-        await mirroredRepo.link({ requestId: `ms-link-${pid}`, spaceId, pageId: pid, conversationId: channelId, source: "manual", principal });
-      }
-      const headingless = await mirroredRepo.create({ requestId: "ms-headless", spaceId, principal, body: headinglessBody });
-      await mirroredRepo.publish({ requestId: "ms-pub", spaceId, pageId: headingless.page.pageId, principal, published: true });
-
-      observed.length = 0;
-      const tree = await mirroredRepo.tree({ requestId: "ms-tree", spaceId, principal });
-      assert.equal(tree.pages.length, 3);
-      assert.equal(tree.pages.find((p) => p.pageId === libPage.page.pageId)?.title, "Mirrored Lib");
-      assert.equal(tree.pages.find((p) => p.pageId === headingless.page.pageId)?.title, "Untitled");
-      assert.deepEqual((await mirroredRepo.libraryPages({ requestId: "ms-libs", spaceId, principal })).pages.map((p) => p.pageId), [libPage.page.pageId]);
-      assert.deepEqual((await mirroredRepo.factPages({ requestId: "ms-facts", spaceId, principal })).pages, []);
-      assert.deepEqual((await mirroredRepo.search({ requestId: "ms-search", spaceId, principal, query: "NEEDLE_MIRRORED" })).results.map((x) => x.pageId), [libPage.page.pageId]);
-      assert.equal((await mirroredRepo.conversationPages({ requestId: "ms-conv", conversationId: channelId, principal })).pages.find((p) => p.pageId === plainPage.page.pageId)?.body, plainBody);
-      assert.deepEqual([(await mirroredRepo.publicRead({ requestId: "ms-pubr", spaceId, pageId: headingless.page.pageId })).page.body, (await mirroredRepo.publicRead({ requestId: "ms-pubr2", spaceId, pageId: headingless.page.pageId })).page.title], [headinglessBody, "Untitled"]);
-      assert.equal((await mirroredRepo.dreamSnapshot({ requestId: "ms-dream", spaceId, principal })).pages.find((p) => p.pageId === plainPage.page.pageId)?.charLength, plainBody.length);
-      assert.equal(observed.filter((e) => e.queryName === "page_blocks_active_batch_read_v3").length, 0);
-      assert.equal(observed.filter((e) => e.queryName === "page_blocks_active_read_v2").length, 0);
-
-      const unmirroredBody = "# Unmirrored Lib\n\nContains NEEDLE_UNMIRRORED.\n\n```norn 1 lib\npub let two = 2\n```\n";
-      const unmirroredPage = await unmirroredRepo.create({ requestId: "ms-unm", spaceId, principal, body: unmirroredBody, conversationId: channelId });
-      await unmirroredRepo.link({ requestId: "ms-link-u", spaceId, pageId: unmirroredPage.page.pageId, conversationId: channelId, source: "manual", principal });
-      await unmirroredRepo.publish({ requestId: "ms-pub-u", spaceId, pageId: unmirroredPage.page.pageId, principal, published: true });
-
-      observed.length = 0;
-      assert.deepEqual((await mirroredRepo.libraryPages({ requestId: "ms-mlibs", spaceId, principal })).pages.map((p) => p.pageId).sort(), [libPage.page.pageId, unmirroredPage.page.pageId].sort());
-      const batchCalls = observed.filter((e) => e.queryName === "page_blocks_active_batch_read_v3");
-      assert.ok(batchCalls.length >= 1 && batchCalls.every((c) => c.rowCount === 1));
-      assert.deepEqual((await mirroredRepo.search({ requestId: "ms-ms", spaceId, principal, query: "NEEDLE_UNMIRRORED" })).results.map((x) => x.pageId), [unmirroredPage.page.pageId]);
-      assert.equal((await mirroredRepo.conversationPages({ requestId: "ms-mc", conversationId: channelId, principal })).pages.find((p) => p.pageId === unmirroredPage.page.pageId)?.body, unmirroredBody);
-      assert.equal((await mirroredRepo.publicRead({ requestId: "ms-mp", spaceId, pageId: unmirroredPage.page.pageId })).page.title, "Unmirrored Lib");
-      assert.equal((await mirroredRepo.dreamSnapshot({ requestId: "ms-md", spaceId, principal })).pages.find((p) => p.pageId === unmirroredPage.page.pageId)?.charLength, unmirroredBody.length);
-
-      const pageId = unmirroredPage.page.pageId;
-      const tx = boundedPostgresTransaction(client);
-      let renamed = false;
-      const treeAtRename = await accessibleTree({
-        async query(stmt) {
-          const rows = await tx.query(stmt);
-          if (!renamed) {
-            renamed = true;
-            await unmirroredRepo.edit({ requestId: "ms-rename", spaceId, principal, pageId, baseRevision: 1, body: "Intro.\n\n```text\n# Not the title\n```\n\n# Renamed\n" });
-          }
-          return rows;
-        },
-      }, spaceId, { role: "owner", userId }, [pageId], [pageId]);
-      assert.deepEqual([Number(treeAtRename[0].head_revision), treeAtRename[0].title], [1, "Unmirrored Lib"]);
-      const fresh = await accessibleTree(tx, spaceId, { role: "owner", userId }, [pageId], [pageId]);
-      assert.deepEqual([Number(fresh[0].head_revision), fresh[0].title], [2, "Renamed"]);
-    } finally {
-      await db.close?.();
-    }
-  }, { authority: false });
-});
-
-integration("page_bundle_pages_batch_read_v2 deduplicates block bodies across 16 revisions and reads 16x2000 active blocks", async (t) => {
-  await withIsolatedDb("bundle_shared_blocks", async ({ client, db }) => {
-    const suffix = randomUUID().slice(0, 8);
-    const spaceId = `sp-shared-${suffix}`, userId = `u-shared-${suffix}`;
-    const principal = { kind: "user", id: userId, label: "Ada" };
-    await seedSpaceGraph(client, { spaceId, ownerUserId: userId, spaceName: "BundleSharedBlocks" });
-
-    const repo = new PostgresPageRepository(db, { creditsWaivedSpaceId: spaceId, isBlockStorageEnabled: (s) => s === spaceId, mirrorPageRevisions: false });
-    const staticBlocks = Array.from({ length: 159 }, (_, i) => `Section paragraph ${String(i + 2).padStart(3, "0")} ${"x".repeat(72)}.`);
-    const build161 = (rev) => reassemblePageMarkdownFromBlocks([{ body: "# Shared Block Benchmark" }, { body: `Lead status revision ${rev} ${"y".repeat(72)}.` }, ...staticBlocks.map((body) => ({ body }))]);
-    const expectedByRev = new Map([[1, build161(1)]]);
-    const pageId = (await repo.create({ requestId: "sb-create", spaceId, principal, body: expectedByRev.get(1) })).page.pageId;
-    for (let rev = 2; rev <= 16; rev += 1) {
-      expectedByRev.set(rev, build161(rev));
-      await repo.edit({ requestId: `sb-edit-${rev}`, spaceId, pageId, principal, baseRevision: rev - 1, body: expectedByRev.get(rev) });
-    }
-
-    const tx = boundedPostgresTransaction(client);
-    const pairs = Array.from({ length: 16 }, (_, i) => ({ pageId, revision: i + 1, isBlocks: true, isHead: i + 1 === 16, isExplicit: i + 1 < 16, isAlwaysPrev: i + 1 === 15 }));
-    let envelope;
-    for (const statsMode of ["stale", "fresh"]) {
-      if (statsMode === "fresh") await client.query("ANALYZE data.pages, data.page_revisions, data.container_blocks, data.container_revisions, data.messages, data.block_revisions");
-      envelope = (await checkReadBudget(client, { queries: ["page_bundle_pages_batch_read_v2"], rows: 1, receivedBytes: 45_000, rowWork: 256 * 16 + 24 * (16 * 161), bufferAccesses: 6_000 }, (btx) => queryBundlePagesEnvelopeInTx(btx, { spaceId, pairs }))).result;
-    }
-    assert.deepEqual([envelope.blocks_json?.length, envelope.block_layouts_json?.length], [176, 16]);
-    assert.ok(Buffer.byteLength(JSON.stringify(envelope), "utf8") < 45_000);
-
-    const treeById = new Map([[pageId, { page_id: pageId, title: "Shared Block Benchmark", head_revision: 16, storage_mode: "blocks" }]]);
-    const readBatch = (documentPageIds, revisions, alwaysPrevRevisionPageIds) => readBundlePagesInTx({
-      tx, spaceId, treeById, documentPageIds, summaryPageIds: [], revisions, alwaysPrevRevisionPageIds, maxRevisions: 24,
-      summaryOf: (row) => ({ pageId: row.page_id, title: row.title ?? "Untitled", headRevision: Number(row.head_revision) }),
-      revisionInfoOf: (rev) => ({ revision: Number(rev.revision), kind: rev.kind, authors: [], conversationIds: [], basedOnRevision: null, createdAt: String(rev.created_at) }),
-    });
-    const assembled = await readBatch([pageId], Array.from({ length: 15 }, (_, i) => ({ pageId, revision: i + 1 })), new Set([pageId]));
-    assert.equal(assembled.pageDocuments[pageId]?.body, expectedByRev.get(16));
-    for (let rev = 1; rev <= 15; rev += 1) assert.equal(assembled.pageRevisions[`${pageId}:${rev}`]?.body, expectedByRev.get(rev));
-
-    const positions2000 = allocateBalancedPagePositions(2_000, null, null);
-    const nowIso = new Date().toISOString();
-    const largePageIds = [], expectedLarge = new Map();
-    for (let p = 0; p < 16; p += 1) {
-      const pid = `pg-2000-${p}-${suffix}`;
-      largePageIds.push(pid);
-      await client.query(`INSERT INTO data.pages (space_id,page_id,parent_page_id,position,access_mode,head_revision,agent_suggest_only,storage_mode,version,created_by_user_id,created_at,updated_at) VALUES ($1,$2,NULL,$3,'open',1,false,'blocks',1,$5,$4::timestamptz,$4::timestamptz)`, [spaceId, pid, positions2000[p], nowIso, userId]);
-      await client.query(`INSERT INTO data.page_revisions (space_id,page_id,revision,kind,body,based_on_revision,authors_json,conversation_ids,created_at) VALUES ($1,$2,1,'edit','',NULL,'[]'::jsonb,'{}'::text[],$3::timestamptz)`, [spaceId, pid, nowIso]);
-      const blockIds = Array.from({ length: 2_000 }, (_, k) => `blk-${p}-${k}-${suffix}`);
-      const bodies = Array.from({ length: 2_000 }, (_, k) => (k === 0 ? `# Large Page ${p}` : `P${p}B${k}`));
-      const seqs = Array.from({ length: 2_000 }, (_, k) => k + 1);
-      const kinds = Array.from({ length: 2_000 }, (_, k) => (k === 0 ? "heading" : "prose"));
-      expectedLarge.set(pid, reassemblePageMarkdownFromBlocks(bodies.map((body) => ({ body }))));
-      await client.query(`INSERT INTO data.messages (space_id,channel_id,message_id,timeline_sequence,entity_version,author_kind,author_id,message_kind,content_hash,payload_kind,payload_ref,body_hash,preview_json,sent_at,created_at,updated_at,search_rank_sequence,container_kind,block_kind,home_container_id)
-        SELECT $1,$2,u.b,u.s,1,'user',$3,'xmatrix.page.block','h','hot-inline','inline:h','h','{}'::jsonb,$4::timestamptz,$4::timestamptz,$4::timestamptz,u.b,'page',u.k,$2 FROM unnest($5::text[],$6::bigint[],$7::text[]) AS u(b,s,k)`, [spaceId, pid, userId, nowIso, blockIds, seqs, kinds]);
-      await client.query(`INSERT INTO data.block_revisions (space_id,block_id,revision,kind,body,content_hash,authors_json,source_container_id,created_at,updated_at)
-        SELECT $1,u.b,1,'create',u.body,'h','[]'::jsonb,$2,$3::timestamptz,$3::timestamptz FROM unnest($4::text[],$5::text[]) AS u(b,body)`, [spaceId, pid, nowIso, blockIds, bodies]);
-      await client.query(`INSERT INTO data.container_blocks (space_id,container_id,block_id,container_kind,home_container_id,position,parent_block_id,role,local_sequence,heading_slug,placed_at,updated_at,removed_at)
-        SELECT $1,$2,u.b,'page',$2,u.pos,NULL,'body',u.s,NULL,$3::timestamptz,$3::timestamptz,NULL FROM unnest($4::text[],$5::text[],$6::bigint[]) AS u(b,pos,s)`, [spaceId, pid, nowIso, blockIds, positions2000, seqs]);
-      treeById.set(pid, { page_id: pid, title: `Large Page ${p}`, head_revision: 1, storage_mode: "blocks" });
-    }
-    const before = client.connection.stream.bytesRead;
-    const largeBatch = await readBatch(largePageIds, [], new Set());
-    const fullBytes = client.connection.stream.bytesRead - before;
-    for (const pid of largePageIds) assert.equal(largeBatch.pageDocuments[pid]?.body, expectedLarge.get(pid));
-
-    // Compare actual PG traffic. Discarding prose after the query must fail the budget.
-    const { result: chips, cost } = await checkReadBudget(client, {
-      queries: ["page_bundle_pages_batch_read_v2"], rows: 1, receivedBytes: 12_000,
-      rowWork: 16 * 2_000 * 12, bufferAccesses: 16 * 2_000 * 6,
-    }, (btx) => readBundlePagesInTx({
-      tx: btx, spaceId, treeById, documentPageIds: [], summaryPageIds: largePageIds,
-      sectionSummaryPageIds: largePageIds, revisions: [], alwaysPrevRevisionPageIds: new Set(),
-      maxRevisions: 0,
-    }));
-    t.diagnostic(`16 × 2000 blocks, full PG bytes=${fullBytes}, section chips=${cost.receivedBytes}`);
-    assert.deepEqual(chips.pageDocuments, {});
-    assert.deepEqual(chips.pageRevisions, {});
-    assert.equal(chips.summaries.length, 16);
-    for (const [i, chip] of chips.summaries.entries()) {
-      assert.deepEqual(chip.sections, { [`large-page-${i}`]: `Large Page ${i}` });
-    }
-  });
-});
-
 // ── Awareness, section changes, blame, and race guards ────────────────────────
 
 integration("page awareness, section changes, blame derivations, purge invalidation, and race safety", async () => {
@@ -516,6 +379,204 @@ integration("page awareness, section changes, blame derivations, purge invalidat
     assert.equal(await call("revisionMoment", { principal: owner, pageId: momentPage.pageId, revision: 2, conversationId: ids.closed }), null);
     assert.deepEqual((await call("blame", { principal: owner, pageId: momentPage.pageId })).conversations, [{ conversationId: ids.open, name: ids.open }]);
   });
+});
+
+integration("page conversations, agentsOnPages, ancestor chain bytes, >256 KiB bodies, and paginated pageRecentChanges", async () => {
+  const obs1 = [];
+  await withSharedPageFixture("page-conv-agents", async ({ client, ids, pages, call, addSleepingInstance, owner, member, agent }) => {
+    const { page: margin } = await call("create", { principal: owner, title: "Margin" });
+    const desc = async (userId, conversationIds) => (await call("links", {
+      principal: { kind: "user", id: userId }, pageId: margin.pageId,
+      describe: (tx, reader) => describePageConversations(tx, ids.space, reader, conversationIds),
+    })).described;
+    for (const [seq, body] of [[1, "First"], [2, "Ship it"]]) {
+      await client.query(`INSERT INTO data.messages (space_id,channel_id,message_id,timeline_sequence,entity_version,author_kind,author_id,message_kind,content_hash,payload_kind,payload_ref,sent_at,updated_at,search_rank_sequence,legacy_body,created_at) VALUES ($1,$2,$3,$4,1,'user',$5,'message','hash','inline','inline',now() + $7::int * interval '1 second',now() + $7::int * interval '1 second',$3,$6,now())`, [ids.space, ids.open, `${ids.open}-m${seq}`, seq, ids.owner, body, seq]);
+    }
+    await client.query(`INSERT INTO data.delivery_cursors (space_id,channel_id,subject_id,acknowledged_sequence,version,updated_at) VALUES ($1,$2,$3,1,1,now())`, [ids.space, ids.open, `user:${ids.member}`]);
+    await addSleepingInstance();
+    await client.query("UPDATE data.instances SET presentation_json=$2 WHERE channel_id=$1", [ids.open, { models: Array.from({ length: 120 }, (_, i) => `model-${i}-${"x".repeat(76)}`) }]);
+
+    obs1.length = 0;
+    const [open, ...others] = await desc(ids.member, [ids.open, ids.closed]);
+    assert.ok(obs1.filter((p) => p.queryName).reduce((n, p) => n + p.resultBytes, 0) < 4_096);
+    assert.deepEqual(others, []);
+    assert.deepEqual([open.conversationId, open.name, open.headSequence, open.readSequence], [ids.open, ids.open, 2, 1]);
+    assert.deepEqual({ ...open.head, sentAt: undefined }, { messageId: `${ids.open}-m2`, sequence: 2, authorKind: "user", authorId: ids.owner, sentAt: undefined, recalledAt: null, preview: null, payloadBundleBase64: null, legacyBody: "Ship it" });
+    assert.deepEqual(open.agents, [{ instanceId: ids.instance, name: "claude:1", status: "online", harness: "claude" }]);
+    assert.ok(Date.parse(open.activityAt) >= Date.parse(open.head.sentAt));
+    const asOwner = await desc(ids.owner, [ids.open, ids.closed]);
+    assert.deepEqual(asOwner.map((c) => c.conversationId).sort(), [ids.closed, ids.open].sort());
+    assert.equal(asOwner.find((c) => c.conversationId === ids.closed).head, null);
+    assert.deepEqual(await desc(ids.owner, []), []);
+    await assert.rejects(desc(ids.owner, Array.from({ length: 101 }, (_, i) => `c-${i}`)), code("invalid_request"));
+    await assert.rejects(desc(`${ids.space}-stranger`, [ids.open]), code("space_not_found"));
+
+    // agentsOnPages & open discussions
+    const onPages = async (principal) => Object.fromEntries((await call("agentsOnPages", { principal })).pages.filter(({ agents }) => agents.length > 0).map(({ pageId, agents }) => [pageId, agents.map(({ instanceId, name, status, conversationId, activity, blockId, section }) => ({ instanceId, name, status, conversationId, activity, blockId, ...(section ? { section } : {}) }))]));
+    const { page: company } = await call("create", { principal: owner, title: "Company" });
+    const { page: project } = await call("create", { principal: owner, parentPageId: company.pageId, title: "Project" });
+    const { page: quiet } = await call("create", { principal: owner, parentPageId: company.pageId, title: "Quiet" });
+    assert.deepEqual(await onPages(member), {});
+    await call("read", { principal: agent, pageId: company.pageId, conversationId: ids.open });
+    await call("edit", { principal: agent, pageId: project.pageId, baseRevision: 1, body: "# Project\n\n## Status\n\nShipped\n", conversationIds: [ids.open], blockIds: ["status"] });
+    await call("read", { principal: owner, pageId: quiet.pageId, conversationId: ids.closed });
+    const live = { instanceId: ids.instance, name: "claude:1", status: "online", conversationId: ids.open };
+    assert.deepEqual(await onPages(member), { [company.pageId]: [{ ...live, activity: "viewing", blockId: "" }], [project.pageId]: [{ ...live, activity: "editing", blockId: "status", section: "Status" }] });
+
+    const discussions = async (principal) => Object.fromEntries((await call("agentsOnPages", { principal })).pages.filter((p) => p.discussions.length > 0).map(({ pageId, discussions: d }) => [pageId, d]));
+    assert.deepEqual(await discussions(member), {});
+    const anchor = { quote: "Shipped", from: { assoc: 0 }, to: { assoc: 0 } };
+    await call("link", { principal: owner, pageId: project.pageId, conversationId: ids.open, blockId: "status", source: "manual", anchor });
+    const { link: closed } = await call("link", { principal: owner, pageId: quiet.pageId, conversationId: ids.closed, source: "manual", anchor });
+    assert.deepEqual(await discussions(member), { [project.pageId]: [ids.open] });
+    assert.deepEqual(await discussions(owner), { [project.pageId]: [ids.open], [quiet.pageId]: [ids.closed] });
+    await call("resolveLink", { principal: owner, linkId: closed.linkId, resolved: true });
+    assert.deepEqual(await discussions(owner), { [project.pageId]: [ids.open] });
+
+    await client.query("UPDATE data.instances SET status='busy' WHERE instance_id=$1", [ids.instance]);
+    assert.equal((await onPages(member))[project.pageId][0].status, "busy");
+    await client.query("UPDATE data.instances SET created_at=now() + interval '1 minute', updated_at=now() + interval '1 minute' WHERE instance_id=$1", [ids.instance]);
+    assert.deepEqual(await onPages(member), {});
+    await client.query("UPDATE data.instances SET created_at=now() - interval '1 minute', updated_at=now() WHERE instance_id=$1", [ids.instance]);
+    await client.query("UPDATE data.runs SET status='stopped' WHERE run_id=$1", [ids.run]);
+    assert.deepEqual(await onPages(member), {});
+    await assert.rejects(onPages({ kind: "user", id: `${ids.space}-stranger` }), code("space_not_found"));
+
+    // >256 KiB bodies in legacy and blocks modes
+    const body1 = `# Large Memory\n\n## Big Block\n\n${"页".repeat(100_000)}\n`;
+    const body2 = `${body1}\n## Appendix\n\nAdded after 256 KiB.\n`;
+    for (const [repo, title, expectedMode] of [
+      [pages, "Large Memory", "legacy"],
+      [new PostgresPageRepository(database(client), { isBlockStorageEnabled: () => true, mirrorPageRevisions: true }), "Large Blocks", "blocks"],
+    ]) {
+      const { page: big } = await repo.create({ requestId: r(), spaceId: ids.space, principal: owner, title, body: body1 });
+      await repo.edit({ requestId: r(), spaceId: ids.space, principal: owner, pageId: big.pageId, baseRevision: 1, body: body2 });
+      const read = await repo.read({ requestId: r(), spaceId: ids.space, principal: owner, pageId: big.pageId });
+      assert.deepEqual([read.storageMode, read.page.body], [expectedMode, body2]);
+    }
+
+    // Paginated pageRecentChanges feed
+    const { page: feed } = await call("create", { principal: owner, title: "Design", body: "# Design\n\n## Lists\n\nInitial list rule.\n\n## Mobile\n\nKeep clean.\n" });
+    await call("edit", { principal: owner, pageId: feed.pageId, baseRevision: 1, body: "# Design\n\n## Lists\n\nDefault to Recent flat list.\n\n## Mobile\n\nKeep clean.\n" });
+    await call("recordSummary", { pageId: feed.pageId, revision: 2, summary: "Switched to Recent flat list.", result: { kind: "decided", text: "Default Memory to Recent" } });
+    await call("edit", { principal: owner, pageId: feed.pageId, baseRevision: 2, body: "# Design\n\n## Lists\n\nDefault to Recent flat list.\n\n## Mobile\n\nKeep clean.\nOpen Recent in vertical change feed.\n" });
+    const first = await call("pageRecentChanges", { principal: owner, pageId: feed.pageId, limit: 2 });
+    assert.deepEqual([first.headRevision, first.hasMore, first.nextBeforeRevision], [3, true, 2]);
+    assert.deepEqual(first.entries.map((e) => e.revision), [3, 2]);
+    assert.deepEqual([first.entries[0].addedLines, first.entries[0].removedLines, first.entries[0].glimpses[0].blockId], [1, 0, "mobile"]);
+    assert.deepEqual(first.entries[1].result, { kind: "decided", text: "Default Memory to Recent" });
+    assert.equal(first.entries[1].glimpses[0].blockId, "lists");
+    const second = await call("pageRecentChanges", { principal: owner, pageId: feed.pageId, limit: 2, before: first.nextBeforeRevision });
+    assert.deepEqual([second.hasMore, second.nextBeforeRevision, second.entries.map((e) => e.revision)], [false, null, [1]]);
+  }, { observer: (p) => obs1.push(p) });
+
+  // Ancestor-chain access egress bound in a 42-page Space
+  const obs2 = [];
+  await withSharedPageFixture("page-tree-bytes", async ({ ids, call, owner, member }) => {
+    const created = [];
+    for (let i = 0; i < 40; i += 1) {
+      const { page } = await call("create", { principal: owner, title: `Page ${i}`, body: `# Page ${i}\n\n${"x".repeat(4_000)}\n` });
+      await call("setSummary", { principal: owner, pageId: page.pageId, baseRevision: 1, summary: "s".repeat(240) });
+      created.push(page);
+    }
+    const { page: child } = await call("create", { principal: owner, title: "Child", body: "# Child\n", parentPageId: created[17].pageId });
+    const { page: leaf } = await call("create", { principal: owner, title: "Leaf", body: "# Leaf\n", parentPageId: child.pageId });
+    obs2.length = 0;
+    const { page } = await call("read", { principal: owner, pageId: created[17].pageId });
+    assert.deepEqual([page.title, page.summary.text], ["Page 17", "s".repeat(240)]);
+    assert.equal(obs2.some((p) => p.queryName.startsWith("page_tree_access_")), false);
+    const chain = obs2.find((p) => p.queryName.startsWith("page_chain_access_"));
+    assert.equal(chain.rowCount, 1);
+    assert.ok(chain.resultBytes < 700);
+    obs2.length = 0;
+    assert.equal((await call("read", { principal: owner, pageId: leaf.pageId })).page.title, "Leaf");
+    assert.equal(obs2.find((p) => p.queryName.startsWith("page_chain_access_")).rowCount, 3);
+    await call("link", { principal: owner, conversationId: ids.open, pageId: leaf.pageId, source: "manual" });
+    obs2.length = 0;
+    assert.deepEqual((await call("links", { principal: owner, conversationId: ids.open })).links.map((l) => l.pageId), [leaf.pageId]);
+    assert.equal(obs2.find((p) => p.queryName.startsWith("page_chain_access_")).rowCount, 3);
+    await call("update", { principal: owner, pageId: created[17].pageId, accessMode: "restricted" });
+    await assert.rejects(call("links", { principal: member, pageId: leaf.pageId }), code("page_not_found"));
+    assert.deepEqual((await call("links", { principal: member, conversationId: ids.open })).links, []);
+    const listed = (await call("tree", { principal: owner })).pages;
+    assert.equal(listed.length, 42);
+    assert.equal(listed.filter((i) => /^Page \d+$/u.test(i.title) && i.summary?.text === "s".repeat(240)).length, 40);
+  }, { observer: (p) => obs2.push(p) });
+});
+});
+
+integration("mirrored block pages skip redundant batch block assembly while unmirrored block pages still assemble", async () => {
+  await withIsolatedDb("page_blocks_mirror_skip", async ({ client, url }) => {
+    const suffix = randomUUID().slice(0, 8);
+    const observed = [];
+    const db = createAuthorityDatabase({ shardId: "shard-0", connectionString: url.toString(), observer: (e) => observed.push({ queryName: e.queryName, rowCount: e.rowCount }) });
+    try {
+      const spaceId = `space-p3b-skip-${suffix}`, userId = `user-p3b-skip-${suffix}`, channelId = `chan-p3b-skip-${suffix}`;
+      const principal = { kind: "user", id: userId, label: "Ada" };
+      await seedSpaceGraph(client, { spaceId, ownerUserId: userId, spaceName: "Phase3b", channels: [channelId], channelRoutes: true });
+
+      const mirroredRepo = new PostgresPageRepository(db, { creditsWaivedSpaceId: spaceId, isBlockStorageEnabled: (s) => s === spaceId, mirrorPageRevisions: true });
+      const unmirroredRepo = new PostgresPageRepository(db, { creditsWaivedSpaceId: spaceId, isBlockStorageEnabled: (s) => s === spaceId, mirrorPageRevisions: false });
+      const libBody = "# Mirrored Lib\n\nContains NEEDLE_MIRRORED.\n\n```norn 1 lib\npub let one = 1\n```\n";
+      const plainBody = "# Plain Mirrored Doc\n\nRegular notes paragraph one.\n\nRegular notes paragraph two.\n";
+      const headinglessBody = "Mirrored body without a markdown heading.\n\nSecond paragraph.\n";
+
+      const libPage = await mirroredRepo.create({ requestId: "ms-lib", spaceId, principal, body: libBody, conversationId: channelId });
+      const plainPage = await mirroredRepo.create({ requestId: "ms-plain", spaceId, principal, body: plainBody, conversationId: channelId });
+      for (const pid of [libPage.page.pageId, plainPage.page.pageId]) {
+        await mirroredRepo.link({ requestId: `ms-link-${pid}`, spaceId, pageId: pid, conversationId: channelId, source: "manual", principal });
+      }
+      const headingless = await mirroredRepo.create({ requestId: "ms-headless", spaceId, principal, body: headinglessBody });
+      await mirroredRepo.publish({ requestId: "ms-pub", spaceId, pageId: headingless.page.pageId, principal, published: true });
+
+      observed.length = 0;
+      const tree = await mirroredRepo.tree({ requestId: "ms-tree", spaceId, principal });
+      assert.equal(tree.pages.length, 3);
+      assert.equal(tree.pages.find((p) => p.pageId === libPage.page.pageId)?.title, "Mirrored Lib");
+      assert.equal(tree.pages.find((p) => p.pageId === headingless.page.pageId)?.title, "Untitled");
+      assert.deepEqual((await mirroredRepo.libraryPages({ requestId: "ms-libs", spaceId, principal })).pages.map((p) => p.pageId), [libPage.page.pageId]);
+      assert.deepEqual((await mirroredRepo.factPages({ requestId: "ms-facts", spaceId, principal })).pages, []);
+      assert.deepEqual((await mirroredRepo.search({ requestId: "ms-search", spaceId, principal, query: "NEEDLE_MIRRORED" })).results.map((x) => x.pageId), [libPage.page.pageId]);
+      assert.equal((await mirroredRepo.conversationPages({ requestId: "ms-conv", conversationId: channelId, principal })).pages.find((p) => p.pageId === plainPage.page.pageId)?.body, plainBody);
+      assert.deepEqual([(await mirroredRepo.publicRead({ requestId: "ms-pubr", spaceId, pageId: headingless.page.pageId })).page.body, (await mirroredRepo.publicRead({ requestId: "ms-pubr2", spaceId, pageId: headingless.page.pageId })).page.title], [headinglessBody, "Untitled"]);
+      assert.equal((await mirroredRepo.dreamSnapshot({ requestId: "ms-dream", spaceId, principal })).pages.find((p) => p.pageId === plainPage.page.pageId)?.charLength, plainBody.length);
+      assert.equal(observed.filter((e) => e.queryName === "page_blocks_active_batch_read_v3").length, 0);
+      assert.equal(observed.filter((e) => e.queryName === "page_blocks_active_read_v2").length, 0);
+
+      const unmirroredBody = "# Unmirrored Lib\n\nContains NEEDLE_UNMIRRORED.\n\n```norn 1 lib\npub let two = 2\n```\n";
+      const unmirroredPage = await unmirroredRepo.create({ requestId: "ms-unm", spaceId, principal, body: unmirroredBody, conversationId: channelId });
+      await unmirroredRepo.link({ requestId: "ms-link-u", spaceId, pageId: unmirroredPage.page.pageId, conversationId: channelId, source: "manual", principal });
+      await unmirroredRepo.publish({ requestId: "ms-pub-u", spaceId, pageId: unmirroredPage.page.pageId, principal, published: true });
+
+      observed.length = 0;
+      assert.deepEqual((await mirroredRepo.libraryPages({ requestId: "ms-mlibs", spaceId, principal })).pages.map((p) => p.pageId).sort(), [libPage.page.pageId, unmirroredPage.page.pageId].sort());
+      const batchCalls = observed.filter((e) => e.queryName === "page_blocks_active_batch_read_v3");
+      assert.ok(batchCalls.length >= 1 && batchCalls.every((c) => c.rowCount === 1));
+      assert.deepEqual((await mirroredRepo.search({ requestId: "ms-ms", spaceId, principal, query: "NEEDLE_UNMIRRORED" })).results.map((x) => x.pageId), [unmirroredPage.page.pageId]);
+      assert.equal((await mirroredRepo.conversationPages({ requestId: "ms-mc", conversationId: channelId, principal })).pages.find((p) => p.pageId === unmirroredPage.page.pageId)?.body, unmirroredBody);
+      assert.equal((await mirroredRepo.publicRead({ requestId: "ms-mp", spaceId, pageId: unmirroredPage.page.pageId })).page.title, "Unmirrored Lib");
+      assert.equal((await mirroredRepo.dreamSnapshot({ requestId: "ms-md", spaceId, principal })).pages.find((p) => p.pageId === unmirroredPage.page.pageId)?.charLength, unmirroredBody.length);
+
+      const pageId = unmirroredPage.page.pageId;
+      const tx = boundedPostgresTransaction(client);
+      let renamed = false;
+      const treeAtRename = await accessibleTree({
+        async query(stmt) {
+          const rows = await tx.query(stmt);
+          if (!renamed) {
+            renamed = true;
+            await unmirroredRepo.edit({ requestId: "ms-rename", spaceId, principal, pageId, baseRevision: 1, body: "Intro.\n\n```text\n# Not the title\n```\n\n# Renamed\n" });
+          }
+          return rows;
+        },
+      }, spaceId, { role: "owner", userId }, [pageId], [pageId]);
+      assert.deepEqual([Number(treeAtRename[0].head_revision), treeAtRename[0].title], [1, "Unmirrored Lib"]);
+      const fresh = await accessibleTree(tx, spaceId, { role: "owner", userId }, [pageId], [pageId]);
+      assert.deepEqual([Number(fresh[0].head_revision), fresh[0].title], [2, "Renamed"]);
+    } finally {
+      await db.close?.();
+    }
+  }, { authority: false });
 });
 
 // ── Message edits, page conversations, agents on pages, tree bytes, >256KiB, recent-changes feed, open-bundle ──
@@ -671,126 +732,65 @@ integration("page message edits, cursor anchors, EXPLAIN plan, and open-bundle 2
   });
 });
 
-integration("page conversations, agentsOnPages, ancestor chain bytes, >256 KiB bodies, and paginated pageRecentChanges", async () => {
-  const obs1 = [];
-  await withSharedPageFixture("page-conv-agents", async ({ client, ids, pages, call, addSleepingInstance, owner, member, agent }) => {
-    const { page: margin } = await call("create", { principal: owner, title: "Margin" });
-    const desc = async (userId, conversationIds) => (await call("links", {
-      principal: { kind: "user", id: userId }, pageId: margin.pageId,
-      describe: (tx, reader) => describePageConversations(tx, ids.space, reader, conversationIds),
-    })).described;
-    for (const [seq, body] of [[1, "First"], [2, "Ship it"]]) {
-      await client.query(`INSERT INTO data.messages (space_id,channel_id,message_id,timeline_sequence,entity_version,author_kind,author_id,message_kind,content_hash,payload_kind,payload_ref,sent_at,updated_at,search_rank_sequence,legacy_body,created_at) VALUES ($1,$2,$3,$4,1,'user',$5,'message','hash','inline','inline',now() + $7::int * interval '1 second',now() + $7::int * interval '1 second',$3,$6,now())`, [ids.space, ids.open, `${ids.open}-m${seq}`, seq, ids.owner, body, seq]);
+integration("page.read recovers a lost BEGIN without replaying a commit (XMATRIX-HUB-CX)", async () => {
+  let fault;
+  const { f, clients, pages, input } = await recoveringPageRepository(() => fault);
+  let page;
+  const countSql = (pattern) => clients.reduce((n, c) => n + c.queries.filter((s) => pattern.test(s)).length, 0);
+  const countTable = (table) => f.client.query(`SELECT count(*)::int AS n FROM data.${table} WHERE space_id=$1 AND page_id=$2`, [f.ids.space, page.pageId]).then((x) => x.rows[0].n);
+  try {
+    ({ page } = await pages.create({ ...input, body: "Recovered body" }));
+    const read = () => pages.read({ ...input, pageId: page.pageId });
+    assert.equal((await read()).page.body, "Recovered body");
+    assert.deepEqual([await countTable("page_links"), await countTable("page_cursor_trail")], [0, 0]);
+
+    const revisionReadSql = /FROM data\.page_revisions\b[\s\S]*WHERE (?:r\.)?space_id=\$1 AND (?:r\.)?page_id=\$2 AND (?:r\.)?revision=\$3/u;
+    for (const matches of [/SELECT role FROM data\.space_members/u, revisionReadSql]) {
+      const before = clients.length;
+      fault = { matches, remaining: 1, error: new Error("Query read timeout"), checkouts: [] };
+      assert.equal((await read()).page.body, "Recovered body");
+      assert.equal(fault.checkouts.length, 1);
+      assert.equal(fault.checkouts[0].ended, true);
+      assert.ok(clients.indexOf(fault.checkouts[0]) < clients.length - 1);
+      assert.ok(clients.slice(before).every((e) => e.ended && !e.queries.some((s) => /^(BEGIN|COMMIT)/u.test(s))));
     }
-    await client.query(`INSERT INTO data.delivery_cursors (space_id,channel_id,subject_id,acknowledged_sequence,version,updated_at) VALUES ($1,$2,$3,1,1,now())`, [ids.space, ids.open, `user:${ids.member}`]);
-    await addSleepingInstance();
-    await client.query("UPDATE data.instances SET presentation_json=$2 WHERE channel_id=$1", [ids.open, { models: Array.from({ length: 120 }, (_, i) => `model-${i}-${"x".repeat(76)}`) }]);
+    fault = { matches: revisionReadSql, remaining: 3, error: new Error("Query read timeout"), checkouts: [] };
+    await assert.rejects(read(), /Query read timeout/u);
+    assert.equal(fault.checkouts.length, 2);
+    fault = { matches: revisionReadSql, remaining: 3, error: Object.assign(new Error("statement timeout"), { code: "57014" }), checkouts: [] };
+    await assert.rejects(read(), /statement timeout/u);
+    assert.equal(fault.checkouts.length, 1);
 
-    obs1.length = 0;
-    const [open, ...others] = await desc(ids.member, [ids.open, ids.closed]);
-    assert.ok(obs1.filter((p) => p.queryName).reduce((n, p) => n + p.resultBytes, 0) < 4_096);
-    assert.deepEqual(others, []);
-    assert.deepEqual([open.conversationId, open.name, open.headSequence, open.readSequence], [ids.open, ids.open, 2, 1]);
-    assert.deepEqual({ ...open.head, sentAt: undefined }, { messageId: `${ids.open}-m2`, sequence: 2, authorKind: "user", authorId: ids.owner, sentAt: undefined, recalledAt: null, preview: null, payloadBundleBase64: null, legacyBody: "Ship it" });
-    assert.deepEqual(open.agents, [{ instanceId: ids.instance, name: "claude:1", status: "online", harness: "claude" }]);
-    assert.ok(Date.parse(open.activityAt) >= Date.parse(open.head.sentAt));
-    const asOwner = await desc(ids.owner, [ids.open, ids.closed]);
-    assert.deepEqual(asOwner.map((c) => c.conversationId).sort(), [ids.closed, ids.open].sort());
-    assert.equal(asOwner.find((c) => c.conversationId === ids.closed).head, null);
-    assert.deepEqual(await desc(ids.owner, []), []);
-    await assert.rejects(desc(ids.owner, Array.from({ length: 101 }, (_, i) => `c-${i}`)), code("invalid_request"));
-    await assert.rejects(desc(`${ids.space}-stranger`, [ids.open]), code("space_not_found"));
+    const traced = () => pages.read({ ...input, pageId: page.pageId, conversationId: f.ids.channel });
+    fault = undefined;
+    assert.equal((await traced()).page.pageId, page.pageId);
+    assert.deepEqual([await countTable("page_links"), await countTable("page_cursor_trail")], [0, 1]);
+    const beforeBegin = countSql(/^BEGIN/u), beforeCommit = countSql(/^COMMIT$/u);
+    fault = { matches: /^BEGIN/u, remaining: 1, error: new Error("Query read timeout"), checkouts: [] };
+    assert.equal((await traced()).page.body, "Recovered body");
+    assert.equal(fault.checkouts.length, 1);
+    assert.equal(fault.checkouts[0].ended, true);
+    assert.ok(fault.checkouts[0].queries.some((s) => s.startsWith("BEGIN")));
+    assert.ok(!fault.checkouts[0].queries.some((s) => s.includes("page_cursor_trail")));
+    assert.ok(clients.at(-1).queries.some((s) => s.includes("INSERT INTO data.page_cursor_trail")));
+    assert.equal(clients.at(-1).queries.at(-1), "COMMIT");
+    assert.deepEqual([countSql(/^BEGIN/u), countSql(/^COMMIT$/u), await countTable("page_cursor_trail")], [beforeBegin + 2, beforeCommit + 1, 2]);
 
-    // agentsOnPages & open discussions
-    const onPages = async (principal) => Object.fromEntries((await call("agentsOnPages", { principal })).pages.filter(({ agents }) => agents.length > 0).map(({ pageId, agents }) => [pageId, agents.map(({ instanceId, name, status, conversationId, activity, blockId, section }) => ({ instanceId, name, status, conversationId, activity, blockId, ...(section ? { section } : {}) }))]));
-    const { page: company } = await call("create", { principal: owner, title: "Company" });
-    const { page: project } = await call("create", { principal: owner, parentPageId: company.pageId, title: "Project" });
-    const { page: quiet } = await call("create", { principal: owner, parentPageId: company.pageId, title: "Quiet" });
-    assert.deepEqual(await onPages(member), {});
-    await call("read", { principal: agent, pageId: company.pageId, conversationId: ids.open });
-    await call("edit", { principal: agent, pageId: project.pageId, baseRevision: 1, body: "# Project\n\n## Status\n\nShipped\n", conversationIds: [ids.open], blockIds: ["status"] });
-    await call("read", { principal: owner, pageId: quiet.pageId, conversationId: ids.closed });
-    const live = { instanceId: ids.instance, name: "claude:1", status: "online", conversationId: ids.open };
-    assert.deepEqual(await onPages(member), { [company.pageId]: [{ ...live, activity: "viewing", blockId: "" }], [project.pageId]: [{ ...live, activity: "editing", blockId: "status", section: "Status" }] });
+    fault = { matches: /^BEGIN/u, remaining: 3, error: new Error("Query read timeout"), checkouts: [] };
+    await assert.rejects(traced(), /Query read timeout/u);
+    assert.equal(fault.checkouts.length, 2);
+    fault = { matches: /INSERT INTO data\.page_cursor_trail/u, remaining: 3, error: Object.assign(new Error("deadlock detected"), { code: "40P01" }), checkouts: [] };
+    await assert.rejects(traced(), /deadlock detected/u);
+    assert.deepEqual([fault.checkouts.length, await countTable("page_cursor_trail")], [1, 2]);
 
-    const discussions = async (principal) => Object.fromEntries((await call("agentsOnPages", { principal })).pages.filter((p) => p.discussions.length > 0).map(({ pageId, discussions: d }) => [pageId, d]));
-    assert.deepEqual(await discussions(member), {});
-    const anchor = { quote: "Shipped", from: { assoc: 0 }, to: { assoc: 0 } };
-    await call("link", { principal: owner, pageId: project.pageId, conversationId: ids.open, blockId: "status", source: "manual", anchor });
-    const { link: closed } = await call("link", { principal: owner, pageId: quiet.pageId, conversationId: ids.closed, source: "manual", anchor });
-    assert.deepEqual(await discussions(member), { [project.pageId]: [ids.open] });
-    assert.deepEqual(await discussions(owner), { [project.pageId]: [ids.open], [quiet.pageId]: [ids.closed] });
-    await call("resolveLink", { principal: owner, linkId: closed.linkId, resolved: true });
-    assert.deepEqual(await discussions(owner), { [project.pageId]: [ids.open] });
-
-    await client.query("UPDATE data.instances SET status='busy' WHERE instance_id=$1", [ids.instance]);
-    assert.equal((await onPages(member))[project.pageId][0].status, "busy");
-    await client.query("UPDATE data.instances SET created_at=now() + interval '1 minute', updated_at=now() + interval '1 minute' WHERE instance_id=$1", [ids.instance]);
-    assert.deepEqual(await onPages(member), {});
-    await client.query("UPDATE data.instances SET created_at=now() - interval '1 minute', updated_at=now() WHERE instance_id=$1", [ids.instance]);
-    await client.query("UPDATE data.runs SET status='stopped' WHERE run_id=$1", [ids.run]);
-    assert.deepEqual(await onPages(member), {});
-    await assert.rejects(onPages({ kind: "user", id: `${ids.space}-stranger` }), code("space_not_found"));
-
-    // >256 KiB bodies in legacy and blocks modes
-    const body1 = `# Large Memory\n\n## Big Block\n\n${"页".repeat(100_000)}\n`;
-    const body2 = `${body1}\n## Appendix\n\nAdded after 256 KiB.\n`;
-    for (const [repo, title, expectedMode] of [
-      [pages, "Large Memory", "legacy"],
-      [new PostgresPageRepository(database(client), { isBlockStorageEnabled: () => true, mirrorPageRevisions: true }), "Large Blocks", "blocks"],
-    ]) {
-      const { page: big } = await repo.create({ requestId: r(), spaceId: ids.space, principal: owner, title, body: body1 });
-      await repo.edit({ requestId: r(), spaceId: ids.space, principal: owner, pageId: big.pageId, baseRevision: 1, body: body2 });
-      const read = await repo.read({ requestId: r(), spaceId: ids.space, principal: owner, pageId: big.pageId });
-      assert.deepEqual([read.storageMode, read.page.body], [expectedMode, body2]);
-    }
-
-    // Paginated pageRecentChanges feed
-    const { page: feed } = await call("create", { principal: owner, title: "Design", body: "# Design\n\n## Lists\n\nInitial list rule.\n\n## Mobile\n\nKeep clean.\n" });
-    await call("edit", { principal: owner, pageId: feed.pageId, baseRevision: 1, body: "# Design\n\n## Lists\n\nDefault to Recent flat list.\n\n## Mobile\n\nKeep clean.\n" });
-    await call("recordSummary", { pageId: feed.pageId, revision: 2, summary: "Switched to Recent flat list.", result: { kind: "decided", text: "Default Memory to Recent" } });
-    await call("edit", { principal: owner, pageId: feed.pageId, baseRevision: 2, body: "# Design\n\n## Lists\n\nDefault to Recent flat list.\n\n## Mobile\n\nKeep clean.\nOpen Recent in vertical change feed.\n" });
-    const first = await call("pageRecentChanges", { principal: owner, pageId: feed.pageId, limit: 2 });
-    assert.deepEqual([first.headRevision, first.hasMore, first.nextBeforeRevision], [3, true, 2]);
-    assert.deepEqual(first.entries.map((e) => e.revision), [3, 2]);
-    assert.deepEqual([first.entries[0].addedLines, first.entries[0].removedLines, first.entries[0].glimpses[0].blockId], [1, 0, "mobile"]);
-    assert.deepEqual(first.entries[1].result, { kind: "decided", text: "Default Memory to Recent" });
-    assert.equal(first.entries[1].glimpses[0].blockId, "lists");
-    const second = await call("pageRecentChanges", { principal: owner, pageId: feed.pageId, limit: 2, before: first.nextBeforeRevision });
-    assert.deepEqual([second.hasMore, second.nextBeforeRevision, second.entries.map((e) => e.revision)], [false, null, [1]]);
-  }, { observer: (p) => obs1.push(p) });
-
-  // Ancestor-chain access egress bound in a 42-page Space
-  const obs2 = [];
-  await withSharedPageFixture("page-tree-bytes", async ({ ids, call, owner, member }) => {
-    const created = [];
-    for (let i = 0; i < 40; i += 1) {
-      const { page } = await call("create", { principal: owner, title: `Page ${i}`, body: `# Page ${i}\n\n${"x".repeat(4_000)}\n` });
-      await call("setSummary", { principal: owner, pageId: page.pageId, baseRevision: 1, summary: "s".repeat(240) });
-      created.push(page);
-    }
-    const { page: child } = await call("create", { principal: owner, title: "Child", body: "# Child\n", parentPageId: created[17].pageId });
-    const { page: leaf } = await call("create", { principal: owner, title: "Leaf", body: "# Leaf\n", parentPageId: child.pageId });
-    obs2.length = 0;
-    const { page } = await call("read", { principal: owner, pageId: created[17].pageId });
-    assert.deepEqual([page.title, page.summary.text], ["Page 17", "s".repeat(240)]);
-    assert.equal(obs2.some((p) => p.queryName.startsWith("page_tree_access_")), false);
-    const chain = obs2.find((p) => p.queryName.startsWith("page_chain_access_"));
-    assert.equal(chain.rowCount, 1);
-    assert.ok(chain.resultBytes < 700);
-    obs2.length = 0;
-    assert.equal((await call("read", { principal: owner, pageId: leaf.pageId })).page.title, "Leaf");
-    assert.equal(obs2.find((p) => p.queryName.startsWith("page_chain_access_")).rowCount, 3);
-    await call("link", { principal: owner, conversationId: ids.open, pageId: leaf.pageId, source: "manual" });
-    obs2.length = 0;
-    assert.deepEqual((await call("links", { principal: owner, conversationId: ids.open })).links.map((l) => l.pageId), [leaf.pageId]);
-    assert.equal(obs2.find((p) => p.queryName.startsWith("page_chain_access_")).rowCount, 3);
-    await call("update", { principal: owner, pageId: created[17].pageId, accessMode: "restricted" });
-    await assert.rejects(call("links", { principal: member, pageId: leaf.pageId }), code("page_not_found"));
-    assert.deepEqual((await call("links", { principal: member, conversationId: ids.open })).links, []);
-    const listed = (await call("tree", { principal: owner })).pages;
-    assert.equal(listed.length, 42);
-    assert.equal(listed.filter((i) => /^Page \d+$/u.test(i.title) && i.summary?.text === "s".repeat(240)).length, 40);
-  }, { observer: (p) => obs2.push(p) });
-});
+    const commits = countSql(/^COMMIT$/u);
+    fault = { matches: /^COMMIT$/u, remaining: 1, error: new Error("Query read timeout"), checkouts: [] };
+    await assert.rejects(traced(), (e) => e instanceof DatabaseCommitUnknownError);
+    assert.deepEqual([fault.checkouts.length, countSql(/^COMMIT$/u), await countTable("page_cursor_trail")], [1, commits + 1, 3]);
+  } finally {
+    fault = undefined;
+    await f.client.query("DELETE FROM data.page_cursor_trail WHERE space_id=$1", [f.ids.space]);
+    await f.client.query("DELETE FROM data.page_links WHERE space_id=$1", [f.ids.space]);
+    await f.close();
+  }
 });

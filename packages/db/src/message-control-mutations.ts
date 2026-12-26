@@ -7,7 +7,7 @@ import {
   syncChannelDocumentBlockInTx,
   syncChannelDocumentHeadInTx,
 } from "./document-comment-control.js";
-import { recordMessageAskAtAppend } from "./message-asks.js";
+import { recordMessageAskAtAppend } from "./message-ask-sql.js";
 import { authorizeDingTalkEffect, finishDingTalkEffect, type DingTalkEffectAuthority } from "./dingtalk-effect-authority.js";
 import { agentRunForbiddenReason, lockAgentRunChannels } from "./agent-channel-access.js";
 import type { QueryResultRow } from "pg";

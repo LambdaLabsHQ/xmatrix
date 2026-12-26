@@ -217,6 +217,9 @@ export {
   type PostgresSenderSnapshotRepair,
   type PreparedPostgresMessageRecord,
 } from "./message-control.js";
+export { readChannelOutlineCandidates } from "./message-outline-candidates.js";
+export { readMessagePageEditTargets } from "./message-page-edit-targets.js";
+export { patchSystemMessageAnnotation, type PatchSystemMessageAnnotationInput } from "./message-system-annotation.js";
 export { readChannelDocumentWindows } from "./message-document-window.js";
 export {
   readChannelEditedMessagesSince,
