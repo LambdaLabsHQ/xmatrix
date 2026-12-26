@@ -411,6 +411,10 @@ test("page-cursor-dom, page-focus-target, and page-session-state", () => {
     const meta = new Map([[10, { lastUpdated: 5e3 }], [11, { lastUpdated: 4e3 }], [12, { lastUpdated: 2e3 }], [13, { lastUpdated: 6e3 }]]);
     assert.deepEqual([10, 11, 12, 13].map((id) => isPrimaryAgentAwarenessClient(states, id, { ownClientId: 99, meta })), [false, true, false, true]);
     assert.equal(formatPageAwarenessActivity("viewing", false), "在看");
+    assert.equal(formatPageAwarenessActivity("viewing", false, "en"), "Viewing");
+    assert.equal(formatPageAwarenessActivity("thinking", false, "en"), "Thinking");
+    assert.equal(formatPageAwarenessActivity("editing", false, "en"), "Editing");
+    assert.equal(formatPageAwarenessActivity("writing", false, "en"), "Writing");
     assert.equal(formatPageAwarenessActivity("editing", true), undefined);
 
     const cStates = new Map([

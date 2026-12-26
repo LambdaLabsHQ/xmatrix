@@ -8,8 +8,6 @@ import { fileURLToPath } from "node:url";
 import {
   analyzeContractCompleteness,
   checkPreconditionVacuity,
-  collectFormalCoverageReport,
-  evaluateFormalRatchet,
   loadFormalCoverageSlocCache,
   parseMoonBitPackage,
   parseMoonCoverageSummary,
@@ -341,31 +339,9 @@ test("computeSuperimposedCoverage forms exact non-double-counted F U U union and
   }
 });
 
-test("whole-repo formal verification coverage has zero tautologies, 100% struct COI, and 100% Z3 SAT preconditions (0 skipped)", () => {
-  const report = collectFormalCoverageReport(repoRoot, { withWitness: false });
-  assert.equal(report.hygieneViolations.length, 0);
-  assert.equal(report.contracts.tautologyEnsures.length, 0);
-  assert.equal(report.contracts.structFieldConstraintPct, 100);
-  assert.equal(report.contracts.publicWitnessPct, 100);
-  assert.deepEqual(report.vacuity.skippedFunctions, []);
-  if (report.vacuity.z3Available) {
-    assert.deepEqual(report.vacuity.vacuousFunctions, []);
-    assert.deepEqual(report.vacuity.unknownFunctions, []);
-    assert.equal(report.vacuity.satFunctions, report.vacuity.constrainedFunctions);
-    assert.ok(report.vacuity.checkedFunctions >= 180);
-  }
-  const ratchetFailures = evaluateFormalRatchet(report, {
-    formal: {
-      maxTautologyEnsures: 0,
-      minStructFieldConstraintPct: 100,
-      minFunctionalContractPct: 100,
-      minPublicWitnessPct: 100,
-      maxOrphanExports: 32,
-      minWitnessBranchCoveragePct: 75,
-    },
-  }, { requireZ3: report.vacuity.z3Available });
-  assert.deepEqual(ratchetFailures, []);
-});
+// Whole-repo formal verification coverage, tautology, struct COI, and Z3 SAT
+// preconditions are enforced directly by `node scripts/formal-coverage.mjs --check-ratchet`
+// (`[ci 8/10]` with hosted SLOC cache); unit tests here cover the engine and ratchet logic.
 
 test("formal coverage SLOC cache reuses content-addressed counts and fails closed on drift or corruption", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "xmatrix-formal-sloc-cache-"));

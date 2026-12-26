@@ -181,6 +181,7 @@ function InlineCommentSlot({
       >
         <td colSpan={tableRowColSpan} data-table-comment-cell="true" className={TABLE_COMMENT_CELL_CLASS_NAME}>
           <div
+            key={usePortalHosts ? "portal" : "inline"}
             ref={usePortalHosts ? slotRef : undefined}
             data-table-comment-sticky="true"
             className={`${TABLE_COMMENT_STICKY_CLASS_NAME} ${INLINE_COMMENT_SLOT_CLASS_NAME}`}
@@ -193,6 +194,7 @@ function InlineCommentSlot({
   }
   return (
     <div
+      key={usePortalHosts ? "portal" : "inline"}
       ref={usePortalHosts ? slotRef : undefined}
       data-inline-comment-slot="true"
       data-comment-slot-ids={joinedIds}

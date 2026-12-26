@@ -14,12 +14,21 @@ import { spacePlansAbsent, type SpacePlanBilling } from "./space-plan-mark";
 export const SPACE_BILLING_SECTION = "billing";
 
 export type SpaceBilling = SpacePlanBilling & {
-  plan: "free" | "pro";
+  plan: "free" | "pro" | "business";
   canManage: boolean;
   seats: { used: number; limit: number };
-  freeUsage: { acceptedMessages: number; limit: number; remaining: number };
+  freeUsage: {
+    acceptedMessages: number;
+    used?: number;
+    limit: number;
+    remaining: number;
+    periodStart?: string;
+    resetsOn?: string;
+    scope?: "account" | "space";
+  };
   subscription: {
     billingProvider?: "stripe" | "apple" | "google" | "grant";
+    plan?: "pro" | "business";
     status: string;
     seatQuantity: number;
     currentPeriodEnd?: string | null;
@@ -28,10 +37,39 @@ export type SpaceBilling = SpacePlanBilling & {
     access?: "full" | "read_only";
   } | null;
   seatAdjustmentRequired?: boolean;
-  /** A Pro Space's Agent credits this month (docs/design/agent-credits.md). */
+  /** A paid Space's Agent credits this month (docs/design/agent-credits.md). */
   credits?: SpaceCredits;
-  /** Who used the allowance: this month's credits on Pro, every write on Free. */
+  /** Dual-pool AI Credits balances (Standard / Select / Space shared packs / Trial). */
+  aiCredits?: SpaceAiCredits;
+  /** Which paid plan tiers have Stripe prices configured on this Hub. */
+  availablePlans?: { business: boolean };
+  /** Who used the allowance: this month's credits on paid plans or monthly Free. */
   usage?: SpaceUsage;
+};
+
+export type SpaceAiCredits = {
+  periodStart: string;
+  resetsOn: string;
+  plan: "free" | "pro" | "business";
+  defaultTaskCapCredits: number;
+  standard: { included: number; used: number; remaining: number };
+  select: { included: number; used: number; remaining: number };
+  sharedPacks: {
+    monthlyBalance: number;
+    monthlyUsed: number;
+    permanentBalance: number;
+    permanentUsed: number;
+    monthlyPackCredits: number;
+    monthlyPackPriceCents: number;
+    permanentPackCredits: number;
+    permanentPackPriceCents: number;
+  };
+  trial: {
+    limit: number;
+    used: number;
+    remaining: number;
+    scope: "account_lifetime";
+  };
 };
 
 export type SpaceUsageItem = {
@@ -53,6 +91,8 @@ export type SpaceUsage = {
   /** The deployment's own Space: credits counted, never charged. */
   waived: boolean;
   since: string | null;
+  /** Owner's monthly Free Collaboration Credits used in other Free Spaces (no cross-Space metadata). */
+  otherSpacesUsed?: number;
   items: SpaceUsageItem[];
 };
 
@@ -67,6 +107,8 @@ export type SpaceCredits = {
   graceUsed: number;
   paused: boolean;
   packCredits: number;
+  baseIncluded?: number;
+  includedProrationWithheld?: number;
 };
 
 export function spaceBillingKey(userId: string, spaceId: string) {

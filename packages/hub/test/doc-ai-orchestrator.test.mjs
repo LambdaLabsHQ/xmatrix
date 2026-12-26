@@ -1,0 +1,359 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { Hono } from "hono";
+import {
+  XMATRIX_AI_HMAC_SIGNATURE_HEADER,
+  XMATRIX_AI_HMAC_TIMESTAMP_HEADER,
+  XMATRIX_AI_PROTOCOL_HEADER,
+  XMATRIX_AI_PROTOCOL_VERSION,
+  XMATRIX_AI_SIGNATURE_HEADER,
+} from "@xmatrix/protocol";
+import {
+  buildDocAiGatewayAuthHeaders,
+  createDocAiGateway,
+  createNoopDocAiGateway,
+  DocAiGatewayError,
+} from "../src/doc-ai-gateway";
+import {
+  createFailClosedDocAiLedger,
+  createUnmeteredDocAiLedger,
+  DocAiLedgerError,
+} from "../src/doc-ai-ledger";
+import { prepareDocAiTurn } from "../src/doc-ai-orchestrator";
+import { registerDocAiRoutes } from "../src/index-routes-doc-ai";
+
+function sseResponse(frames) {
+  const payload = frames
+    .map(({ event, data }) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
+    .join("");
+  return new Response(new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode(payload));
+      controller.close();
+    },
+  }), {
+    status: 200,
+    headers: { "content-type": "text/event-stream; charset=utf-8" },
+  });
+}
+
+test("createDocAiGateway returns noop disabled gateway when secrets are unset", async () => {
+  const gateway = createDocAiGateway({});
+  assert.equal(gateway.enabled, false);
+  const caps = await gateway.capabilities();
+  assert.deepEqual(caps, { tiers: ["auto"], selectModels: [], draining: false });
+
+  await assert.rejects(async () => {
+    for await (const _evt of gateway.streamTurn({
+      requestId: "r-1",
+      idempotencyKey: "k-1",
+      runRef: "r-1",
+      spaceId: "sp-1",
+      spaceRef: "sp-1",
+      actorUserId: "u-1",
+      accountRef: "u-1",
+      plan: "free",
+      tier: "auto",
+      taskKind: "doc_chat",
+      maxCreditsBudget: 10,
+      budget: { reservedCredits: 10, maxCredits: 10, pool: "trial" },
+      messages: [{ role: "user", content: "hi" }],
+    })) {
+      // unreachable
+    }
+  }, (error) => error instanceof DocAiGatewayError && error.code === "doc_ai_not_configured" && error.status === 503);
+});
+
+test("buildDocAiGatewayAuthHeaders signs HMAC-SHA256, Ed25519, and Bearer cleanly", async () => {
+  const keyPair = await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"]);
+  const pkcs8 = new Uint8Array(await crypto.subtle.exportKey("pkcs8", keyPair.privateKey));
+  const pkcs8B64 = Buffer.from(pkcs8).toString("base64");
+
+  const headers = await buildDocAiGatewayAuthHeaders({
+    env: {
+      XMATRIX_AI_GATEWAY_URL: "https://example.invalid",
+      XMATRIX_AI_GATEWAY_SECRET: "shared-hmac-secret",
+      XMATRIX_AI_GATEWAY_SIGNING_PRIVATE_KEY: pkcs8B64,
+      XMATRIX_AI_GATEWAY_KEY_ID: "kid-1",
+      XMATRIX_AI_SERVICE_TOKEN: "svc-token",
+    },
+    method: "POST",
+    path: "/v1/doc-ai/stream",
+    body: '{"hello":"world"}',
+    nowSec: 1735000000,
+  });
+
+  assert.equal(headers.get(XMATRIX_AI_PROTOCOL_HEADER), XMATRIX_AI_PROTOCOL_VERSION);
+  assert.equal(headers.get(XMATRIX_AI_HMAC_TIMESTAMP_HEADER), "1735000000");
+  assert.match(headers.get(XMATRIX_AI_HMAC_SIGNATURE_HEADER) ?? "", /^[0-9a-f]{64}$/u);
+  assert.match(headers.get(XMATRIX_AI_SIGNATURE_HEADER) ?? "", /^v1; kid=kid-1; t=1735000000; sig=[A-Za-z0-9_-]+$/u);
+  assert.equal(headers.get("authorization"), "Bearer svc-token");
+});
+
+test("createDocAiGateway parses SSE stream and enforces HTTP 4xx refundable vs 5xx ambiguous", async () => {
+  let seenHeaders = null;
+  const gateway = createDocAiGateway(
+    { XMATRIX_AI_GATEWAY_URL: "https://gateway.example.test", XMATRIX_AI_GATEWAY_SECRET: "top-secret" },
+    async (url, init) => {
+      seenHeaders = new Headers(init?.headers);
+      if (String(url).endsWith("/v1/capabilities")) {
+        return Response.json({
+          tiers: ["auto", "select"],
+          selectModels: [{ id: "pro-1", label: "Flagship", creditHint: "3x" }],
+          draining: false,
+        });
+      }
+      return sseResponse([
+        { event: "start", data: { requestId: "r-1", tier: "auto", catalogModelId: "auto-v1", priceVersion: "2026-12" } },
+        { event: "delta", data: { text: "Hello " } },
+        { event: "delta", data: { text: "world" } },
+        { event: "done", data: { requestId: "r-1", stopReason: "end_turn", finishReason: "stop", creditsCharged: 7, outcomeHint: "completed" } },
+      ]);
+    },
+  );
+
+  const caps = await gateway.capabilities();
+  assert.deepEqual(caps.tiers, ["auto", "select"]);
+  assert.equal(caps.selectModels[0]?.id, "pro-1");
+
+  const events = [];
+  for await (const evt of gateway.streamTurn({
+    requestId: "r-1",
+    idempotencyKey: "k-1",
+    runRef: "r-1",
+    spaceId: "sp-1",
+    spaceRef: "sp-1",
+    actorUserId: "u-1",
+    accountRef: "u-1",
+    plan: "business",
+    tier: "auto",
+    taskKind: "doc_chat",
+    maxCreditsBudget: 50,
+    budget: { reservedCredits: 50, maxCredits: 50, pool: "standard" },
+    messages: [{ role: "user", content: "hi" }],
+  })) {
+    events.push(evt);
+  }
+  assert.equal(seenHeaders?.get(XMATRIX_AI_PROTOCOL_HEADER), "2");
+  assert.equal(events.length, 4);
+  assert.equal(events[3].creditsCharged, 7);
+
+  const badReqGateway = createDocAiGateway(
+    { XMATRIX_AI_GATEWAY_URL: "https://gateway.example.test", XMATRIX_AI_SERVICE_TOKEN: "tok" },
+    async () => Response.json({ code: "invalid_payload", message: "bad input" }, { status: 400 }),
+  );
+  await assert.rejects(async () => {
+    for await (const _e of badReqGateway.streamTurn({
+      requestId: "r-2",
+      idempotencyKey: "k-2",
+      runRef: "r-2",
+      spaceId: "sp-1",
+      spaceRef: "sp-1",
+      actorUserId: "u-1",
+      accountRef: "u-1",
+      plan: "business",
+      tier: "auto",
+      taskKind: "doc_chat",
+      maxCreditsBudget: 10,
+      budget: { reservedCredits: 10, maxCredits: 10, pool: "standard" },
+      messages: [{ role: "user", content: "hi" }],
+    })) {
+      // unreachable
+    }
+  }, (err) => err instanceof DocAiGatewayError && err.refundable === true && err.retryable === false);
+});
+
+test("prepareDocAiTurn executes multi-step tool loop, clamps credits, and finalizes ledger", async () => {
+  const finalized = [];
+  const baseLedger = createUnmeteredDocAiLedger();
+  const ledger = {
+    reserve: (input) => baseLedger.reserve(input),
+    async finalize(input) {
+      finalized.push(input);
+      return baseLedger.finalize(input);
+    },
+  };
+
+  let callNum = 0;
+  const gateway = {
+    enabled: true,
+    async capabilities() {
+      return { tiers: ["auto", "select"], selectModels: [], draining: false };
+    },
+    async *streamTurn(req) {
+      callNum += 1;
+      if (callNum === 1) {
+        assert.equal(req.maxCreditsBudget, 40);
+        yield { type: "tool_call", id: "tc-1", name: "page_patch_section", arguments: { pageId: "p-1", sectionId: "intro", baseRevision: 3, body: "## Intro\nUpdated" } };
+        yield { type: "done", requestId: req.requestId, stopReason: "tool_use", finishReason: "tool_use", creditsCharged: 6, outcomeHint: "completed" };
+        return;
+      }
+      assert.equal(req.maxCreditsBudget, 34);
+      yield { type: "delta", text: "Updated the Intro section." };
+      yield { type: "done", requestId: req.requestId, stopReason: "end_turn", finishReason: "stop", creditsCharged: 5, outcomeHint: "completed" };
+    },
+  };
+
+  const prepared = await prepareDocAiTurn({
+    requestId: "req-100",
+    commandId: "cmd-100",
+    spaceId: "sp-1",
+    ownerUserId: "owner-1",
+    actorUserId: "user-1",
+    request: {
+      prompt: "Update Intro",
+      tier: "auto",
+      taskKind: "doc_edit",
+      containerKind: "page",
+      pageId: "p-1",
+      maxCredits: 40,
+      history: [],
+    },
+    gateway,
+    ledger,
+    executeTool: async (name, args) => {
+      assert.equal(name, "page_patch_section");
+      return {
+        ok: true,
+        summary: "Updated section `intro` (r4)",
+        content: JSON.stringify({ ok: true, pageId: args.pageId, revision: 4 }),
+        pageEdit: { pageId: "p-1", sectionId: "intro", revision: 4 },
+      };
+    },
+  });
+
+  const events = [];
+  for await (const evt of prepared.stream()) events.push(evt);
+
+  assert.deepEqual(events.map((e) => e.type), ["start", "tool_start", "tool_result", "delta", "done"]);
+  const done = events.at(-1);
+  assert.equal(done.settledCredits, 11);
+  assert.equal(done.refundedCredits, 29);
+  assert.equal(done.toolCallsCount, 1);
+  assert.deepEqual(done.pageEdits, [{ pageId: "p-1", sectionId: "intro", revision: 4 }]);
+  assert.equal(finalized.length, 1);
+  assert.equal(finalized[0].outcome, "completed");
+  assert.equal(finalized[0].actualCreditsCharged, 11);
+});
+
+test("prepareDocAiTurn refunds full reserve on pre-inference 4xx and retains on ambiguous 5xx", async () => {
+  const outcomes = [];
+  async function runFailureCase(id, err) {
+    const base = createUnmeteredDocAiLedger();
+    const prepared = await prepareDocAiTurn({
+      requestId: `req-${id}`,
+      commandId: `cmd-${id}`,
+      spaceId: "sp-1",
+      ownerUserId: "o-1",
+      actorUserId: "u-1",
+      request: { prompt: "Hi", tier: "auto", taskKind: "doc_chat", maxCredits: 25, history: [] },
+      gateway: {
+        enabled: true,
+        async capabilities() { return { tiers: ["auto"], selectModels: [], draining: false }; },
+        streamTurn: () => ({ [Symbol.asyncIterator]: () => ({ next: () => Promise.reject(err) }) }),
+      },
+      ledger: {
+        reserve: (input) => base.reserve(input),
+        async finalize(input) {
+          outcomes.push(input);
+          return base.finalize(input);
+        },
+      },
+      executeTool: async () => ({ ok: true, summary: "", content: "{}" }),
+    });
+    const evts = [];
+    for await (const evt of prepared.stream()) evts.push(evt);
+    return evts.at(-1);
+  }
+
+  const last4xx = await runFailureCase("4xx", new DocAiGatewayError("bad_request", "Rejected before inference", false, true, 400));
+  assert.equal(last4xx.type, "error");
+  assert.equal(last4xx.settledCredits, 0);
+  assert.equal(last4xx.refundedCredits, 25);
+  assert.equal(outcomes[0].outcome, "failed_refundable");
+
+  const last5xx = await runFailureCase("5xx", new DocAiGatewayError("upstream_timeout", "Timed out mid-flight", true, false, 504));
+  assert.equal(last5xx.type, "error");
+  assert.equal(last5xx.settledCredits, 25);
+  assert.equal(last5xx.refundedCredits, 0);
+  assert.equal(outcomes[1].outcome, "aborted_ambiguous");
+});
+
+test("registerDocAiRoutes surfaces structured 402 before opening SSE and 503 when disabled", async () => {
+  const mockEnv = {
+    XMATRIX_MOCK_AUTH_TOKEN: "mock-secret",
+    XMATRIX_MOCK_AUTH_USER_ID: "u-1",
+    XMATRIX_MOCK_AUTH_EMAIL: "u1@example.test",
+    XMATRIX_MOCK_AUTH_NAME: "User One",
+  };
+  const postTurn = (app) => app.fetch(
+    new Request("https://hub.example.test/api/spaces/sp-1/doc-ai/turns", {
+      method: "POST",
+      headers: { authorization: "Bearer mock-secret", "content-type": "application/json" },
+      body: JSON.stringify({ prompt: "Summarize" }),
+    }),
+    mockEnv,
+  );
+
+  // Disabled deployment returns enabled: false and 503 on turns.
+  const appDisabled = new Hono();
+  registerDocAiRoutes(appDisabled, {
+    createGateway: () => createNoopDocAiGateway(),
+    createLedger: () => createUnmeteredDocAiLedger(),
+    resolveSpaceOwner: async () => "owner-1",
+  });
+  const statusRes = await appDisabled.fetch(
+    new Request("https://hub.example.test/api/spaces/sp-1/doc-ai/status", {
+      headers: { authorization: "Bearer mock-secret" },
+    }),
+    mockEnv,
+  );
+  assert.equal(statusRes.status, 200);
+  assert.equal((await statusRes.json()).enabled, false);
+
+  const disabledTurnRes = await postTurn(appDisabled);
+  assert.equal(disabledTurnRes.status, 503);
+  assert.equal((await disabledTurnRes.json()).code, "doc_ai_not_configured");
+
+  // 402 credit exhaustion returns JSON 402 before any gateway call.
+  let gatewayCalled = false;
+  const appExhausted = new Hono();
+  registerDocAiRoutes(appExhausted, {
+    createGateway: () => ({
+      enabled: true,
+      async capabilities() { return { tiers: ["auto", "select"], selectModels: [], draining: false }; },
+      async *streamTurn() {
+        gatewayCalled = true;
+        yield { type: "delta", text: "never" };
+      },
+    }),
+    createLedger: () => ({
+      async reserve() {
+        throw new DocAiLedgerError("ai_trial_exhausted", 402, "Trial exhausted");
+      },
+      async finalize() {
+        throw new Error("should not finalize");
+      },
+    }),
+    resolveSpaceOwner: async () => "owner-1",
+  });
+  const exhaustedRes = await postTurn(appExhausted);
+  assert.equal(exhaustedRes.status, 402);
+  assert.equal((await exhaustedRes.json()).code, "ai_trial_exhausted");
+  assert.equal(gatewayCalled, false);
+
+  // Fail-closed ledger rejects metered calls when Track B ledger is not registered yet.
+  await assert.rejects(
+    () => createFailClosedDocAiLedger().reserve({
+      requestId: "r",
+      commandId: "c",
+      spaceId: "sp",
+      ownerUserId: "o",
+      actorUserId: "u",
+      tier: "auto",
+      reserveCredits: 10,
+      maxTaskCapCredits: 10,
+    }),
+    (err) => err instanceof DocAiLedgerError && err.status === 503 && err.code === "ai_ledger_not_configured",
+  );
+});

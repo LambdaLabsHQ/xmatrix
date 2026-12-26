@@ -16,7 +16,7 @@ export function readJevSpacePlan(env: Env): (spaceId: string, actorUserId: strin
       applicationName: "xmatrix-hub-jev-admission", ...POSTGRES_AUTHORITY_TIMEOUTS,
     }), postgresAuthorityShardId(env, "billing"));
     const status = await repository.readSpaceBilling({ requestId: crypto.randomUUID(), spaceId, actorUserId });
-    return status.billing.plan === "pro" ? "pro" : "free";
+    return status.billing.plan === "pro" || status.billing.plan === "business" ? "pro" : "free";
   };
 }
 

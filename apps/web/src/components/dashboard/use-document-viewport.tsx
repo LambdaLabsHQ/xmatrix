@@ -400,6 +400,12 @@ export function useDocumentViewport(model: ReturnType<typeof useFlowDocument>) {
   const visibleTimeline = !inPageMargin && !openingHoldActive && !holdOpeningList && hasTimelineContent;
   const visibleTimelineRef = useRef(visibleTimeline);
   visibleTimelineRef.current = visibleTimeline;
+  const canMountOpeningVirtuoso = opening && !openingHoldActive && !holdOpeningList;
+  const canMountOpeningVirtuosoRef = useRef(canMountOpeningVirtuoso);
+  canMountOpeningVirtuosoRef.current = canMountOpeningVirtuoso;
+  const capTailSpacerActiveRef = useRef(capTailSpacerActive);
+  capTailSpacerActiveRef.current = capTailSpacerActive;
+  const bufferedOpeningWheelRef = useRef<{ listKey: string; deltaY: number }>({ listKey: "", deltaY: 0 });
   const onOpeningVisibleRef = useRef(openingFrameVersion?.onVisible);
   onOpeningVisibleRef.current = openingFrameVersion?.onVisible;
   const reportedVisibleVisitRef = useRef<string | null>(null);
@@ -520,6 +526,8 @@ export function useDocumentViewport(model: ReturnType<typeof useFlowDocument>) {
     flushSync(() => setListProgress({ listKey: timelineListKey, step: "settling" }));
   }, [setListProgress, timelineListKey]);
   const handleOpeningSettled = useCallback(() => {
+    const root = timelineScrollRef.current;
+    root?.removeAttribute("data-opening-user-scroll");
     if (rowsLengthRef.current > 0 && !leadingSuppressedTailRef.current && tailDraftHostRef.current && virtuosoTailSlotRef.current) {
       adoptTimelineRowHost(virtuosoTailSlotRef.current, tailDraftHostRef.current);
     }
@@ -529,8 +537,17 @@ export function useDocumentViewport(model: ReturnType<typeof useFlowDocument>) {
       setTailHandedOver(false);
       setOpeningMeasure(null);
     });
-    const root = timelineScrollRef.current;
-    if (focusIndex !== null && root && !jumpAwaitsOpeningRef.current) {
+    const buffered = bufferedOpeningWheelRef.current;
+    bufferedOpeningWheelRef.current = { listKey: timelineListKey, deltaY: 0 };
+    if (root && buffered.listKey === timelineListKey && buffered.deltaY !== 0 && !capTailSpacerActiveRef.current) {
+      const maxDelta = Math.max(240, root.clientHeight || 800);
+      const clampedDelta = Math.max(-maxDelta, Math.min(maxDelta, buffered.deltaY));
+      const maxScroll = Math.max(0, root.scrollHeight - root.clientHeight);
+      root.scrollTop = Math.max(0, Math.min(maxScroll, root.scrollTop + clampedDelta));
+      lastObservedTimelineScrollTopRef.current = root.scrollTop;
+      wasNearBottomRef.current = isTimelineNearBottom(root);
+      callbacks.onScrollPositionChange(wasNearBottomRef.current, root.scrollTop);
+    } else if (focusIndex !== null && root && !jumpAwaitsOpeningRef.current) {
       callbacks.onScrollPositionChange(isTimelineNearBottom(root), root.scrollTop);
     }
     if (!jumpAwaitsOpeningRef.current) return;
@@ -557,19 +574,23 @@ export function useDocumentViewport(model: ReturnType<typeof useFlowDocument>) {
   }, [openingDecisionRef, setListProgress, hasTimelineContent, listProgress, openingHostPool]);
 
   useEffect(() => {
-    if (!opening || openingHoldActive || openingVirtuosoReadyKey === timelineListKey) return;
+    if (!canMountOpeningVirtuoso || openingVirtuosoReadyKey === timelineListKey) return;
     let timer: number | null = null;
     const cancel = scheduleAfterFrames(1, () => {
       timer = window.setTimeout(() => {
         timer = null;
-        if (visibleTimelineRef.current) startTransition(() => setOpeningVirtuosoReadyKey(timelineListKey));
+        if (canMountOpeningVirtuosoRef.current) setOpeningVirtuosoReadyKey(timelineListKey);
       }, 0);
     });
     return () => {
       cancel();
       if (timer !== null) window.clearTimeout(timer);
     };
-  }, [setOpeningVirtuosoReadyKey, opening, openingHoldActive, openingVirtuosoReadyKey, timelineListKey]);
+  }, [canMountOpeningVirtuoso, openingVirtuosoReadyKey, setOpeningVirtuosoReadyKey, timelineListKey]);
+
+  useLayoutEffect(() => {
+    if (!opening) timelineScrollRef.current?.removeAttribute("data-opening-user-scroll");
+  }, [opening, timelineScrollRef]);
 
   useLayoutEffect(() => {
     if (leadingSuppressedTail && rows.length === 0 && !provisional && !hasOlderMessages) {
@@ -610,6 +631,8 @@ export function useDocumentViewport(model: ReturnType<typeof useFlowDocument>) {
     if (openingRevealedListKeyRef.current !== openingVisitKey) openingRevealedListKeyRef.current = null;
     openingInitialCountRef.current = null;
     openingFillRef.current = createOpeningFillState(timelineListKey);
+    bufferedOpeningWheelRef.current = { listKey: timelineListKey, deltaY: 0 };
+    timelineScrollRef.current?.removeAttribute("data-opening-user-scroll");
     setOpeningMinRowCount((prev) => (prev.count === 0 ? prev : { listKey: timelineListKey, count: 0 }));
     setOpeningFillHold((prev) => (!prev.holding ? prev : { listKey: timelineListKey, holding: false }));
     setCapTailSpacer((prev) => (prev.heightPx === 0 && !prev.ready && !prev.active ? prev : {
@@ -630,7 +653,7 @@ export function useDocumentViewport(model: ReturnType<typeof useFlowDocument>) {
       cancelPrependSettle();
       cancelAutoFillPin();
     };
-  }, [postPrependWaitForUpwardGestureRef, setOpeningFillHold, setOpeningMeasure, stableFoldKeyRef, timelineUserGestureRef, cancelAutoFillPin, cancelPrependSettle, channel?.id, openingVisitKey, readingAnchor, timelineListKey]);
+  }, [postPrependWaitForUpwardGestureRef, setOpeningFillHold, setOpeningMeasure, stableFoldKeyRef, timelineScrollRef, timelineUserGestureRef, cancelAutoFillPin, cancelPrependSettle, channel?.id, openingVisitKey, readingAnchor, timelineListKey]);
 
   useLayoutEffect(() => {
     readingAnchor.setReadingMode(!tailMounted && rows.length > 0);
@@ -918,12 +941,38 @@ export function useDocumentViewport(model: ReturnType<typeof useFlowDocument>) {
     callbacks.onScrollGesture();
     if (timelineScrollRoot && timelineScrollRoot.scrollTop <= olderPrefetchThresholdPx) requestOlderHistoryIfEligible();
   });
-  const handleTimelineScrollStart = useStableCallback(() => {
-    clearPointerDownEditIntent(timelineScrollRef.current?.ownerDocument);
-    if (settling && !capTailSpacerActive) handleOpeningSettled();
+  const handleTimelineScrollStart = useStableCallback((wheelDeltaY?: number) => {
+    const root = timelineScrollRef.current;
+    clearPointerDownEditIntent(root?.ownerDocument);
+    if (!opening || capTailSpacerActive) return;
+    if (root) {
+      root.setAttribute("data-opening-user-scroll", "");
+      if (
+        typeof wheelDeltaY === "number"
+        && Number.isFinite(wheelDeltaY)
+        && wheelDeltaY !== 0
+        && !root.querySelector("[data-testid='virtuoso-item-list']")
+      ) {
+        const cur = bufferedOpeningWheelRef.current.listKey === timelineListKey ? bufferedOpeningWheelRef.current.deltaY : 0;
+        bufferedOpeningWheelRef.current = { listKey: timelineListKey, deltaY: cur + wheelDeltaY };
+      }
+    }
+    if (canMountOpeningVirtuoso && openingVirtuosoReadyKey !== timelineListKey) {
+      setOpeningVirtuosoReadyKey(timelineListKey);
+    }
+    if (settling) handleOpeningSettled();
   });
   const handleTimelineKeyDown = useStableCallback((event: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (event.key === "ArrowUp" || event.key === "PageUp" || event.key === "Home") {
+    if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
+    if (
+      event.target instanceof Element
+      && event.target.closest("input, textarea, select, [contenteditable='true'], [role='textbox']")
+    ) return;
+    if (
+      event.key === "ArrowUp" || event.key === "ArrowDown"
+      || event.key === "PageUp" || event.key === "PageDown"
+      || event.key === "Home" || event.key === "End" || event.key === " "
+    ) {
       handleTimelineScrollGesture();
       handleTimelineScrollStart();
     }

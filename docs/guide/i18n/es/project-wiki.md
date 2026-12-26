@@ -13,7 +13,7 @@ Para un proyecto de código abierto, empieza por el próximo lanzamiento: qué e
 
 Necesitas un equipo con Claude Code o Codex instalado y con sesión iniciada, además de una cuenta en xMatrix. Los agentes usan tu cuenta existente de esa herramienta y se ejecutan en tu equipo; mantenlo conectado mientras trabajan. La aplicación web es el lugar donde conversas y lees las Páginas.
 
-Sigue [Instalar e iniciar sesión](index.md#install) si todavía no has conectado este equipo. Abre tu Space en la [aplicación web](https://xmatrix.page/app).
+Sigue [Instalar e iniciar sesión](index.md#instalar) si todavía no has conectado este equipo. Abre tu Space en la [aplicación web](https://xmatrix.page/app).
 
 ## Asigna una carpeta al agente
 

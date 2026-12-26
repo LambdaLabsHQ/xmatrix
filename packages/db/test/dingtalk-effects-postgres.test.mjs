@@ -83,7 +83,7 @@ integration('DingTalk changed relation/features and foreign physical placement f
 
 integration('DingTalk append late cancellation rolls back new writes and rejects actual replay early return',async()=>effectFixture(async f=>{
   const controller=new AbortController(),cap=await f.cap('channel',controller.signal),input=await f.appendInput(cap);
-  const pause=pauseQuery(f.database,'message_append_publish_unmetered_v4',()=>controller.abort());
+  const pause=pauseQuery(f.database,'message_append_publish_unmetered_v5',()=>controller.abort());
   const pending=new PostgresMessageRepository(pause.database).append(input,cap);
   const rejection=assert.rejects(pending,denied);
   await pause.waiting;pause.release();await rejection;

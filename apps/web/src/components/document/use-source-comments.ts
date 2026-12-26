@@ -5,6 +5,7 @@ import {
   type ChannelDocumentCommentView, type CrossSourceCommentSpan,
 } from "@xmatrix/protocol";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
+import { useReaderLocale } from "@/lib/onboarding-locale";
 import { xmatrixApiRequest } from "@/lib/query/api-client";
 import { isChannelRevokedOrMissingError } from "@/components/dashboard/use-channel-catalog-paging";
 import { subscribeSpaceLiveEvents } from "../voice/space-live-events";
@@ -108,6 +109,7 @@ export function useSourceComments(
   channelId: string | undefined, token: string | null, messages: ReadonlyMap<string, TimelineItem>,
   base: Threads, root: HTMLElement | null, contentRevision?: number | null,
 ) {
+  const readerLocale = useReaderLocale();
   const scope = useMemo(() => channelId && token ? { channelId, token } : null, [channelId, token]);
   const [snapshot, setSnapshot] = useState<{
     scope: typeof scope; generation: number; comments: readonly ChannelDocumentCommentView[];
@@ -160,7 +162,7 @@ export function useSourceComments(
     return () => controller.abort();
   }, [scope, generation, contentRevision]);
   const inlineComments = useMemo(() => scope && snapshot.scope === scope
-    ? projectDocumentComments(base, messages, comments) : base, [scope, snapshot.scope, base, messages, comments]);
+    ? projectDocumentComments(base, messages, comments, readerLocale) : base, [scope, snapshot.scope, base, messages, comments, readerLocale]);
   useSourceHighlights(root, messages, inlineComments);
   return { inlineComments, refreshSourceComments };
 }

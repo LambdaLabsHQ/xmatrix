@@ -36,6 +36,38 @@ export function turn_retry_is_active(state: MoonBit.Int): MoonBit.Bool;
 
 export function turn_retry_delay_ms(used: MoonBit.Int): MoonBit.Int64;
 
+export function ai_dual_pool_finalize_plan(from_trial: MoonBit.Int,
+                                           from_included: MoonBit.Int,
+                                           from_monthly_pack: MoonBit.Int,
+                                           from_permanent_pack: MoonBit.Int,
+                                           actual_credits_charged: MoonBit.Int,
+                                           outcome_code: MoonBit.Int,
+                                           same_utc_month: MoonBit.Bool): any;
+
+export function ai_dual_pool_reserve_plan(is_business: MoonBit.Bool,
+                                          tier_is_select: MoonBit.Bool,
+                                          reserve_credits: MoonBit.Int,
+                                          max_task_cap: MoonBit.Int,
+                                          trial_remaining: MoonBit.Int,
+                                          included_remaining: MoonBit.Int,
+                                          monthly_pack_remaining: MoonBit.Int,
+                                          permanent_pack_remaining: MoonBit.Int): any;
+
+export function ai_dual_pool_snapshot(is_business: MoonBit.Bool,
+                                      seats: MoonBit.Int,
+                                      standard_per_seat: MoonBit.Int,
+                                      select_per_seat: MoonBit.Int,
+                                      stored_period_ym: MoonBit.Int,
+                                      current_period_ym: MoonBit.Int,
+                                      stored_standard_used: MoonBit.Int,
+                                      stored_select_used: MoonBit.Int,
+                                      stored_monthly_pack_balance: MoonBit.Int,
+                                      stored_monthly_pack_used: MoonBit.Int,
+                                      permanent_pack_balance: MoonBit.Int,
+                                      stored_permanent_pack_used: MoonBit.Int,
+                                      trial_limit: MoonBit.Int,
+                                      trial_used: MoonBit.Int): any;
+
 export function attention_live_frame_target_mode(has_structural_target: MoonBit.Bool,
                                                  has_working_presence_block: MoonBit.Bool,
                                                  has_attention_anchor: MoonBit.Bool,
@@ -115,6 +147,20 @@ export function tombstone_mutation_gate(is_original_author: MoonBit.Bool,
                                         is_collaboratively_editable: MoonBit.Bool,
                                         actor_is_user: MoonBit.Bool,
                                         revisions_flag_enabled: MoonBit.Bool): any;
+
+export function billing_prorate_seat_change(old_seats: MoonBit.Int,
+                                            new_seats: MoonBit.Int,
+                                            remaining_permille: MoonBit.Int,
+                                            prior_included_withheld: MoonBit.Int,
+                                            prior_grace_withheld: MoonBit.Int,
+                                            credits_per_seat: MoonBit.Int,
+                                            grace_per_seat: MoonBit.Int): any;
+
+export function billing_effective_seat_allowance(seats: MoonBit.Int,
+                                                 credits_per_seat: MoonBit.Int,
+                                                 grace_per_seat: MoonBit.Int,
+                                                 included_withheld: MoonBit.Int,
+                                                 grace_withheld: MoonBit.Int): any;
 
 export function block_resolve_reply_intent(has_edit: MoonBit.Bool,
                                            has_coalesced: MoonBit.Bool,
@@ -880,6 +926,14 @@ export function eval_trace_monoid_fold(a_duration_ms: MoonBit.Int64,
                                        b_turns: MoonBit.Int,
                                        b_added: MoonBit.Int,
                                        b_removed: MoonBit.Int): any;
+
+export function free_usage_attribution_split(account_used: MoonBit.Int,
+                                             space_itemized_used: MoonBit.Int): any;
+
+export function free_allowance_snapshot(stored_period_ym: MoonBit.Int,
+                                        current_period_ym: MoonBit.Int,
+                                        stored_used: MoonBit.Int,
+                                        monthly_limit: MoonBit.Int): any;
 
 export function gh_workflow_is_terminal(status: MoonBit.Int,
                                         same_key: MoonBit.Bool): MoonBit.Bool;

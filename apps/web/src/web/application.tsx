@@ -47,9 +47,9 @@ const Join = lazy(() => import("@/app/(en)/spaces/join/[spaceId]/join-client")
   .then(({ SpaceJoinClient }) => ({ default: SpaceJoinClient })));
 
 const root = createRootRoute({
-  errorComponent: ({ error, reset }) => {
+  errorComponent: ({ error, info, reset }) => {
     if (typeof document !== "undefined") document.getElementById("startup-frame")?.remove();
-    return <AppFailureScreen error={error instanceof Error ? error : new Error(String(error))} reset={reset} />;
+    return <AppFailureScreen error={error instanceof Error ? error : new Error(String(error))} info={info} reset={reset} />;
   },
 });
 const screens = {

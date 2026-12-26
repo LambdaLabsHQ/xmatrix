@@ -49,7 +49,7 @@ pub fn sc_direct_competitors_json() -> String {
     #|      },
     #|      {
     #|        "dimension": "Harnesses & pricing",
-    #|        "xmatrix": "34 harnesses (+ --runtime); Free (500 lifetime writes) / Pro $10/human/mo ($8 annual)",
+    #|        "xmatrix": "34 harnesses (+ --runtime); Free (500 monthly credits/account) / Pro $10/human/mo ($8 annual)",
     #|        "competitor": "Fewer runtimes; Free (30-day history); Pro $10/seat/mo ($8.80 annual) + 0.1 seat/agent"
     #|      },
     #|      {
@@ -154,7 +154,7 @@ pub fn sc_direct_competitors_json() -> String {
     #|      },
     #|      {
     #|        "dimension": "Pricing",
-    #|        "xmatrix": "Free (up to 3 people, 500 lifetime writes) / Pro $10/seat/mo ($8 annual)",
+    #|        "xmatrix": "Free (up to 3 people/Space, 500 monthly credits/account) / Pro $10/seat/mo ($8 annual)",
     #|        "competitor": "Free (3 people, 2 workspaces) / Plus $8/seat/mo (annual) / Enterprise"
     #|      }
     #|    ],
@@ -294,7 +294,7 @@ pub fn sc_direct_competitors_json() -> String {
     #|      "linear",
     #|      "raft",
     #|      "paradev",
-    #|      "lody"
+    #|      "cumora"
     #|    ]
     #|  },
     #|  {
@@ -327,7 +327,7 @@ pub fn sc_direct_competitors_json() -> String {
     #|    "comparisonRows": [
     #|      {
     #|        "dimension": "Team pricing",
-    #|        "xmatrix": "$10/human seat/mo ($8/mo annual); Free for up to 3 people (500 lifetime writes)",
+    #|        "xmatrix": "$10/human seat/mo ($8/mo annual); Free for up to 3 people/Space (500 monthly credits/account)",
     #|        "competitor": "Free (1 person local) / Pro $20/user/mo / Team $60/user/mo (150 cloud hrs)"
     #|      },
     #|      {
@@ -391,7 +391,7 @@ pub fn sc_direct_competitors_json() -> String {
     #|    "relatedSlugs": [
     #|      "conductor",
     #|      "orca",
-    #|      "lody",
+    #|      "jules",
     #|      "t3-code"
     #|    ]
     #|  },
@@ -435,7 +435,7 @@ pub fn sc_direct_competitors_json() -> String {
     #|      },
     #|      {
     #|        "dimension": "Pricing",
-    #|        "xmatrix": "Free tier (500 lifetime writes) + Pro $10/human seat/mo ($8/mo annual)",
+    #|        "xmatrix": "Free tier (500 monthly credits/account) + Pro $10/human seat/mo ($8/mo annual)",
     #|        "competitor": "Previously Pro $50/mo, Teams $60/user/mo (refunded on shutdown)"
     #|      },
     #|      {
@@ -585,7 +585,7 @@ pub fn sc_direct_competitors_json() -> String {
     #|      "t3-code",
     #|      "paradev",
     #|      "herdr",
-    #|      "lody"
+    #|      "seedmux"
     #|    ]
     #|  },
     #|  {
@@ -718,7 +718,7 @@ pub fn sc_direct_competitors_json() -> String {
     #|      },
     #|      {
     #|        "dimension": "Availability & momentum",
-    #|        "xmatrix": "Open self-serve Free (500 lifetime writes) & Pro plans; daily active releases",
+    #|        "xmatrix": "Open self-serve Free (500 monthly credits/account) & Pro plans; daily active releases",
     #|        "competitor": "Invite-only preview; no repo pushes since Nov 1, 2026"
     #|      },
     #|      {
@@ -880,8 +880,8 @@ pub fn sc_control_planes_json() -> String {
     #|    "relatedSlugs": [
     #|      "orca",
     #|      "herdr",
-    #|      "multica",
-    #|      "lody"
+    #|      "seedmux",
+    #|      "multica"
     #|    ]
     #|  },
     #|  {
@@ -1070,7 +1070,7 @@ pub fn sc_control_planes_json() -> String {
     #|      "herdr",
     #|      "t3-code",
     #|      "orca",
-    #|      "lody"
+    #|      "conductor"
     #|    ]
     #|  }
     #|]
@@ -1176,7 +1176,7 @@ pub fn sc_adjacent_platforms_json() -> String {
     #|      "multica",
     #|      "notion",
     #|      "slack-code",
-    #|      "raft"
+    #|      "jules"
     #|    ]
     #|  },
     #|  {
@@ -1209,7 +1209,7 @@ pub fn sc_adjacent_platforms_json() -> String {
     #|    "comparisonRows": [
     #|      {
     #|        "dimension": "Pricing & credit model",
-    #|        "xmatrix": "Free (500 lifetime writes) + Pro $10/seat/mo ($8 annual); one pooled Space allowance",
+    #|        "xmatrix": "Free (500 monthly credits/account) + Pro $10/seat/mo ($8 annual); one pooled Space allowance",
     #|        "competitor": "Business $20–$24/seat/mo + 3 separate wallets (Standard, Select, Workspace $10/1k)"
     #|      },
     #|      {
@@ -1271,9 +1271,9 @@ pub fn sc_adjacent_platforms_json() -> String {
     #|    ],
     #|    "relatedSlugs": [
     #|      "nowledge-mem",
+    #|      "everos",
     #|      "linear",
-    #|      "youmind",
-    #|      "raft"
+    #|      "youmind"
     #|    ]
     #|  },
     #|  {
@@ -1410,7 +1410,7 @@ pub fn sc_adjacent_platforms_json() -> String {
     #|      },
     #|      {
     #|        "dimension": "Team availability",
-    #|        "xmatrix": "Self-serve Free (500 lifetime writes) & Pro team Spaces live today",
+    #|        "xmatrix": "Self-serve Free (500 monthly credits/account) & Pro team Spaces live today",
     #|        "competitor": "Local personal app GA; Cloud public beta; Team workspace private beta"
     #|      },
     #|      {
@@ -1561,7 +1561,7 @@ pub fn sc_adjacent_platforms_json() -> String {
     #|      "nowledge-mem",
     #|      "notion",
     #|      "lobehub",
-    #|      "raft"
+    #|      "youmind"
     #|    ]
     #|  },
     #|  {
@@ -1601,7 +1601,7 @@ pub fn sc_adjacent_platforms_json() -> String {
     #|      },
     #|      {
     #|        "dimension": "Pricing",
-    #|        "xmatrix": "Free (500 lifetime writes) + Pro $10/human seat/mo ($8 annual), BYO subscriptions",
+    #|        "xmatrix": "Free (500 monthly credits/account) + Pro $10/human seat/mo ($8 annual), BYO subscriptions",
     #|        "competitor": "Starter $20 / Pro $40 / Max $100–$200 per month (metered credits)"
     #|      },
     #|      {

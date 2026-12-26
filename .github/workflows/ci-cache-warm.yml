@@ -149,21 +149,41 @@ jobs:
             packages/db/dist
           key: hub-workspace-dist-${{ hashFiles('pnpm-lock.yaml', 'tsconfig.base.json', 'packages/core-mbt/**', 'packages/protocol/src/**', 'packages/protocol/tsconfig*.json', 'packages/billing/src/**', 'packages/billing/tsconfig*.json', 'packages/db/src/**', 'packages/db/tsconfig*.json') }}
 
-      # Only the default branch publishes tokens, after the CPU-sensitive
-      # tests finish. Restore the last seed so only changed files need lexing.
-      - name: Cache duplicate scan tokens
+      # Only the default branch publishes static-check caches (duplicate scan
+      # tokens, SHA-256 verified Knip parse cache, and per-file AST pass caches),
+      # after the CPU-sensitive tests finish.
+      - name: Cache duplicate scan tokens and static check caches
         id: duplicate-tokens
         if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
         uses: actions/cache@v6
         with:
-          path: ~/.cache/xmatrix/duplicate-tokens/tokens.bin
+          path: ~/.cache/xmatrix/duplicate-tokens
           key: duplicate-tokens-${{ runner.os }}-${{ github.sha }}
           restore-keys: duplicate-tokens-${{ runner.os }}-
-      - name: Warm duplicate scan tokens
+      - name: Warm duplicate scan tokens and static check caches
         if: steps.duplicate-tokens.outcome == 'success' && steps.duplicate-tokens.outputs.cache-hit != 'true'
+        shell: bash
         env:
           XMATRIX_JSCPD_CACHE_DIR: ~/.cache/xmatrix/duplicate-tokens
-        run: node scripts/check-duplicates.mjs
+          XMATRIX_STATIC_CACHE_DIR: ~/.cache/xmatrix/duplicate-tokens
+        run: |
+          set -euo pipefail
+          pids=()
+          for script in \
+            scripts/check-duplicates.mjs \
+            scripts/check-reachability.mjs \
+            scripts/check-unused-imports.mjs \
+            scripts/check-problem-surface.mjs \
+            scripts/check-module-boundaries.mjs \
+            scripts/check-db-sql-schema.mjs; do
+            node "$script" &
+            pids+=("$!")
+          done
+          status=0
+          for pid in "${pids[@]}"; do
+            if ! wait "$pid"; then status=1; fi
+          done
+          exit "$status"
 
   # Fast-tier Web splits Turbo by non-prefix scopes (`product`, `web-check`,
   # `web-unit`). Warm each on `beta` so PR jobs do not cold-run `check:ci` /
@@ -302,7 +322,9 @@ jobs:
         if: success() && steps.rust-kache.outputs.rust-toolchain-cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
-          path: ~/.rustup/toolchains/1.96.0-*
+          path: |
+            ~/.rustup/toolchains/1.96.0-*
+            ~/.local/accelerator-ci/kache/v2.5.1
           key: ${{ steps.rust-kache.outputs.rust-toolchain-cache-key }}
 
   # Keeps `beta`'s `turbo-Linux-hub-*`, `hub-typecheck-cache-*`, `pg17-seeded-*`,

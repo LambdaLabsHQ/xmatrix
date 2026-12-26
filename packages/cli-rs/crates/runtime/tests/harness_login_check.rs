@@ -16,11 +16,18 @@ fn check_only_runs_version_and_read_only_status_commands() {
             ("omp", "unknown"),
             ("commandcode", "signed_in"),
             ("openclaw", "unknown"),
+            ("opencode", "signed_in"),
         ] {
             let result = runtime
                 .block_on(xmatrix_cli_runtime::apply_local(id, "check"))
                 .unwrap();
             assert_eq!(result["item"]["login"], login, "{id}");
+            if id == "opencode" {
+                assert_eq!(
+                    result["item"]["modelIds"],
+                    serde_json::json!(["opencode-go/deepseek-v4.1-flash"])
+                );
+            }
             assert!(!result.to_string().contains("private-marker"));
         }
         return;
@@ -34,6 +41,7 @@ fn check_only_runs_version_and_read_only_status_commands() {
         "omp",
         "command-code",
         "openclaw",
+        "opencode",
     ] {
         let path = dir.join(name);
         std::fs::write(
@@ -41,11 +49,21 @@ fn check_only_runs_version_and_read_only_status_commands() {
             r#"#!/bin/sh
 echo "${0##*/} $*" >> "$HOME/calls"
 case "$*" in
-  --version) echo "1.0.0" ;;
+  --version)
+    if [ "${0##*/}" = "opencode" ]; then echo "opencode v2.6.7"; else echo "1.0.0"; fi
+    ;;
   "auth status") echo "Not authenticated"; exit 1 ;;
   "login status") echo "Logged in using Trae" >&2 ;;
   "usage accounts --json") echo '{"accounts":[]}' ;;
   "status --json") echo '{"authenticated":true,"account":"private-marker"}' ;;
+  "models --standalone")
+    test "$OPENCODE_FILEWATCHER_DISABLE" = "1" || exit 2
+    echo "opencode-go/deepseek-v4.1-flash"
+    ;;
+  "auth list --standalone")
+    test "$OPENCODE_FILEWATCHER_DISABLE" = "1" || exit 2
+    echo "OpenCode  Default  stored"
+    ;;
   *) exit 1 ;;
 esac
 "#,
@@ -76,6 +94,9 @@ esac
             "command-code status --json",
             "openclaw --version",
             "openclaw models status --json --check",
+            "opencode --version",
+            "opencode models --standalone",
+            "opencode auth list --standalone",
         ]
     );
 }

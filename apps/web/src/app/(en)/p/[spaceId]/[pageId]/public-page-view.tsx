@@ -19,6 +19,7 @@ import {
   publicPageSummary,
   type PublicPagePresent,
 } from "@/lib/pages/public-page";
+import { localizedPath } from "@/lib/site-locales";
 import { appHref, publicSiteUrl, shareSiteUrl } from "@/lib/site-url";
 import { PublicInteractiveArticleBody, PublicMarkdownPre } from "./public-interactive-blocks";
 import {
@@ -197,7 +198,7 @@ export function PublicPageDocument({ page, present, live, signedIn = false, kind
               className="rounded-full px-2.5 py-1 text-[13px] font-medium text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground"
             />
           )}
-          <BrandMark href={publicSiteUrl.origin} className={PUBLIC_PAGE_BRAND_CLASS} iconClassName="size-6"
+          <BrandMark href={new URL(localizedPath(locale, "/"), publicSiteUrl).href} className={PUBLIC_PAGE_BRAND_CLASS} iconClassName="size-6"
             iconSrc="/brand/xmatrix-icon-transparent-128.png" wordmarkClassName="text-[15px]" />
         </div>
       </header>
@@ -217,6 +218,9 @@ export function PublicPageDocument({ page, present, live, signedIn = false, kind
         <PublicInteractiveArticleBody
           kind={kind}
           publicId={page.publicId}
+          pageId={page.pageId}
+          spaceId={spaceId}
+          openToJoin={page.openToJoin}
           title={title}
           body={page.body}
           canonicalUrl={canonicalUrl}
@@ -279,7 +283,7 @@ export function PublicPageDocument({ page, present, live, signedIn = false, kind
           </Link>
         ) : null}
       </main>
-      {!signedIn && (
+      {Boolean(page.publicId) && (
         <PublicPageInteractiveChrome canonicalUrl={canonicalUrl} title={title} locale={locale} />
       )}
       <PublicPageOutline body={page.body} />

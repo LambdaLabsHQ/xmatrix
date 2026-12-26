@@ -278,12 +278,12 @@ jobs:
           # `test-pass-cache` so stamped manifests never overwrite beta's cache.
           restore-test-pass-cache: ${{ needs.changes.outputs.tier == 'fast' || (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && inputs.ref == '') }}
           test-pass-lookup-only: ${{ needs.changes.outputs.tier != 'fast' }}
-      - name: Restore duplicate scan tokens
+      - name: Restore duplicate scan tokens and static check caches
         id: duplicate-tokens
         if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && matrix.partitions == 'duplicates' && needs.changes.outputs.tier == 'fast' && inputs.ref == ''
         uses: actions/cache/restore@v6
         with:
-          path: ~/.cache/xmatrix/duplicate-tokens/tokens.bin
+          path: ~/.cache/xmatrix/duplicate-tokens
           key: duplicate-tokens-${{ runner.os }}-${{ github.sha }}
           restore-keys: duplicate-tokens-${{ runner.os }}-
       - name: Run shared Node checks
@@ -291,6 +291,8 @@ jobs:
         env:
           XMATRIX_JSCPD_CACHE_DIR: ${{ steps.duplicate-tokens.outputs.cache-matched-key != '' && '~/.cache/xmatrix/duplicate-tokens' || '' }}
           XMATRIX_JSCPD_CACHE_READ_ONLY: ${{ matrix.partitions == 'duplicates' && '1' || '' }}
+          XMATRIX_STATIC_CACHE_DIR: ${{ steps.duplicate-tokens.outputs.cache-matched-key != '' && '~/.cache/xmatrix/duplicate-tokens' || '' }}
+          XMATRIX_STATIC_CACHE_READ_ONLY: ${{ matrix.partitions == 'duplicates' && '1' || '' }}
           XMATRIX_TEST_CONTENT_CACHE_DIR: ${{ runner.environment == 'github-hosted' && (needs.changes.outputs.tier == 'fast' || (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && inputs.ref == '')) && contains(matrix.partitions, 'node-checks') && '~/.cache/xmatrix/test-pass-cache' || '' }}
           XMATRIX_TEST_CONTENT_CACHE_MODE: ${{ needs.changes.outputs.tier == 'fast' && 'read-write' || 'write-only' }}
         run: node scripts/ci.mjs ${{ matrix.partitions }}
@@ -534,7 +536,6 @@ jobs:
           partition: ${{ matrix.partition }}
           save-test-pass-cache: ${{ (needs.changes.outputs.tier == 'fast' || (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && inputs.ref == '')) && matrix.postgres }}
           test-pass-cache-hit: ${{ steps.hub-caches.outputs.test-pass-cache-hit }}
-          timing-history-cache-hit: ${{ steps.hub-caches.outputs.timing-history-cache-hit }}
           save-pg-seed: ${{ matrix.partition == 'hub-files' }}
           pg-seed-cache-hit: ${{ steps.hub-caches.outputs.pg-seed-cache-hit }}
           save-turbo: ${{ matrix.partition == 'hub-typecheck' }}

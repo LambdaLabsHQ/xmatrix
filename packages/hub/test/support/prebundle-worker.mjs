@@ -53,12 +53,29 @@ async function pretranspileHubSources({
   outDir,
   includeHubSrc = true,
   includeBillingOfficialSrc = true,
+  includeCoreMbtAndBilling = false,
+  coreMbtDistDir = "",
+  billingDistDir = "",
 }) {
   const packagesDir = path.resolve(hubDir, "..");
   mkdirSync(outDir, { recursive: true });
   writeFileSync(path.join(outDir, "package.json"), '{"type":"module"}\n', "utf8");
   const withSourceMap = Boolean(process.env.NODE_V8_COVERAGE);
   const esbuild = loadHubEsbuild(hubDir);
+  const coreMbtBillingPromise = includeCoreMbtAndBilling
+    ? Promise.all([
+        pretranspileDirectory(esbuild, {
+          srcRoot: path.join(packagesDir, "core-mbt", "src"),
+          outDir: coreMbtDistDir || path.join(packagesDir, "core-mbt", "dist"),
+          withSourceMap,
+        }),
+        pretranspileDirectory(esbuild, {
+          srcRoot: path.join(packagesDir, "billing", "src"),
+          outDir: billingDistDir || path.join(packagesDir, "billing", "dist"),
+          withSourceMap,
+        }),
+      ]).then(() => true)
+    : Promise.resolve(false);
   const [hubSrc, dbSrc, protocolSrc, billingOfficialSrc] = await Promise.all([
     includeHubSrc
       ? pretranspileDirectory(esbuild, {
@@ -84,8 +101,9 @@ async function pretranspileHubSources({
           withSourceMap,
         })
       : Promise.resolve(""),
+    coreMbtBillingPromise,
   ]);
-  return { hubSrc, dbSrc, protocolSrc, billingOfficialSrc };
+  return { hubSrc, dbSrc, protocolSrc, billingOfficialSrc, coreMbtBillingReady: coreMbtBillingPromise };
 }
 
 async function buildInProcessNodeBundle({ hubDir, entrypoint, decisionModel, protocolAliases, outFile }) {
@@ -121,6 +139,7 @@ function runWranglerDryRun({ hubDir, configPath, outDir, entrypoint }) {
         configPath,
         "--dry-run",
         "--minify",
+        "--upload-source-maps=false",
         "--outdir",
         outDir,
         entrypoint,
@@ -166,6 +185,9 @@ export async function prebundleHubTestWorkers({
   includeInproc = includeWorkers,
   includeHubSrc = true,
   includeBillingOfficialSrc = true,
+  includeCoreMbtAndBilling = false,
+  coreMbtDistDir = "",
+  billingDistDir = "",
   prepareWorkers = null,
   logScope = "hub-tests",
 }) {
@@ -179,6 +201,9 @@ export async function prebundleHubTestWorkers({
       outDir: transpiledOutDir,
       includeHubSrc,
       includeBillingOfficialSrc,
+      includeCoreMbtAndBilling,
+      coreMbtDistDir,
+      billingDistDir,
     });
 
     if (!includeWorkerd && !includeInproc) {
@@ -192,6 +217,7 @@ export async function prebundleHubTestWorkers({
         ...(transpiled.dbSrc ? ["db"] : []),
         ...(transpiled.protocolSrc ? ["protocol"] : []),
         ...(transpiled.billingOfficialSrc ? ["billing-official"] : []),
+        ...(includeCoreMbtAndBilling ? ["core-mbt", "billing"] : []),
       ].join(" + ");
       console.log(`[${logScope}] pretranspiled ${targets} sources in ${seconds}s`);
       return {
@@ -219,6 +245,7 @@ export async function prebundleHubTestWorkers({
     const inprocEntry = path.join(rootDir, "inproc", "index-scoped-authority-test.mjs");
 
     const buildWorkersPromise = (async () => {
+      if (includeCoreMbtAndBilling) await transpilePromise;
       if (prepareWorkers) await prepareWorkers();
       let pgConfig = "";
       let pgEntry = "";

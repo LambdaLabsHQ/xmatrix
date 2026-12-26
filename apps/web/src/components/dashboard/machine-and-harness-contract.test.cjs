@@ -578,3 +578,31 @@ test("the first-Space checkmark waits for this account's own online desktop", ()
   assert.equal(status([online], { client: "web" }), null);
   assert.deepEqual(status([online]), { connected: true, label: "Office" });
 });
+
+test("anchored tip bridge geometry accepts only the corridor between anchor and tip", () => {
+  const { hasVisibleTipRect, isPointInTipBridge } = require("./anchored-tip-geometry.ts");
+  const anchor = { left: 100, right: 200, top: 20, bottom: 40 };
+  const tipBelow = { left: 60, right: 240, top: 46, bottom: 100 };
+  const tipAbove = { left: 60, right: 240, top: 0, bottom: 14 };
+
+  assert.equal(hasVisibleTipRect(anchor), true);
+  assert.equal(hasVisibleTipRect({ left: 10, right: 10, top: 0, bottom: 20 }), false);
+  assert.equal(hasVisibleTipRect({ left: 0, right: 20, top: 5, bottom: 5 }), false);
+
+  // Gap below anchor
+  assert.equal(isPointInTipBridge({ x: 150, y: 43 }, anchor, tipBelow), true);
+  assert.equal(isPointInTipBridge({ x: 70, y: 44 }, anchor, tipBelow), true);
+  // Departures above, left, right, or below tip are outside the bridge
+  assert.equal(isPointInTipBridge({ x: 150, y: 15 }, anchor, tipBelow), false);
+  assert.equal(isPointInTipBridge({ x: 50, y: 43 }, anchor, tipBelow), false);
+  assert.equal(isPointInTipBridge({ x: 250, y: 43 }, anchor, tipBelow), false);
+  assert.equal(isPointInTipBridge({ x: 150, y: 110 }, anchor, tipBelow), false);
+
+  // Gap above anchor
+  assert.equal(isPointInTipBridge({ x: 150, y: 17 }, anchor, tipAbove), true);
+  assert.equal(isPointInTipBridge({ x: 150, y: 45 }, anchor, tipAbove), false);
+
+  // Non-interactive (no tip) or collapsed rects never bridge
+  assert.equal(isPointInTipBridge({ x: 150, y: 43 }, anchor, null), false);
+  assert.equal(isPointInTipBridge({ x: 150, y: 43 }, { left: 0, right: 0, top: 0, bottom: 0 }, tipBelow), false);
+});

@@ -164,11 +164,21 @@ class DocumentWindow {
     if (ticket.fragment !== CHANNEL_DOC_YJS_FRAGMENT || !Array.isArray(ticket.blocks)
       || (ticket.socketPath !== path && !ticket.socketPath.startsWith(path + "?"))) throw new Error("invalid_document_ticket");
     const key = ticket.socketPath;
-    const blockIds = new Set(ticket.blocks.map(block => block.blockId));
-    const activeMissing = [...this.views].some(view => view.id && !blockIds.has(view.id));
-    if (this.scope && (this.scope !== key || activeMissing)) {
-      this.end({ type: "fallback", reason: "lineage_reset" });
-      throw new Error("lineage_reset");
+    if (this.scope) {
+      if (this.scope !== key) {
+        this.end({ type: "fallback", reason: "lineage_reset" });
+        throw new Error("lineage_reset");
+      }
+      const blockIds = new Set(ticket.blocks.map(block => block.blockId));
+      for (const view of this.views) {
+        if (view.id && !blockIds.has(view.id)) {
+          view.invalidate({ type: "fallback", reason: "lineage_reset" });
+        }
+      }
+      if (this.views.size === 0) {
+        this.end({ type: "fallback", reason: "lineage_reset" });
+        throw new Error("lineage_reset");
+      }
     }
     this.scope = key;
     if (ticket.contentRevision < this.revision) throw new Error("stale_document_ticket");

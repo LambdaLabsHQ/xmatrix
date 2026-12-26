@@ -51,6 +51,21 @@ export {
   BILLING_GRANT_DAYS,
   BILLING_GRANT_MAX_SEATS,
 } from "./billing-control.js";
+export {
+  PostgresAiCreditLedger,
+  PostgresAiCreditPackRepository,
+  readSpaceAiCreditsSummary,
+  type AiCreditFinalizeInput,
+  type AiCreditFinalizeResult,
+  type AiCreditPackKind,
+  type AiCreditPackPayment,
+  type AiCreditReserveInput,
+  type AiCreditReserveResult,
+  type AiCreditTier,
+  type AiReservationOutcome,
+  type DocAiLedger,
+  type SpaceAiCreditsSummary,
+} from "./ai-credit-ledger.js";
 export { PostgresEmailCampaignRepository } from "./email-campaigns.js";
 export { PostgresBillingGrantRepository, BILLING_GRANT_DAILY_LIMIT, type BillingGrant } from "./billing-grants.js";
 export {
@@ -395,7 +410,28 @@ export { PostgresRegistrationAccessRepository, RegistrationAccessError, changeSp
 export { PostgresAgentRegistrationRepository } from "./agent-registration-control.js";
 export { PostgresAgentEnvironmentRepository } from "./agent-registration-environment.js";
 export { PostgresRegistrationExecutionRepository } from "./agent-registration-execution.js";
-export { firstMessageSummonId, readMessageInvocationSelections, XMATRIX_SYSTEM_AUTHOR_ID } from "./message-invocation-selections.js";
+export { firstMessageSummonId, readMessageInvocationSelections, reanchorInvocationSelections, XMATRIX_SYSTEM_AUTHOR_ID } from "./message-invocation-selections.js";
+export {
+  MESSAGE_SUMMON_DUE_AT_SQL,
+  MESSAGE_SUMMON_PENDING_SQL,
+  abortPendingMessageSummonDispatchesInTx,
+  alignMessageSummonDispatches,
+  claimDueMessageSummonDispatches,
+  countMessageSummonDispatches,
+  extractOrderedSummonSpans,
+  insertMessageSummonDispatchesInTx,
+  normalizeSummonKey,
+  readMessageSummonDispatch,
+  rescheduleMessageSummonDispatch,
+  settleMessageSummonDispatch,
+  syncMessageSummonDispatchesOnEditInTx,
+  type ExistingMessageSummonRow,
+  type MessageSummonAlignmentPlan,
+  type MessageSummonDispatchOutcome,
+  type MessageSummonDispatchRecord,
+  type MessageSummonDispatchState,
+  type OrderedSummonSpan,
+} from "./message-summon-dispatches.js";
 export { PostgresRegistrationRevocationRepository, type RegistrationStopIntent } from "./agent-registration-revocation.js";
 
 export type { RegistrationLaunchCandidate, RegistrationLaunchChooser, RegistrationModelFacts, ReusableMessageSelection } from "./agent-registration-launch.js";

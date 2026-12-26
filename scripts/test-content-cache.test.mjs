@@ -51,7 +51,9 @@ test("fails closed when a test uses dynamic imports or PostgreSQL migrations cha
   const { root, env } = await setupFixture(t, {
     "packages/db/package.json": JSON.stringify({ name: "@xmatrix/db" }),
     "packages/db/migrations/0001.sql": "CREATE TABLE t(id int);\n",
-    "packages/db/scripts/migrate.mjs": "export const migrate = 1;\n",
+    "packages/db/scripts/migrate.mjs": "import './online-index-migration.mjs';\nexport const migrate = 1;\n",
+    "packages/db/scripts/online-index-migration.mjs": "export const online = false;\n",
+    "packages/db/scripts/new-user-funnel.mjs": "export const report = 1;\n",
     "packages/hub/package.json": JSON.stringify({ name: "@xmatrix/hub" }),
     "packages/hub/src/dynamic-target.ts": "export const value = 1;\n",
     "packages/hub/test/dyn.test.mjs": "const p = './x'; await import(p);\n",
@@ -68,6 +70,11 @@ test("fails closed when a test uses dynamic imports or PostgreSQL migrations cha
   assert.deepEqual(afterSrc.uncachedFiles, ["packages/hub/test/dyn.test.mjs"]);
   assert.deepEqual(afterSrc.cachedFiles, ["packages/hub/test/pg.test.mjs"]);
   afterSrc.recordPassed();
+
+  // Unrelated ops/analytics scripts under packages/db/scripts do not invalidate PG tests.
+  await writeFile(path.join(root, "packages/db/scripts/new-user-funnel.mjs"), "export const report = 2;\n");
+  const afterUnrelatedScript = partitionCachedTests({ rootDir: root, scope: "hub", files, env });
+  assert.deepEqual(afterUnrelatedScript.cachedFiles, files);
 
   // The database is prepared by the CLI before the test imports anything.
   await writeFile(path.join(root, "packages/db/scripts/online-index-migration.mjs"), "export const online = true;");
@@ -1496,4 +1503,765 @@ test("verified Hub CJS loader preloadMbtFallbacks, multiline static import(), an
   await writeFile(path.join(root, "packages/hub/src/unrelated.ts"), "export const unrelated = 3;\n");
   const afterDriftUnrelated = partitionCachedTests({ rootDir: root, scope: "hub-cjs-verified", files, env });
   assert.ok(afterDriftUnrelated.uncachedFiles.includes("packages/hub/test/cjs-caller.test.mjs"));
+});
+
+test("static namespace imports on pure barrels slice by accessed member and fail closed on escapes", async (t) => {
+  const { root, env } = await setupFixture(t, {
+    "packages/protocol/package.json": JSON.stringify({ name: "@xmatrix/protocol", exports: { ".": "./dist/index.js" } }),
+    "packages/protocol/src/index.ts": 'export * from "./alpha.js";\nexport * from "./beta.js";\n',
+    "packages/protocol/src/alpha.ts": "export function alpha() { return 1; }\n",
+    "packages/protocol/src/beta.ts": "export function beta() { return 2; }\n",
+    "packages/hub/package.json": JSON.stringify({ name: "@xmatrix/hub" }),
+    "packages/hub/test/ns-static.test.mjs": 'import * as proto from "@xmatrix/protocol";\nexport const v = proto.alpha();\n',
+    "packages/hub/test/ns-escape.test.mjs": 'import * as proto from "@xmatrix/protocol";\nexport const v = Object.keys(proto);\n',
+    "packages/hub/test/ns-dynamic.test.mjs": 'import * as proto from "@xmatrix/protocol";\nexport const v = (k) => proto[k];\n',
+    "packages/hub/test/ns-shadow.test.mjs": 'import * as proto from "@xmatrix/protocol";\nconst f = () => { const proto = { alpha: 1 }; return proto.alpha; };\nexport { f };\n',
+  });
+  const files = [
+    "packages/hub/test/ns-static.test.mjs",
+    "packages/hub/test/ns-escape.test.mjs",
+    "packages/hub/test/ns-dynamic.test.mjs",
+    "packages/hub/test/ns-shadow.test.mjs",
+  ];
+  const first = partitionCachedTests({ rootDir: root, scope: "barrel-ns", files, env });
+  first.recordPassed();
+
+  // Editing beta.ts must NOT invalidate ns-static (which only accesses proto.alpha),
+  // while escape, dynamic indexing, and shadowed namespace bindings fail closed.
+  await writeFile(path.join(root, "packages/protocol/src/beta.ts"), "export function beta() { return 99; }\n");
+  const afterBeta = partitionCachedTests({ rootDir: root, scope: "barrel-ns", files, env });
+  assert.deepEqual(afterBeta.cachedFiles, ["packages/hub/test/ns-static.test.mjs"]);
+  assert.deepEqual(afterBeta.uncachedFiles, [
+    "packages/hub/test/ns-escape.test.mjs",
+    "packages/hub/test/ns-dynamic.test.mjs",
+    "packages/hub/test/ns-shadow.test.mjs",
+  ]);
+  afterBeta.recordPassed();
+
+  // Editing alpha.ts invalidates all four.
+  await writeFile(path.join(root, "packages/protocol/src/alpha.ts"), "export function alpha() { return 42; }\n");
+  const afterAlpha = partitionCachedTests({ rootDir: root, scope: "barrel-ns", files, env });
+  assert.deepEqual(afterAlpha.cachedFiles, []);
+  assert.deepEqual(afterAlpha.uncachedFiles, files);
+});
+
+test("PostgreSQL migration script closure fails closed to packages/db/scripts on dynamic import", async (t) => {
+  const { root, env } = await setupFixture(t, {
+    "packages/db/package.json": JSON.stringify({ name: "@xmatrix/db" }),
+    "packages/db/migrations/0001.sql": "CREATE TABLE t(id int);\n",
+    "packages/db/scripts/migrate.mjs": "const p = './helper.mjs'; await import(p);\n",
+    "packages/db/scripts/unrelated.mjs": "export const x = 1;\n",
+    "packages/hub/package.json": JSON.stringify({ name: "@xmatrix/hub" }),
+    "packages/hub/test/pg.test.mjs": "import pg from 'pg'; console.log(pg);\n",
+  });
+  const files = ["packages/hub/test/pg.test.mjs"];
+  const first = partitionCachedTests({ rootDir: root, scope: "pg-fallback", files, env });
+  first.recordPassed();
+
+  // Because migrate.mjs has a dynamic import, cache falls back to hashing all of packages/db/scripts.
+  await writeFile(path.join(root, "packages/db/scripts/unrelated.mjs"), "export const x = 2;\n");
+  const afterUnrelated = partitionCachedTests({ rootDir: root, scope: "pg-fallback", files, env });
+  assert.deepEqual(afterUnrelated.uncachedFiles, files);
+});
+
+test("release-commit-test-fixture tracks versionedPaths and caller scripts, failing closed on dynamic scripts or drift", async (t) => {
+  const { root, env } = await setupFixture(t, {
+    "version.json": '{"version":"1.0.0"}\n',
+    "package.json": '{"name":"root","version":"1.0.0"}\n',
+    "scripts/version.mjs": [
+      'const canonicalVersionPath = "version.json";',
+      'const packageJsonPaths = [];',
+      'export const versionedPaths = [canonicalVersionPath, "package.json", ...packageJsonPaths];',
+      "export function stampVersionText(f, t) { return t; }",
+    ].join("\n"),
+    "scripts/helper.mjs": "export const helperVersion = 1;\n",
+    "scripts/spawned.mjs": 'import { helperVersion } from "./helper.mjs";\nexport const v = helperVersion;\n',
+    "scripts/release-commit-test-fixture.mjs": [
+      'import { readFileSync, writeFileSync } from "node:fs";',
+      'import path from "node:path";',
+      'import { stampVersionText, versionedPaths } from "./version.mjs";',
+      "const repoRoot = '.';",
+      "export function fixtureRepository({ scripts = [] } = {}) {",
+      "  for (const file of [...versionedPaths, ...scripts]) {",
+      '    writeFileSync(file, readFileSync(path.join(repoRoot, file), "utf8"));',
+      "  }",
+      '  const target = "x"; readFileSync(target, "utf8");',
+      "  return { root: '.', stamp: () => stampVersionText };",
+      "}",
+    ].join("\n"),
+    "scripts/static-caller.test.mjs": [
+      'import { fixtureRepository } from "./release-commit-test-fixture.mjs";',
+      'const scripts = ["spawned.mjs"].map((name) => `scripts/${name}`);',
+      "const r = fixtureRepository({ scripts });",
+      "void r;",
+    ].join("\n"),
+    "scripts/dynamic-caller.test.mjs": [
+      'import { fixtureRepository } from "./release-commit-test-fixture.mjs";',
+      "const dyn = [process.env.EXTRA];",
+      "const r = fixtureRepository({ scripts: dyn });",
+      "void r;",
+    ].join("\n"),
+    "scripts/unrelated.mjs": "export const u = 1;\n",
+  });
+  const files = ["scripts/static-caller.test.mjs", "scripts/dynamic-caller.test.mjs"];
+  const first = partitionCachedTests({
+    rootDir: root,
+    scope: "release-fixture",
+    files,
+    ignoreOpaqueFiles: ["scripts/version.mjs"],
+    env,
+  });
+  assert.deepEqual(first.uncacheableFiles, ["scripts/dynamic-caller.test.mjs"]);
+  first.recordPassed();
+
+  // Unrelated file edit keeps static-caller cached.
+  await writeFile(path.join(root, "scripts/unrelated.mjs"), "export const u = 2;\n");
+  const afterUnrelated = partitionCachedTests({
+    rootDir: root,
+    scope: "release-fixture",
+    files,
+    ignoreOpaqueFiles: ["scripts/version.mjs"],
+    env,
+  });
+  assert.deepEqual(afterUnrelated.cachedFiles, ["scripts/static-caller.test.mjs"]);
+
+  // Editing a versionedPaths manifest invalidates static-caller.
+  await writeFile(path.join(root, "version.json"), '{"version":"1.0.1"}\n');
+  const afterVersion = partitionCachedTests({
+    rootDir: root,
+    scope: "release-fixture",
+    files,
+    ignoreOpaqueFiles: ["scripts/version.mjs"],
+    env,
+  });
+  assert.deepEqual(afterVersion.cachedFiles, []);
+  afterVersion.recordPassed();
+
+  // Editing a transitive import of a spawned script in `{ scripts }` invalidates static-caller.
+  await writeFile(path.join(root, "scripts/helper.mjs"), "export const helperVersion = 2;\n");
+  const afterHelper = partitionCachedTests({
+    rootDir: root,
+    scope: "release-fixture",
+    files,
+    ignoreOpaqueFiles: ["scripts/version.mjs"],
+    env,
+  });
+  assert.deepEqual(afterHelper.cachedFiles, []);
+  afterHelper.recordPassed();
+
+  // Drifting release-commit-test-fixture.mjs fails closed.
+  await writeFile(
+    path.join(root, "scripts/release-commit-test-fixture.mjs"),
+    'import { readFileSync } from "node:fs"; export function fixtureRepository() { return readFileSync(process.env.X, "utf8"); }\n',
+  );
+  const afterDrift = partitionCachedTests({
+    rootDir: root,
+    scope: "release-fixture",
+    files: ["scripts/static-caller.test.mjs"],
+    ignoreOpaqueFiles: ["scripts/version.mjs"],
+    env,
+  });
+  assert.deepEqual(afterDrift.uncacheableFiles, ["scripts/static-caller.test.mjs"]);
+});
+
+test("readRepoFile assignment is not misclassified as an alias, and wholeRepoScan fails closed on entry tests", async (t) => {
+  const { root, env } = await setupFixture(t, {
+    "docs/sample.md": "# hello\n",
+    "scripts/script-test-fixture.mjs": [
+      'import fs from "node:fs";',
+      'import path from "node:path";',
+      "export const rootDir = '.';",
+      'export const readRepoFile = (relative) => fs.readFileSync(path.join(rootDir, relative), "utf8");',
+      'export const log = (callLog) => fs.existsSync(callLog) ? fs.readFileSync(callLog, "utf8") : "";',
+    ].join("\n"),
+    "scripts/guard-cli.mjs": [
+      "export function checkPure(s) { return s.length; }",
+      "export function scanWholeRepoGuard() { return []; }",
+      "if (process.argv[1] === 'cli') scanWholeRepoGuard();",
+    ].join("\n"),
+    "scripts/read-value.test.mjs": [
+      'import { readRepoFile } from "./script-test-fixture.mjs";',
+      'import { checkPure } from "./guard-cli.mjs";',
+      'const doc = readRepoFile("docs/sample.md");',
+      "export const len = checkPure(doc);",
+    ].join("\n"),
+    "scripts/entry-whole-repo.test.mjs": [
+      'import { scanWholeRepoGuard } from "./guard-cli.mjs";',
+      "export const out = scanWholeRepoGuard();",
+    ].join("\n"),
+  });
+  const files = ["scripts/read-value.test.mjs", "scripts/entry-whole-repo.test.mjs"];
+  const first = partitionCachedTests({
+    rootDir: root,
+    scope: "read-repo-and-whole-scan",
+    files,
+    ignoreOpaqueFiles: ["scripts/guard-cli.mjs"],
+    env,
+  });
+  // Entry test calling scanWholeRepo* ALWAYS stays uncacheable even when guard-cli.mjs is ignored;
+  // unit test using `const doc = readRepoFile(...)` and pure export `checkPure` IS cacheable.
+  assert.deepEqual(first.uncacheableFiles, ["scripts/entry-whole-repo.test.mjs"]);
+  first.recordPassed();
+
+  // Editing docs/sample.md invalidates scripts/read-value.test.mjs.
+  await writeFile(path.join(root, "docs/sample.md"), "# updated\n");
+  const afterDoc = partitionCachedTests({
+    rootDir: root,
+    scope: "read-repo-and-whole-scan",
+    files: ["scripts/read-value.test.mjs"],
+    ignoreOpaqueFiles: ["scripts/guard-cli.mjs"],
+    env,
+  });
+  assert.deepEqual(afterDoc.cachedFiles, []);
+});
+
+test("hub-production-secrets tracks static protocol loads and fails closed on dynamic loads", async (t) => {
+  const { root, env } = await setupFixture(t, {
+    "packages/protocol/package.json": JSON.stringify({ name: "@xmatrix/protocol" }),
+    "packages/protocol/src/gmail-watch-config.ts": "export function parseGmailWatchConfig() { return true; }\n",
+    "packages/protocol/src/unrelated.ts": "export const u = 1;\n",
+    "scripts/hub-production-secrets.mjs": [
+      'import { existsSync } from "node:fs";',
+      'import { createRequire } from "node:module";',
+      'import path from "node:path";',
+      "const nodeRequire = createRequire(import.meta.url);",
+      "function loadProtocol(root, name) {",
+      "  const dist = path.join(root, `packages/protocol/dist/${name}.js`);",
+      "  return nodeRequire(existsSync(dist) ? dist : path.join(root, `packages/protocol/src/${name}.ts`));",
+      "}",
+      'export function build(root) { return loadProtocol(root, "gmail-watch-config"); }',
+    ].join("\n"),
+    "scripts/secrets.test.mjs": 'import { build } from "./hub-production-secrets.mjs"; void build;\n',
+  });
+  const files = ["scripts/secrets.test.mjs"];
+  const first = partitionCachedTests({ rootDir: root, scope: "hub-secrets", files, env });
+  assert.deepEqual(first.uncacheableFiles, []);
+  first.recordPassed();
+
+  // Unrelated protocol file does not invalidate.
+  await writeFile(path.join(root, "packages/protocol/src/unrelated.ts"), "export const u = 2;\n");
+  const afterUnrelated = partitionCachedTests({ rootDir: root, scope: "hub-secrets", files, env });
+  assert.deepEqual(afterUnrelated.cachedFiles, files);
+
+  // Editing the statically loaded protocol module invalidates.
+  await writeFile(path.join(root, "packages/protocol/src/gmail-watch-config.ts"), "export function parseGmailWatchConfig() { return false; }\n");
+  const afterProto = partitionCachedTests({ rootDir: root, scope: "hub-secrets", files, env });
+  assert.deepEqual(afterProto.cachedFiles, []);
+  afterProto.recordPassed();
+
+  // Dynamic loadProtocol(root, dyn) fails closed.
+  await writeFile(
+    path.join(root, "scripts/hub-production-secrets.mjs"),
+    [
+      'import { existsSync } from "node:fs";',
+      'import { createRequire } from "node:module";',
+      'import path from "node:path";',
+      "const nodeRequire = createRequire(import.meta.url);",
+      "function loadProtocol(root, name) {",
+      "  const dist = path.join(root, `packages/protocol/dist/${name}.js`);",
+      "  return nodeRequire(existsSync(dist) ? dist : path.join(root, `packages/protocol/src/${name}.ts`));",
+      "}",
+      "export function build(root, dyn) { return loadProtocol(root, dyn); }",
+    ].join("\n"),
+  );
+  const afterDyn = partitionCachedTests({ rootDir: root, scope: "hub-secrets", files, env });
+  assert.deepEqual(afterDyn.uncacheableFiles, files);
+});
+
+test("test-telemetry/resources and unidirectional-ifc-redteam verify fail-closed on drift or mobile-browser mode", async (t) => {
+  const { root, env } = await setupFixture(t, {
+    "scripts/test-telemetry/resources.mjs": [
+      'import { readdirSync, readFileSync } from "node:fs";',
+      "export function sample(procRoot = '/proc', pid = 1) {",
+      "  for (const entry of readdirSync(procRoot, { withFileTypes: true })) {",
+      '    readFileSync(`${procRoot}/${entry.name}/stat`, "utf8");',
+      "  }",
+      '  readFileSync(`${procRoot}/${pid}/status`, "utf8");',
+      "  readdirSync(`${procRoot}/${pid}/fd`);",
+      '  for (const directory of ["/proc/self/fd", "/dev/fd"]) { readdirSync(directory); }',
+      "}",
+    ].join("\n"),
+    "scripts/telemetry.test.mjs": 'import { sample } from "./test-telemetry/resources.mjs"; void sample;\n',
+    "packages/core-mbt/package.json": JSON.stringify({ name: "@xmatrix/core-mbt", exports: { ".": "./dist/index.js" } }),
+    "packages/core-mbt/dist/index.js": "export const core = 1;\n",
+    "packages/protocol/package.json": JSON.stringify({ name: "@xmatrix/protocol", exports: { ".": "./dist/index.js" } }),
+    "packages/protocol/src/index.ts": "export const proto = 1;\n",
+    "apps/web/package.json": JSON.stringify({ name: "@xmatrix/web" }),
+    "apps/web/src/components/dashboard/bridge.ts": "export const bridge = 1;\n",
+    "apps/web/src/components/dashboard/live-block-editor.tsx": "export const editor = 1;\n",
+    "apps/web/src/components/dashboard/workspace-message-row.tsx": "export const row = 1;\n",
+    "scripts/unidirectional-ifc-redteam.test.mjs": [
+      'import fs from "node:fs";',
+      'import path from "node:path";',
+      'import { createRequire } from "node:module";',
+      'import { fileURLToPath } from "node:url";',
+      'const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");',
+      "const require = createRequire(import.meta.url);",
+      'const ts = require(path.join(rootDir, "node_modules/typescript")); void ts;',
+      "function loadTsModule(relPath) {",
+      "  const abs = path.join(rootDir, relPath);",
+      '  const src = fs.readFileSync(abs, "utf8");',
+      '  const base = "";',
+      '  if (fs.existsSync(`${base}.ts`)) return loadTsModule(path.relative(rootDir, `${base}.ts`));',
+      '  if (fs.existsSync(`${base}.tsx`)) return loadTsModule(path.relative(rootDir, `${base}.tsx`));',
+      '  if (fs.existsSync(`${base}.ts`)) return loadTsModule(path.relative(rootDir, `${base}.ts`));',
+      "  if (fs.existsSync(base)) return webRequire(base);",
+      '  void require(path.join(rootDir, "packages/core-mbt/dist/index.js"));',
+      '  void require(path.join(rootDir, "packages/protocol/dist/index.js"));',
+      "  return src;",
+      "}",
+      'void loadTsModule("apps/web/src/components/dashboard/bridge.ts");',
+      'const liveEditorSrc = fs.readFileSync(path.join(rootDir, "apps/web/src/components/dashboard/live-block-editor.tsx"), "utf8");',
+      'const msgRowSrc = fs.readFileSync(path.join(rootDir, "apps/web/src/components/dashboard/workspace-message-row.tsx"), "utf8");',
+      "const cachedPlaywrightProbe = exe && fs.existsSync(exe) ? pw : null;",
+      "if (!fs.existsSync(pw[engine].executablePath()) && !process.env.XMATRIX_REQUIRE_MOBILE_BROWSERS) {}",
+      "const host = { readFile: (fileName) => files.get(fileName), };",
+      "void [liveEditorSrc, msgRowSrc, cachedPlaywrightProbe, host];",
+    ].join("\n"),
+  });
+  const files = ["scripts/telemetry.test.mjs", "scripts/unidirectional-ifc-redteam.test.mjs"];
+  const first = partitionCachedTests({
+    rootDir: root,
+    scope: "verified-resources-and-redteam",
+    files,
+    env: { ...env, XMATRIX_REQUIRE_MOBILE_BROWSERS: "" },
+  });
+  assert.deepEqual(first.uncacheableFiles, []);
+  first.recordPassed();
+
+  // Editing loadTsModule target invalidates unidirectional-ifc-redteam.test.mjs while telemetry stays cached.
+  await writeFile(path.join(root, "apps/web/src/components/dashboard/bridge.ts"), "export const bridge = 2;\n");
+  const afterBridge = partitionCachedTests({
+    rootDir: root,
+    scope: "verified-resources-and-redteam",
+    files,
+    env: { ...env, XMATRIX_REQUIRE_MOBILE_BROWSERS: "" },
+  });
+  assert.deepEqual(afterBridge.cachedFiles, ["scripts/telemetry.test.mjs"]);
+  assert.deepEqual(afterBridge.uncachedFiles, ["scripts/unidirectional-ifc-redteam.test.mjs"]);
+
+  // XMATRIX_REQUIRE_MOBILE_BROWSERS=1 fails closed.
+  const mobile = partitionCachedTests({
+    rootDir: root,
+    scope: "verified-resources-and-redteam",
+    files: ["scripts/unidirectional-ifc-redteam.test.mjs"],
+    env: { ...env, XMATRIX_REQUIRE_MOBILE_BROWSERS: "1" },
+  });
+  assert.deepEqual(mobile.uncacheableFiles, ["scripts/unidirectional-ifc-redteam.test.mjs"]);
+
+  // Drifting resources.mjs fails closed.
+  await writeFile(
+    path.join(root, "scripts/test-telemetry/resources.mjs"),
+    'import { readFileSync } from "node:fs"; export function sample() { return readFileSync(process.env.X, "utf8"); }\n',
+  );
+  const afterDrift = partitionCachedTests({
+    rootDir: root,
+    scope: "verified-resources-and-redteam",
+    files: ["scripts/telemetry.test.mjs"],
+    env,
+  });
+  assert.deepEqual(afterDrift.uncacheableFiles, ["scripts/telemetry.test.mjs"]);
+});
+
+test("template literal interpolations stay synchronized for nested templates, track inner calls, and fail closed on opaque I/O", async (t) => {
+  const { root, env } = await setupFixture(t, {
+    "packages/hub/package.json": JSON.stringify({ name: "@xmatrix/hub", type: "module" }),
+    "packages/hub/src/generated/bundle.js": [
+      "function _helperA(x) { return `prefix:${x}`; }",
+      "function _helperB(cursor) {",
+      "  const suffix = cursor ? ` Incomplete.${cursor.length > 0 ? ` Continue with cursor:${cursor}` : \"\"}` : \"\";",
+      "  return `Result:${_helperA(suffix)}`;",
+      "}",
+      "function _helperC() { return 42; }",
+      "var _decode = ((a, b) => function(bytes, keep) {",
+      "  return (keep ? a : b).decode(bytes);",
+      "})(",
+      '  new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }),',
+      '  new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }),',
+      ");",
+      "function _usesDecode(bytes) { return _decode(bytes, true); }",
+      "export { _helperB as formatList, _helperC as independentVal, _usesDecode as decodeUtf8 };",
+    ].join("\n"),
+    "packages/hub/test/list.test.mjs": 'import { formatList } from "../src/generated/bundle.js"; void formatList;\n',
+    "packages/hub/test/indep.test.mjs": 'import { independentVal } from "../src/generated/bundle.js"; void independentVal;\n',
+    "packages/hub/test/decode.test.mjs": 'import { decodeUtf8 } from "../src/generated/bundle.js"; void decodeUtf8;\n',
+    "packages/hub/test/opaque-interp.test.mjs": [
+      'import { readFileSync } from "node:fs";',
+      'export const x = `val=${readFileSync(process.env.DYN_PATH, "utf8")}`;',
+    ].join("\n"),
+  });
+
+  const files = [
+    "packages/hub/test/list.test.mjs",
+    "packages/hub/test/indep.test.mjs",
+    "packages/hub/test/decode.test.mjs",
+    "packages/hub/test/opaque-interp.test.mjs",
+  ];
+  const first = partitionCachedTests({ rootDir: root, scope: "tpl-interp", files, env });
+  // Dynamic readFileSync inside `${...}` must fail closed as uncacheable.
+  assert.deepEqual(first.uncacheableFiles, ["packages/hub/test/opaque-interp.test.mjs"]);
+  first.recordPassed();
+
+  // Editing _helperA (referenced ONLY inside `${_helperA(suffix)}`) must invalidate
+  // list.test.mjs while leaving indep.test.mjs and decode.test.mjs cached (proving both
+  // nested template literal parsing AND `${...}` dependency tracking).
+  await writeFile(
+    path.join(root, "packages/hub/src/generated/bundle.js"),
+    [
+      "function _helperA(x) { return `changed-prefix:${x}`; }",
+      "function _helperB(cursor) {",
+      "  const suffix = cursor ? ` Incomplete.${cursor.length > 0 ? ` Continue with cursor:${cursor}` : \"\"}` : \"\";",
+      "  return `Result:${_helperA(suffix)}`;",
+      "}",
+      "function _helperC() { return 42; }",
+      "var _decode = ((a, b) => function(bytes, keep) {",
+      "  return (keep ? a : b).decode(bytes);",
+      "})(",
+      '  new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }),',
+      '  new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }),',
+      ");",
+      "function _usesDecode(bytes) { return _decode(bytes, true); }",
+      "export { _helperB as formatList, _helperC as independentVal, _usesDecode as decodeUtf8 };",
+    ].join("\n"),
+  );
+  const afterHelperA = partitionCachedTests({
+    rootDir: root,
+    scope: "tpl-interp",
+    files: [
+      "packages/hub/test/list.test.mjs",
+      "packages/hub/test/indep.test.mjs",
+      "packages/hub/test/decode.test.mjs",
+    ],
+    env,
+  });
+  assert.deepEqual(afterHelperA.cachedFiles, [
+    "packages/hub/test/indep.test.mjs",
+    "packages/hub/test/decode.test.mjs",
+  ]);
+  assert.deepEqual(afterHelperA.uncachedFiles, ["packages/hub/test/list.test.mjs"]);
+
+  // Unknown TextDecoder option must fail closed (whole-file fallback invalidates all exports).
+  await writeFile(
+    path.join(root, "packages/hub/src/generated/bundle.js"),
+    [
+      "function _helperA(x) { return `changed-prefix:${x}`; }",
+      "function _helperB(cursor) { return _helperA(cursor); }",
+      "function _helperC() { return 42; }",
+      "var _decode = ((a) => function(bytes) { return a.decode(bytes); })(",
+      '  new TextDecoder("utf-8", { fatal: true, unknownOpt: true }),',
+      ");",
+      "function _usesDecode(bytes) { return _decode(bytes); }",
+      "export { _helperB as formatList, _helperC as independentVal, _usesDecode as decodeUtf8 };",
+    ].join("\n"),
+  );
+  const afterBadOpt = partitionCachedTests({
+    rootDir: root,
+    scope: "tpl-interp",
+    files: ["packages/hub/test/indep.test.mjs", "packages/hub/test/decode.test.mjs"],
+    env,
+  });
+  assert.deepEqual(afterBadOpt.cachedFiles, []);
+  assert.deepEqual(afterBadOpt.uncachedFiles, [
+    "packages/hub/test/indep.test.mjs",
+    "packages/hub/test/decode.test.mjs",
+  ]);
+});
+
+test("pnpm-lock.yaml patchedDependencies scopes per workspace closure and fails closed on unmapped keys", async (t) => {
+  const makeLock = ({ webPatchHash, extraPatchLine = "" }) => [
+    "lockfileVersion: '9.0'",
+    "settings:",
+    "  autoInstallPeers: true",
+    "patchedDependencies:",
+    `  web-only-pkg@1.0.0: ${webPatchHash}`,
+    ...(extraPatchLine ? [extraPatchLine] : []),
+    "importers:",
+    "  .:",
+    "    devDependencies: {}",
+    "  apps/web:",
+    "    dependencies:",
+    "      web-only-pkg:",
+    "        specifier: 1.0.0",
+    `        version: 1.0.0(patch_hash=${webPatchHash})`,
+    "  packages/hub:",
+    "    dependencies:",
+    "      hub-only-pkg:",
+    "        specifier: 2.0.0",
+    "        version: 2.0.0",
+    "packages:",
+    "  web-only-pkg@1.0.0:",
+    "    resolution: {integrity: sha512-web}",
+    "  hub-only-pkg@2.0.0:",
+    "    resolution: {integrity: sha512-hub}",
+    "snapshots:",
+    `  web-only-pkg@1.0.0(patch_hash=${webPatchHash}): {}`,
+    "  hub-only-pkg@2.0.0: {}",
+    "",
+  ].join("\n");
+
+  const { root, env } = await setupFixture(t, {
+    "pnpm-lock.yaml": makeLock({ webPatchHash: "aaaa1111" }),
+    "apps/web/package.json": JSON.stringify({ name: "@xmatrix/web", type: "module" }),
+    "apps/web/src/a.test.mjs": "export const w = 1;\n",
+    "packages/hub/package.json": JSON.stringify({ name: "@xmatrix/hub", type: "module" }),
+    "packages/hub/test/b.test.mjs": "export const h = 1;\n",
+  });
+
+  const files = ["apps/web/src/a.test.mjs", "packages/hub/test/b.test.mjs"];
+  partitionCachedTests({ rootDir: root, scope: "lock-patch", files, env }).recordPassed();
+
+  // Changing a web-only patch hash invalidates apps/web but leaves packages/hub cached.
+  await writeFile(path.join(root, "pnpm-lock.yaml"), makeLock({ webPatchHash: "bbbb2222" }));
+  const afterWebPatch = partitionCachedTests({ rootDir: root, scope: "lock-patch", files, env });
+  assert.deepEqual(afterWebPatch.cachedFiles, ["packages/hub/test/b.test.mjs"]);
+  assert.deepEqual(afterWebPatch.uncachedFiles, ["apps/web/src/a.test.mjs"]);
+  afterWebPatch.recordPassed();
+
+  // An unmapped patchedDependencies key (bare name without exact packages entry) fails closed globally.
+  await writeFile(
+    path.join(root, "pnpm-lock.yaml"),
+    makeLock({ webPatchHash: "bbbb2222", extraPatchLine: "  unmapped-pkg: cccc3333" }),
+  );
+  const afterUnmapped = partitionCachedTests({ rootDir: root, scope: "lock-patch", files, env });
+  assert.deepEqual(afterUnmapped.cachedFiles, []);
+  assert.deepEqual(afterUnmapped.uncachedFiles, files);
+});
+
+test("production src pg imports do not taint pure unit tests with migrations while real PG tests stay tracked", async (t) => {
+  const { root, env } = await setupFixture(t, {
+    "packages/db/package.json": JSON.stringify({ name: "@xmatrix/db", type: "module", exports: { ".": "./src/index.ts" } }),
+    "packages/db/migrations/0001_expand_init.sql": "CREATE TABLE data.t (id TEXT);\n",
+    "packages/db/scripts/migrate.mjs": [
+      'import { readdir, readFile } from "node:fs/promises";',
+      'import { resolve } from "node:path";',
+      'import { Client } from "pg";',
+      'export async function loadMigrationManifest(directory) { for (const name of await readdir(directory)) await readFile(resolve(directory, name), "utf8"); return []; }',
+      "export { Client };",
+    ].join("\n"),
+    "packages/db/src/client.ts": [
+      'import { DatabaseError, type PoolClient } from "pg";',
+      "export function isPgUnique(err: unknown): boolean { return err instanceof DatabaseError && err.code === '23505'; }",
+      "export type { PoolClient };",
+    ].join("\n"),
+    "packages/db/src/index.ts": 'export { isPgUnique } from "./client.js";\n',
+    "packages/hub/package.json": JSON.stringify({ name: "@xmatrix/hub", type: "module" }),
+    "packages/hub/test/pure-unit.test.mjs": 'import { isPgUnique } from "@xmatrix/db"; export const ok = isPgUnique(null);\n',
+    "packages/hub/test/real-pg.test.mjs": 'import { Client } from "pg"; import { isPgUnique } from "@xmatrix/db"; export { Client, isPgUnique };\n',
+    "packages/hub/test/fixture-pg.test.mjs": 'import { isPgUnique } from "@xmatrix/db"; export const url = process.env.XMATRIX_TEST_POSTGRES_URL; export { isPgUnique };\n',
+    "scripts/literal-fixture.test.mjs": [
+      'import fs from "node:fs";',
+      'import os from "node:os";',
+      'import path from "node:path";',
+      'const sample = { "apps/web/src/bad.ts": \'import { Pool } from "pg";\\n\', "packages/db/migrations/0001.sql": "CREATE TABLE t(id INT);" };',
+      'export function run() { const dir = fs.mkdtempSync(path.join(os.tmpdir(), "x-")); return fs.existsSync(path.join(dir, "ok")) && Boolean(sample); }',
+    ].join("\n"),
+  });
+
+  const files = [
+    "packages/hub/test/pure-unit.test.mjs",
+    "packages/hub/test/real-pg.test.mjs",
+    "packages/hub/test/fixture-pg.test.mjs",
+    "scripts/literal-fixture.test.mjs",
+  ];
+  const initial = partitionCachedTests({ rootDir: root, scope: "pg-scoping", files, env });
+  assert.deepEqual(initial.uncacheableFiles, []);
+  initial.recordPassed();
+
+  // Adding a SQL migration invalidates real PG tests but leaves pure mocked unit tests and synthetic string-literal tests cached.
+  await writeFile(path.join(root, "packages/db/migrations/0002_expand_col.sql"), "ALTER TABLE data.t ADD COLUMN x TEXT;\n");
+  const afterMigration = partitionCachedTests({ rootDir: root, scope: "pg-scoping", files, env });
+  assert.deepEqual(afterMigration.cachedFiles, [
+    "packages/hub/test/pure-unit.test.mjs",
+    "scripts/literal-fixture.test.mjs",
+  ]);
+  assert.deepEqual(afterMigration.uncachedFiles, [
+    "packages/hub/test/real-pg.test.mjs",
+    "packages/hub/test/fixture-pg.test.mjs",
+  ]);
+});
+
+test("postgresDisabled skips live-PG harness hashing while keeping disk migration readers tracked and failing closed when PG env is set", async (t) => {
+  const { root, env } = await setupFixture(t, {
+    "packages/db/package.json": JSON.stringify({ name: "@xmatrix/db", type: "module" }),
+    "packages/db/migrations/0001_expand_init.sql": "CREATE TABLE data.t (id TEXT);\n",
+    "packages/db/scripts/migrate.mjs": [
+      'import { readdir, readFile } from "node:fs/promises";',
+      'import { resolve } from "node:path";',
+      'import { Client } from "pg";',
+      'export async function loadMigrationManifest(directory) { for (const name of await readdir(directory)) await readFile(resolve(directory, name), "utf8"); return []; }',
+      "export { Client };",
+    ].join("\n"),
+    "packages/db/test/gated-unit.test.mjs": [
+      'import { Client } from "pg";',
+      "export const gated = Boolean(process.env.XMATRIX_TEST_POSTGRES_URL) && Boolean(Client);",
+    ].join("\n"),
+    "packages/db/test/migrations-reader.test.mjs": [
+      'import { loadMigrationManifest } from "../scripts/migrate.mjs";',
+      "export const run = () => loadMigrationManifest();",
+    ].join("\n"),
+  });
+
+  const files = [
+    "packages/db/test/gated-unit.test.mjs",
+    "packages/db/test/migrations-reader.test.mjs",
+  ];
+  const noPgEnv = { ...env };
+  delete noPgEnv.XMATRIX_TEST_POSTGRES_URL;
+  delete noPgEnv.XMATRIX_REQUIRE_POSTGRES_TEST;
+
+  const first = partitionCachedTests({ rootDir: root, scope: "db-pg-disabled", files, postgresDisabled: true, env: noPgEnv });
+  assert.deepEqual(first.uncacheableFiles, []);
+  first.recordPassed();
+
+  // Editing migrations invalidates the explicit migrate.mjs disk reader, while the PG-gated unit test stays cached.
+  await writeFile(path.join(root, "packages/db/migrations/0002_expand_col.sql"), "ALTER TABLE data.t ADD COLUMN y TEXT;\n");
+  const afterMig = partitionCachedTests({ rootDir: root, scope: "db-pg-disabled", files, postgresDisabled: true, env: noPgEnv });
+  assert.deepEqual(afterMig.cachedFiles, ["packages/db/test/gated-unit.test.mjs"]);
+  assert.deepEqual(afterMig.uncachedFiles, ["packages/db/test/migrations-reader.test.mjs"]);
+
+  // Fail closed: setting XMATRIX_TEST_POSTGRES_URL disables postgresDisabled and never reuses disabled-mode cache entries.
+  const withPgEnv = { ...noPgEnv, XMATRIX_TEST_POSTGRES_URL: "postgres://localhost/test" };
+  const afterPgEnabled = partitionCachedTests({ rootDir: root, scope: "db-pg-disabled", files, postgresDisabled: true, env: withPgEnv });
+  assert.deepEqual(afterPgEnabled.cachedFiles, []);
+  assert.deepEqual(afterPgEnabled.uncachedFiles, files);
+});
+
+test("CLI-only repoAssetDirs on ignored scripts do not taint library unit tests, while top-level repo roots and CLI callers fail closed", async (t) => {
+  const { root, env } = await setupFixture(t, {
+    "docs/releases/5.1.55/web.md": "- Release note.\n",
+    "deploy/profiles/production.json": '{"name":"production"}\n',
+    "scripts/release-notes-cli.mjs": [
+      'import fs from "node:fs";',
+      'import path from "node:path";',
+      'import { fileURLToPath } from "node:url";',
+      'export function validate(root, v) { return fs.existsSync(path.join(root, "docs/releases", v)); }',
+      "if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {",
+      '  const root = path.resolve(fileURLToPath(new URL("..", import.meta.url)));',
+      '  validate(root, "5.1.55");',
+      "}",
+    ].join("\n"),
+    "scripts/deploy-profile-cli.mjs": [
+      'import fs from "node:fs";',
+      'import path from "node:path";',
+      'import { fileURLToPath } from "node:url";',
+      'const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");',
+      'export function loadProfile(name) { return fs.readFileSync(path.join(REPO_ROOT, "deploy/profiles", `${name}.json`), "utf8"); }',
+    ].join("\n"),
+    "scripts/pure-consumer.test.mjs": [
+      'import { validate } from "./release-notes-cli.mjs";',
+      'export const check = (tmp) => validate(tmp, "1.0.0");',
+    ].join("\n"),
+    "scripts/repo-root-caller.test.mjs": [
+      'import path from "node:path";',
+      'import { fileURLToPath } from "node:url";',
+      'import { validate } from "./release-notes-cli.mjs";',
+      'const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");',
+      'export const check = () => validate(repoRoot, "5.1.55");',
+    ].join("\n"),
+    "scripts/cli-spawner.test.mjs": [
+      'import { validate } from "./release-notes-cli.mjs";',
+      'export const cliUrl = new URL("./release-notes-cli.mjs", import.meta.url);',
+      "export { validate };",
+    ].join("\n"),
+    "scripts/top-level-root-consumer.test.mjs": [
+      'import { loadProfile } from "./deploy-profile-cli.mjs";',
+      'export const check = () => loadProfile("production");',
+    ].join("\n"),
+  });
+
+  const ignoreOpaqueFiles = ["scripts/release-notes-cli.mjs", "scripts/deploy-profile-cli.mjs"];
+  const files = [
+    "scripts/pure-consumer.test.mjs",
+    "scripts/repo-root-caller.test.mjs",
+    "scripts/cli-spawner.test.mjs",
+    "scripts/top-level-root-consumer.test.mjs",
+  ];
+  const initial = partitionCachedTests({ rootDir: root, scope: "cli-assets", files, ignoreOpaqueFiles, env });
+  assert.deepEqual(initial.uncacheableFiles, []);
+  initial.recordPassed();
+
+  // Editing docs/releases/ must NOT invalidate pure-consumer.test.mjs or top-level-root-consumer.test.mjs,
+  // while repo-root-caller.test.mjs and cli-spawner.test.mjs MUST fail closed and invalidate.
+  await writeFile(path.join(root, "docs/releases/5.1.55/web.md"), "- Updated release note.\n");
+  const afterReleaseNote = partitionCachedTests({ rootDir: root, scope: "cli-assets", files, ignoreOpaqueFiles, env });
+  assert.deepEqual(afterReleaseNote.cachedFiles, [
+    "scripts/pure-consumer.test.mjs",
+    "scripts/top-level-root-consumer.test.mjs",
+  ]);
+  assert.deepEqual(afterReleaseNote.uncachedFiles, [
+    "scripts/repo-root-caller.test.mjs",
+    "scripts/cli-spawner.test.mjs",
+  ]);
+  afterReleaseNote.recordPassed();
+
+  // Editing deploy/profiles/ MUST still invalidate top-level-root-consumer.test.mjs because REPO_ROOT is top-level.
+  await writeFile(path.join(root, "deploy/profiles/production.json"), '{"name":"production","v":2}\n');
+  const afterProfile = partitionCachedTests({ rootDir: root, scope: "cli-assets", files, ignoreOpaqueFiles, env });
+  assert.deepEqual(afterProfile.uncachedFiles, ["scripts/top-level-root-consumer.test.mjs"]);
+});
+
+test("pure-generated export hash disk cache replays identically, hydrates new symbols, and fails closed on drift or corruption", async (t) => {
+  const { root, env } = await setupFixture(t, {
+    "packages/core/package.json": JSON.stringify({
+      name: "@xmatrix/core",
+      type: "module",
+      exports: { ".": "./src/index.ts" },
+    }),
+    "packages/core/src/generated/bundle.js": [
+      "function $alpha(x) { return x + 1; }",
+      "function $beta(x) { return x + 2; }",
+      "export { $alpha as alpha, $beta as beta };",
+    ].join("\n"),
+    "packages/core/src/a.ts": 'import { alpha } from "./generated/bundle.js";\nexport const useAlpha = (n: number) => alpha(n);\n',
+    "packages/core/src/b.ts": 'import { beta } from "./generated/bundle.js";\nexport const useBeta = (n: number) => beta(n);\n',
+    "packages/core/test/a.test.mjs": 'import { useAlpha } from "../src/a.ts";\nexport const v = useAlpha(1);\n',
+    "packages/core/test/b.test.mjs": 'import { useBeta } from "../src/b.ts";\nexport const v = useBeta(1);\n',
+  });
+  const cacheDir = env.XMATRIX_TEST_CONTENT_CACHE_DIR;
+
+  const pgCachePath = path.join(cacheDir, "pure-generated-exports.json");
+  const coldA = partitionCachedTests({ rootDir: root, scope: "pg-a", files: ["packages/core/test/a.test.mjs"], env });
+  assert.equal(coldA.hashes.size, 1);
+  coldA.recordPassed();
+  const persisted1 = JSON.parse(await readFile(pgCachePath, "utf8"));
+  const entry1 = persisted1.files["packages/core/src/generated/bundle.js"];
+  assert.equal(entry1.sliceable, true);
+  assert.equal(typeof entry1.exportHashes.alpha, "string");
+  assert.equal(entry1.exportHashes.beta, undefined);
+
+  // Warm hit on `a.test.mjs` must match cold hash identically, and `b.test.mjs` lazily hydrates `beta`.
+  const warmA = partitionCachedTests({ rootDir: root, scope: "pg-a", files: ["packages/core/test/a.test.mjs"], env });
+  assert.deepEqual(warmA.cachedFiles, ["packages/core/test/a.test.mjs"]);
+  assert.equal(warmA.hashes.get("packages/core/test/a.test.mjs"), coldA.hashes.get("packages/core/test/a.test.mjs"));
+
+  const warmB = partitionCachedTests({ rootDir: root, scope: "pg-b", files: ["packages/core/test/b.test.mjs"], env });
+  assert.equal(warmB.hashes.size, 1);
+  warmB.recordPassed();
+  const persisted2 = JSON.parse(await readFile(pgCachePath, "utf8"));
+  assert.equal(typeof persisted2.files["packages/core/src/generated/bundle.js"].exportHashes.alpha, "string");
+  assert.equal(typeof persisted2.files["packages/core/src/generated/bundle.js"].exportHashes.beta, "string");
+
+  // Tampering with the disk cache (bad JSON or mismatched selfHash) fails closed and produces identical hashes.
+  await writeFile(pgCachePath, "{not valid json");
+  const afterCorrupt = partitionCachedTests({ rootDir: root, scope: "pg-a", files: ["packages/core/test/a.test.mjs"], env });
+  assert.equal(afterCorrupt.hashes.get("packages/core/test/a.test.mjs"), coldA.hashes.get("packages/core/test/a.test.mjs"));
+
+  // Editing only `$beta` in the bundle invalidates the disk entry via fileHash and only misses `b.test.mjs`.
+  await writeFile(
+    path.join(root, "packages/core/src/generated/bundle.js"),
+    [
+      "function $alpha(x) { return x + 1; }",
+      "function $beta(x) { return x + 99; }",
+      "export { $alpha as alpha, $beta as beta };",
+    ].join("\n"),
+  );
+  const afterBetaEditA = partitionCachedTests({ rootDir: root, scope: "pg-a", files: ["packages/core/test/a.test.mjs"], env });
+  assert.deepEqual(afterBetaEditA.cachedFiles, ["packages/core/test/a.test.mjs"]);
+  const afterBetaEditB = partitionCachedTests({ rootDir: root, scope: "pg-b", files: ["packages/core/test/b.test.mjs"], env });
+  assert.deepEqual(afterBetaEditB.uncachedFiles, ["packages/core/test/b.test.mjs"]);
+
+  // writeOnly ignores stale disk hashes and refreshes them live.
+  const writeOnlyEnv = { ...env, XMATRIX_TEST_CONTENT_CACHE_MODE: "write-only" };
+  const writeOnlyPlan = partitionCachedTests({ rootDir: root, scope: "pg-a", files: ["packages/core/test/a.test.mjs"], env: writeOnlyEnv });
+  assert.equal(writeOnlyPlan.hashes.get("packages/core/test/a.test.mjs"), coldA.hashes.get("packages/core/test/a.test.mjs"));
 });

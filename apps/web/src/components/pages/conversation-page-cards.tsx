@@ -11,9 +11,11 @@ import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import { pageApi, type PageDocument } from "@/lib/pages/page-client";
 import { refetchUnlessHumanPush } from "@/components/dashboard/workspace-resource-push";
 import type { FlowLinkedMemoryCandidate } from "@/components/dashboard/flow-linked-memory-model";
-import { selectPreferredConversationPageLinks } from "@/components/dashboard/memory-activity-model";
-
-const MAX_LINKED_PAGES = 12;
+import {
+  linkNeedsInlinePageDocument,
+  MAX_CONVERSATION_LINKED_PAGES,
+  selectPreferredConversationPageLinks,
+} from "@/components/dashboard/memory-activity-model";
 
 export type ConversationPage = {
   pageId: string;
@@ -30,12 +32,6 @@ export type ConversationPage = {
 const EMPTY_CONVERSATION_PAGES: readonly ConversationPage[] = [];
 const EMPTY_PENDING_CONVERSATION_PAGES: readonly FlowLinkedMemoryCandidate[] = [];
 const EMPTY_LINKED_PAGE_IDS: readonly string[] = [];
-
-function linkNeedsInlinePageDocument(link: { readonly quote: string | null; readonly source: PageLink["source"] }): boolean {
-  // `page_link_upsert_v4` ranks `manual` above `edit`, so a manually linked page later
-  // edited in this Flow retains `source: "manual"` and relies on `revisionInfo` to render.
-  return Boolean(link.quote) || link.source === "edit" || link.source === "manual";
-}
 
 /**
  * The Memory pages a conversation touches, one per page: a discussion's passage
@@ -69,7 +65,7 @@ export function useConversationPages({
     queryFn: ({ signal }) => pageApi.links(spaceId, token!, { conversationId }, signal).then((result) => result.links),
   });
   const targets = useMemo(
-    () => (effectiveSuppressEmbeds ? [] : selectPreferredConversationPageLinks(links.data ?? [], excludePageId, MAX_LINKED_PAGES)),
+    () => (effectiveSuppressEmbeds ? [] : selectPreferredConversationPageLinks(links.data ?? [], excludePageId, MAX_CONVERSATION_LINKED_PAGES)),
     [effectiveSuppressEmbeds, excludePageId, links.data],
   );
   const linkedPageIds = useMemo(

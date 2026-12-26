@@ -84,10 +84,11 @@ integration("Wave 4 billing: grant never blocks earlier paid webhook, expired go
     SET billing_provider='google', current_period_end=$1, seat_quantity=5 WHERE space_id='sp-bill'`, [past]);
   const readGoogle = await billing.readSpaceBilling({ requestId: randomUUID(), spaceId: "sp-bill", actorUserId: "new-owner" });
   assert.equal(readGoogle.billing.plan, "free");
-  // Reduce to 1 member so seat_limit doesn't trigger; exhaust 500 free messages so only an active Pro plan would allow a write.
+  // Reduce to 1 member so seat_limit doesn't trigger; exhaust 500 monthly account Free credits so only an active Pro plan would allow a write.
   await pg.run(`DELETE FROM data.space_members WHERE space_id='sp-bill' AND user_id='owner'`);
-  await pg.run(`INSERT INTO data.space_billing_usage(space_id,free_message_count,version,created_at,updated_at)
-    VALUES('sp-bill',500,1,now(),now()) ON CONFLICT(space_id) DO UPDATE SET free_message_count=500`);
+  const currentMonth = `${nowIso.slice(0, 7)}-01`;
+  await pg.run(`INSERT INTO data.account_free_credit_state(owner_user_id,period_start,credits_used,version,created_at,updated_at)
+    VALUES('new-owner',$1::date,500,1,now(),now()) ON CONFLICT(owner_user_id) DO UPDATE SET period_start=$1::date,credits_used=500`, [currentMonth]);
   const googleExpiredWrite = await db.transaction({ requestId: randomUUID(), operation: "test.google_expired" }, (tx) =>
     spaceBilling.durableWrite(tx, {
       spaceId: "sp-bill", author: "user", creditsWaived: false,

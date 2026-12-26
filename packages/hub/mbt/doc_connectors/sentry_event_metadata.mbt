@@ -472,6 +472,13 @@ fn collect_browser_error_diagnostics(
     Some(d) => if is_sentry_diagnostic_id(d) { facts.push("digest=" + d) }
     None => ()
   }
+  match j_get_str(extra, "componentTrail") {
+    Some(trail) =>
+      if is_sentry_diagnostic_id(trail) {
+        facts.push("componentTrail=" + trail)
+      }
+    None => ()
+  }
   if facts.length() > 0 {
     lines.push("Browser error facts: " + join_strings(facts, " \u{00b7} "))
   }

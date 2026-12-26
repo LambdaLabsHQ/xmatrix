@@ -13,6 +13,7 @@ import { PaperPopover } from "@/components/ui/material-surfaces";
 import { LiveChannelVoiceBlock } from "@/components/voice/voice-transcript-block";
 import { getDesktopBridge } from "@/lib/desktop/bridge";
 import { isExtensionInlinePopover } from "@/lib/extension-embed";
+import { useReaderLocale } from "@/lib/onboarding-locale";
 import { cn } from "@/lib/utils";
 import { ImagePlus } from "lucide-react";
 import {
@@ -39,6 +40,7 @@ import { DocumentJumpToTail } from "./document-block-controls";
 import { FlowActiveMemoryCursorWindows, FlowTimelineMemoryHeader } from "./flow-linked-memory";
 import { type LiveBlockCaretTarget } from "./lazy-live-block-editor";
 import { hasNonEmptyDocumentSelection } from "./live-block-dom-helpers";
+import { formatOpenRedexPillLabel } from "./live-redex-index";
 import { TAIL_INSERT_ANCHOR_KEY } from "./live-block-draft-state";
 import { RemoteLiveInsertBlock } from "./live-block-slots";
 import { ChannelBlockInvocationProvider, MentionReadChannelScopeProvider } from "./mention-read-chip";
@@ -173,6 +175,7 @@ export const MessageTimeline = memo(function MessageTimeline(props: Parameters<t
     handleMobileRailInspect, transactions, mergeSavedInsert, renderTimelineRow,
   } = rendered;
 
+  const readerLocale = useReaderLocale();
   const openingRowHeights = resolvedOpeningMeasure?.rowHeights;
   const measuredRowHeights = openingRowHeights ? Array.from(openingRowHeights.values()) : [];
   const openingFallbackRowHeight = measuredRowHeights.length > 0
@@ -675,7 +678,7 @@ export const MessageTimeline = memo(function MessageTimeline(props: Parameters<t
                           className="ml-auto inline-flex shrink-0 items-center gap-1 rounded-full bg-[color-mix(in_oklab,var(--m-ink-attention,var(--accent))_12%,transparent)] px-2.5 py-0.5 text-[11.5px] font-medium text-[var(--m-ink-attention,var(--accent))] transition-colors hover:bg-[color-mix(in_oklab,var(--m-ink-attention,var(--accent))_20%,transparent)]"
                           title={openRedexes.map((entry) => entry.label).join(" · ")}
                         >
-                          <span>{openRedexes.length} 项待处理</span>
+                          <span>{formatOpenRedexPillLabel(openRedexes.length, readerLocale)}</span>
                         </button>
                       )}
                     </div>
@@ -691,10 +694,10 @@ export const MessageTimeline = memo(function MessageTimeline(props: Parameters<t
                   onPointerDown={handleTimelinePointerDown}
                   onKeyDown={handleTimelineKeyDown}
                   onTouchStart={handleTimelineScrollGesture}
-                  onTouchMove={handleTimelineScrollStart}
-                  onWheel={() => {
+                  onTouchMove={() => handleTimelineScrollStart()}
+                  onWheel={(event) => {
                     handleTimelineScrollGesture();
-                    handleTimelineScrollStart();
+                    handleTimelineScrollStart(event.deltaY);
                   }}
                   onScroll={(event) => {
                     const scrollTop = event.currentTarget.scrollTop;
@@ -950,7 +953,10 @@ export const MessageTimeline = memo(function MessageTimeline(props: Parameters<t
                     }}
                   >
                     <SelectionToolbarPopover primaryAction={{
-                      label: "Comment", ariaLabel: "评论", dataAction: "start-reduction-request",
+                      label: readerLocale === "zh" ? "评论" : "Comment",
+                      ariaLabel: readerLocale === "zh" ? "评论" : "Comment",
+                      title: readerLocale === "zh" ? "评论" : "Comment",
+                      dataAction: "start-reduction-request",
                       onMouseDown: (event) => event.preventDefault(),
                       onClick: () => {
                         const { anchor, focus, quote } = rangeComment.range;

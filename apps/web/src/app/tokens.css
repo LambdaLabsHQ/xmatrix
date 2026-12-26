@@ -142,8 +142,8 @@
 .xmatrix-app,
 .public-page {
   --font-weight-black: 760;
-  --app-safe-area-top: env(safe-area-inset-top, 0px);
-  --app-safe-area-bottom: env(safe-area-inset-bottom, 0px);
+  --app-safe-area-top: var(--android-safe-area-top, env(safe-area-inset-top, 0px));
+  --app-safe-area-bottom: var(--android-safe-area-bottom, env(safe-area-inset-bottom, 0px));
   --destructive: oklch(0.6 0.12 25);
   --m-ink-alert: oklch(0.5 0.12 25);
   --m-plan-blocked-ink: var(--m-ink-alert);

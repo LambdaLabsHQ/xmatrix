@@ -40,6 +40,8 @@ export interface DownloadPageCopy {
   androidNotes: string;
   macZipArm: string;
   macZipIntel: string;
+  docsLink: string;
+  supportLink: string;
 }
 
 export interface SupportPageCopy {
@@ -55,6 +57,11 @@ export interface SupportPageCopy {
   setupBefore: string;
   setupLink: string;
   setupAfter: string;
+  resourcesHeading: string;
+  agentsGuideLink: string;
+  connectorsGuideLink: string;
+  privacyGuideLink: string;
+  downloadAppLink: string;
   subsHeading: string;
   subsBody: string;
 }
@@ -93,6 +100,8 @@ export interface AlternativesChromeCopy {
   downloadShort: string;
   moreComparisons: string;
   linkLabel: (name: string) => string;
+  relatedGuidesHeading: string;
+  relatedGuides: readonly { basePath: string; label: string }[];
 }
 
 export interface SitePagesCopy {
@@ -145,6 +154,8 @@ export const sitePagesCopy: Readonly<Record<SiteLocale, SitePagesCopy>> = {
       androidNotes: "Android release notes",
       macZipArm: "macOS ZIP, Apple Silicon",
       macZipIntel: "macOS ZIP, Intel",
+      docsLink: "Setup & CLI guide",
+      supportLink: "Need help? Visit Support",
     },
     support: {
       metaTitle: "xMatrix Support: account, billing, connectors and agents",
@@ -163,6 +174,11 @@ export const sitePagesCopy: Readonly<Record<SiteLocale, SitePagesCopy>> = {
       setupLink: "user guide",
       setupAfter:
         " explains how to set up xMatrix, connect agents and apps, and work with Conversations and Pages. If the guide does not answer your question, email us using the address above.",
+      resourcesHeading: "Popular topics",
+      agentsGuideLink: "Working with coding agents",
+      connectorsGuideLink: "Connected apps & permissions",
+      privacyGuideLink: "Telemetry & local privacy",
+      downloadAppLink: "Download desktop & mobile apps",
       subsHeading: "Subscriptions and purchases",
       subsBody:
         "For a purchase made through Apple, manage or cancel it in your device’s Settings under your Apple Account’s Subscriptions. In xMatrix, use Restore purchases on the Billing settings screen to check an existing purchase. Email us if your plan or access still looks wrong.",
@@ -196,11 +212,18 @@ export const sitePagesCopy: Readonly<Record<SiteLocale, SitePagesCopy>> = {
       faqHeading: "Frequently asked questions",
       finalHeading: "Try xMatrix free with your existing coding agents.",
       finalBody:
-        "Keep your Claude Code, Codex, Cursor, Gemini, or Antigravity subscriptions. Free includes up to 3 people, unlimited agents, and 500 lifetime writes per Space; Pro is $10/human seat/month ($8/mo billed annually).",
+        "Keep your Claude Code, Codex, Cursor, Gemini, or Antigravity subscriptions. Free includes up to 3 people per Space, unlimited agents, and 500 monthly Collaboration Credits per account; Pro is $10/human seat/month ($8/mo billed annually).",
       startFreeShort: "Start Free",
       downloadShort: "Download",
       moreComparisons: "More coding-agent comparisons",
       linkLabel: (name) => `${name} Alternatives`,
+      relatedGuidesHeading: "Explore the xMatrix user guide",
+      relatedGuides: [
+        { basePath: "/docs/agents", label: "Working with 34 coding agents" },
+        { basePath: "/docs/pages", label: "Living Memory pages & Space Dream" },
+        { basePath: "/docs/connectors", label: "40+ connected apps & approvals" },
+        { basePath: "/docs/project-wiki", label: "Build a living project wiki" },
+      ],
     },
   },
   zh: {
@@ -245,6 +268,8 @@ export const sitePagesCopy: Readonly<Record<SiteLocale, SitePagesCopy>> = {
       androidNotes: "Android 版本说明",
       macZipArm: "macOS ZIP（Apple Silicon）",
       macZipIntel: "macOS ZIP（Intel）",
+      docsLink: "安装与 CLI 使用指南",
+      supportLink: "需要帮助？前往支持中心",
     },
     support: {
       metaTitle: "xMatrix 支持：账号、订阅、连接器与编程智能体帮助",
@@ -259,6 +284,11 @@ export const sitePagesCopy: Readonly<Record<SiteLocale, SitePagesCopy>> = {
       setupBefore: "请查阅",
       setupLink: "使用指南",
       setupAfter: "，了解如何配置 xMatrix、接入智能体与连接器，以及协作使用频道和活页面。如指南未解答你的疑问，欢迎发邮件联系。",
+      resourcesHeading: "常用帮助主题",
+      agentsGuideLink: "使用编程智能体",
+      connectorsGuideLink: "已连接应用与权限控制",
+      privacyGuideLink: "遥测与本地隐私",
+      downloadAppLink: "下载桌面与移动端应用",
       subsHeading: "订阅与购买",
       subsBody: "通过 Apple 购买的订阅，请在设备的「设置 → Apple 账户 → 订阅」中管理或取消。在 xMatrix 的「设置 → 计费」页面可使用「恢复购买」核对已有订单。如果方案或权限显示异常，请发邮件给我们。",
     },
@@ -290,11 +320,18 @@ export const sitePagesCopy: Readonly<Record<SiteLocale, SitePagesCopy>> = {
       stepLabel: (index) => `第 ${index} 步`,
       faqHeading: "常见问题",
       finalHeading: "直接用你现有的编程智能体免费试用 xMatrix。",
-      finalBody: "继续使用你已有的 Claude Code、Codex、Cursor、Gemini 或 Antigravity 订阅。免费版支持最多 3 人、不限智能体、每个 Space 共 500 次写入；Pro 每人每月 $10（年付 $8/月）。",
+      finalBody: "继续使用你已有的 Claude Code、Codex、Cursor、Gemini 或 Antigravity 订阅。免费版支持每个 Space 最多 3 人、不限智能体、每账号每月 500 点共享协作额度；Pro 每人每月 $10（年付 $8/月）。",
       startFreeShort: "免费开始",
       downloadShort: "下载客户端",
       moreComparisons: "更多竞品对比",
       linkLabel: (name) => `${name} 替代`,
+      relatedGuidesHeading: "深入阅读 xMatrix 使用指南",
+      relatedGuides: [
+        { basePath: "/docs/agents", label: "接入 34 种编程智能体" },
+        { basePath: "/docs/pages", label: "活记忆页面与 Space Dream" },
+        { basePath: "/docs/connectors", label: "40+ 已连接应用与审批" },
+        { basePath: "/docs/project-wiki", label: "搭建活项目 Wiki" },
+      ],
     },
   },
   "zh-tw": {
@@ -339,6 +376,8 @@ export const sitePagesCopy: Readonly<Record<SiteLocale, SitePagesCopy>> = {
       androidNotes: "Android 版本說明",
       macZipArm: "macOS ZIP（Apple Silicon）",
       macZipIntel: "macOS ZIP（Intel）",
+      docsLink: "安裝與 CLI 使用指南",
+      supportLink: "需要協助？前往支援中心",
     },
     support: {
       metaTitle: "xMatrix 支援：帳號、訂閱、整合工具與程式設計代理協助",
@@ -353,6 +392,11 @@ export const sitePagesCopy: Readonly<Record<SiteLocale, SitePagesCopy>> = {
       setupBefore: "請參考",
       setupLink: "使用指南",
       setupAfter: "，了解如何設定 xMatrix、連接代理與服務，以及運用對話和即時頁面。若仍未解決，歡迎直接來信。",
+      resourcesHeading: "常見主題",
+      agentsGuideLink: "與程式設計代理協作",
+      connectorsGuideLink: "已連結應用程式與權限",
+      privacyGuideLink: "遙測與本地隱私",
+      downloadAppLink: "下載桌面與行動應用",
       subsHeading: "訂閱與購買",
       subsBody: "透過 Apple 購買的方案，請於裝置「設定 → Apple 帳號 → 訂閱項目」管理或取消。在 xMatrix 帳單設定頁可點選「回復購買」確認紀錄。若方案或權限異常，請來信告知。",
     },
@@ -384,11 +428,18 @@ export const sitePagesCopy: Readonly<Record<SiteLocale, SitePagesCopy>> = {
       stepLabel: (index) => `步驟 ${index}`,
       faqHeading: "常見問題",
       finalHeading: "帶上既有的程式設計代理，免費體驗 xMatrix。",
-      finalBody: "沿用你原本的 Claude Code、Codex、Cursor、Gemini 或 Antigravity 訂閱。免費方案支援最多 3 人、不限代理數、每個 Space 共 500 次寫入；Pro 每人每月 $10（年繳 $8/月）。",
+      finalBody: "沿用你原本的 Claude Code、Codex、Cursor、Gemini 或 Antigravity 訂閱。免費方案支援每個 Space 最多 3 人、不限代理數、每帳號每月 500 點共用協作額度；Pro 每人每月 $10（年繳 $8/月）。",
       startFreeShort: "免費開始",
       downloadShort: "下載應用",
       moreComparisons: "更多競品比較",
       linkLabel: (name) => `${name} 替代`,
+      relatedGuidesHeading: "深入了解 xMatrix 使用指南",
+      relatedGuides: [
+        { basePath: "/docs/agents", label: "連接 34 種程式設計代理" },
+        { basePath: "/docs/pages", label: "即時記憶頁面與 Space Dream" },
+        { basePath: "/docs/connectors", label: "40+ 已連結應用程式與審批" },
+        { basePath: "/docs/project-wiki", label: "建立活專案 Wiki" },
+      ],
     },
   },
   ja: {
@@ -433,6 +484,8 @@ export const sitePagesCopy: Readonly<Record<SiteLocale, SitePagesCopy>> = {
       androidNotes: "Android 版リリースノート",
       macZipArm: "macOS ZIP（Apple Silicon）",
       macZipIntel: "macOS ZIP（Intel）",
+      docsLink: "セットアップ・CLI ガイド",
+      supportLink: "お困りの方はこちら（サポート）",
     },
     support: {
       metaTitle: "xMatrix サポート：アカウント・料金・連携アプリ・エージェント",
@@ -447,6 +500,11 @@ export const sitePagesCopy: Readonly<Record<SiteLocale, SitePagesCopy>> = {
       setupBefore: "詳しくは",
       setupLink: "ユーザーガイド",
       setupAfter: "をご覧ください。エージェントや外部アプリの接続方法、会話とページの使い方を解説しています。解決しない場合は上記メールアドレスまでご連絡ください。",
+      resourcesHeading: "関連ガイド・リンク",
+      agentsGuideLink: "コーディングエージェントの運用",
+      connectorsGuideLink: "連携アプリと権限設定",
+      privacyGuideLink: "テレメトリとローカルプライバシー",
+      downloadAppLink: "デスクトップ・モバイル版をダウンロード",
       subsHeading: "サブスクリプションとお支払い",
       subsBody: "Apple 経由でご購入いただいたプランの管理・解約は、端末の「設定 → Apple Account → サブスクリプション」から行えます。xMatrix の請求設定画面にある「購入を復元」から既存プランを再確認できます。表示に不備がある場合はメールでご連絡ください。",
     },
@@ -478,11 +536,18 @@ export const sitePagesCopy: Readonly<Record<SiteLocale, SitePagesCopy>> = {
       stepLabel: (index) => `ステップ ${index}`,
       faqHeading: "よくある質問",
       finalHeading: "今お使いのコーディングエージェントのまま、xMatrix を無料で試す。",
-      finalBody: "Claude Code、Codex、Cursor、Gemini、Antigravity の既存サブスクリプションをそのまま利用可能。Free は 3 名まで・エージェント無制限・Space あたり累計 500 回書き込み、Pro は月額 $10/人（年払い $8/月）。",
+      finalBody: "Claude Code、Codex、Cursor、Gemini、Antigravity の既存サブスクリプションをそのまま利用可能。Free は 1 Space 3 名まで・エージェント無制限・アカウントあたり月 500 コラボレーションクレジット、Pro は月額 $10/人（年払い $8/月）。",
       startFreeShort: "無料で始める",
       downloadShort: "ダウンロード",
       moreComparisons: "その他のツール比較",
       linkLabel: (name) => `${name} 代替`,
+      relatedGuidesHeading: "xMatrix ユーザーガイドを読む",
+      relatedGuides: [
+        { basePath: "/docs/agents", label: "34 種のコーディングエージェント運用" },
+        { basePath: "/docs/pages", label: "ライブ Memory ページと Space Dream" },
+        { basePath: "/docs/connectors", label: "40 以上の連携アプリと承認ルール" },
+        { basePath: "/docs/project-wiki", label: "プロジェクト Wiki を構築する" },
+      ],
     },
   },
   ko: {
@@ -527,6 +592,8 @@ export const sitePagesCopy: Readonly<Record<SiteLocale, SitePagesCopy>> = {
       androidNotes: "Android 릴리스 노트",
       macZipArm: "macOS ZIP (Apple Silicon)",
       macZipIntel: "macOS ZIP (Intel)",
+      docsLink: "설치 및 CLI 가이드",
+      supportLink: "도움이 필요하신가요? 지원 센터",
     },
     support: {
       metaTitle: "xMatrix 지원: 계정, 구독, 연동 앱, 코딩 에이전트 도움말",
@@ -541,6 +608,11 @@ export const sitePagesCopy: Readonly<Record<SiteLocale, SitePagesCopy>> = {
       setupBefore: "자세한 설정과 사용법은 ",
       setupLink: "사용자 가이드",
       setupAfter: "에서 확인할 수 있습니다. 가이드에 답이 없다면 위 이메일로 편하게 문의해 주세요.",
+      resourcesHeading: "자주 찾는 문서",
+      agentsGuideLink: "코딩 에이전트 사용하기",
+      connectorsGuideLink: "연결된 앱 및 권한 관리",
+      privacyGuideLink: "원격 측정 및 로컬 개인정보",
+      downloadAppLink: "데스크톱·모바일 앱 다운로드",
       subsHeading: "구독 및 결제",
       subsBody: "Apple을 통해 결제한 구독은 기기의 '설정 → Apple 계정 → 구독'에서 관리하거나 해지할 수 있습니다. xMatrix 결제 설정 화면의 '구매 복원'으로 기존 결제를 확인할 수 있으며, 플랜이 정상 반영되지 않으면 이메일로 알려 주세요.",
     },
@@ -572,11 +644,18 @@ export const sitePagesCopy: Readonly<Record<SiteLocale, SitePagesCopy>> = {
       stepLabel: (index) => `${index}단계`,
       faqHeading: "자주 묻는 질문",
       finalHeading: "기존 코딩 에이전트 그대로 xMatrix를 무료로 시작하세요.",
-      finalBody: "Claude Code, Codex, Cursor, Gemini, Antigravity 구독을 그대로 유지합니다. Free는 최대 3명·무제한 에이전트·Space당 누적 500회 쓰기 무료, Pro는 인당 월 $10(연간 월 $8).",
+      finalBody: "Claude Code, Codex, Cursor, Gemini, Antigravity 구독을 그대로 유지합니다. Free는 Space당 최대 3명·무제한 에이전트·계정당 월 500 협업 크레딧 무료, Pro는 인당 월 $10(연간 월 $8).",
       startFreeShort: "무료 시작",
       downloadShort: "다운로드",
       moreComparisons: "다른 도구 비교 더 보기",
       linkLabel: (name) => `${name} 대안`,
+      relatedGuidesHeading: "xMatrix 사용자 가이드 살펴보기",
+      relatedGuides: [
+        { basePath: "/docs/agents", label: "34종 코딩 에이전트 사용하기" },
+        { basePath: "/docs/pages", label: "라이브 Memory 페이지와 Space Dream" },
+        { basePath: "/docs/connectors", label: "40+ 연결된 앱 및 승인 정책" },
+        { basePath: "/docs/project-wiki", label: "프로젝트 위키 만들기" },
+      ],
     },
   },
   es: {
@@ -621,6 +700,8 @@ export const sitePagesCopy: Readonly<Record<SiteLocale, SitePagesCopy>> = {
       androidNotes: "Notas de versión de Android",
       macZipArm: "macOS ZIP, Apple Silicon",
       macZipIntel: "macOS ZIP, Intel",
+      docsLink: "Guía de instalación y CLI",
+      supportLink: "¿Necesitas ayuda? Ir a Soporte",
     },
     support: {
       metaTitle: "Soporte de xMatrix: cuenta, suscripción, conectores y agentes",
@@ -635,6 +716,11 @@ export const sitePagesCopy: Readonly<Record<SiteLocale, SitePagesCopy>> = {
       setupBefore: "La ",
       setupLink: "guía de usuario",
       setupAfter: " explica cómo configurar xMatrix, conectar agentes y servicios, y trabajar con Conversaciones y Páginas. Si no responde tu duda, escríbenos al correo anterior.",
+      resourcesHeading: "Temas frecuentes",
+      agentsGuideLink: "Trabajar con agentes de código",
+      connectorsGuideLink: "Apps conectadas y permisos",
+      privacyGuideLink: "Telemetría y privacidad local",
+      downloadAppLink: "Descargar apps de escritorio y móvil",
       subsHeading: "Suscripciones y compras",
       subsBody: "Para compras realizadas a través de Apple, gestiónalas o cancélalas en Ajustes de tu dispositivo → Cuenta de Apple → Suscripciones. En xMatrix puedes usar «Restaurar compras» en la configuración de facturación. Escríbenos si tu plan no se refleja bien.",
     },
@@ -666,11 +752,18 @@ export const sitePagesCopy: Readonly<Record<SiteLocale, SitePagesCopy>> = {
       stepLabel: (index) => `Paso ${index}`,
       faqHeading: "Preguntas frecuentes",
       finalHeading: "Prueba xMatrix gratis con los agentes de código que ya usas.",
-      finalBody: "Mantén tus suscripciones de Claude Code, Codex, Cursor, Gemini o Antigravity. Free incluye hasta 3 personas, agentes ilimitados y 500 escrituras de por vida por Space; Pro cuesta $10/asiento/mes ($8/mes anual).",
+      finalBody: "Mantén tus suscripciones de Claude Code, Codex, Cursor, Gemini o Antigravity. Free incluye hasta 3 personas por Space, agentes ilimitados y 500 créditos mensuales de colaboración por cuenta; Pro cuesta $10/asiento/mes ($8/mes anual).",
       startFreeShort: "Empezar gratis",
       downloadShort: "Descargar",
       moreComparisons: "Más comparativas de agentes",
       linkLabel: (name) => `Alternativas a ${name}`,
+      relatedGuidesHeading: "Explora la guía de usuario de xMatrix",
+      relatedGuides: [
+        { basePath: "/docs/agents", label: "Trabajar con 34 agentes de código" },
+        { basePath: "/docs/pages", label: "Páginas vivas de Memory y Space Dream" },
+        { basePath: "/docs/connectors", label: "Más de 40 apps conectadas y aprobaciones" },
+        { basePath: "/docs/project-wiki", label: "Crear una wiki de proyecto viva" },
+      ],
     },
   },
 };

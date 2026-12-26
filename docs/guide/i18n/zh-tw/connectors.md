@@ -51,7 +51,7 @@ Google 相關應用程式不支援暫停：只要停止服務，xMatrix 就會�
 
 GitHub 支援的類型包括 `issues`、`pulls`、`comments`、`reviews`、`commits`、`checks`、`status`、`releases` 與 `code-scanning`。加上 `except:LOGIN` 可排除特定 GitHub 帳號產生的活動（包含該帳號開啟的 Issue、PR 及其他事件）。例如 `@github:subscribe:acme/web issues pulls except:octocat` 會推送除了 `octocat` 以外所有人的 Issue 與 PR；`@github:unsubscribe:acme/web except:octocat` 則會取消這項排除條件。由 Agent 開啟的 Pull Request 會自動訂閱回該 Agent 所在的對話，因此 CI 結果、審查意見與合併狀態都會直接回報到當初派工的地方。
 
-外部事件也能自動啟動 Agent：只要在頁面上撰寫監聽事件的[程式](programs.md#events-from-connected-apps)即可。
+外部事件也能自動啟動 Agent：只要在頁面上撰寫監聽事件的[程式](programs.md#接收已連結應用程式的事件)即可。
 
 ## GitHub
 
@@ -176,9 +176,9 @@ GitHub 支援的類型包括 `issues`、`pulls`、`comments`、`reviews`、`comm
 @appstoreconnect:release:com.example.app 1.2.0
 ```
 
-- `subscribe` 會自動替你在 Apple 端註冊應用程式的 Webhook。對話隨後便會即時收到建置處理完成通知，以及每次版本狀態變更：等待審查、審查中、遭拒、核准、已上架。你可以搭配[程式](programs.md#events-from-connected-apps)監聽這些事件，在遭拒時自動叫醒 Agent 處理。
+- `subscribe` 會自動替你在 Apple 端註冊應用程式的 Webhook。對話隨後便會即時收到建置處理完成通知，以及每次版本狀態變更：等待審查、審查中、遭拒、核准、已上架。你可以搭配[程式](programs.md#接收已連結應用程式的事件)監聽這些事件，在遭拒時自動叫醒 Agent 處理。
 - `create_version` 會建立下一個手動發布的版本；加上 `release=after_approval` 則會在審查通過後立即自動上架。App Review 聯絡人與測試帳號資訊會從上一版本自動沿用，不會暴露在對話訊息中。
-- `set_build` 在 Apple 處理完建置後指定你要綁定的建置編號。負責編譯的 Agent 即使主機上沒有任何 Apple 金鑰也能完成上傳：請見下方[上傳檔案](#uploading-files)。
+- `set_build` 在 Apple 處理完建置後指定你要綁定的建置編號。負責編譯的 Agent 即使主機上沒有任何 Apple 金鑰也能完成上傳：請見下方[上傳檔案](#上傳檔案)。
 - `submit` 將版本送交 App Review。若因商品頁資訊缺漏而遭 Apple 拒絕，回執會明確列出缺少的項目。
 - `release` 發布已通過審查、等待開發者手動上架的版本。加上 `phased` 可啟用 7 天分階段發布；`pause_phased_release` 暫停、`resume_phased_release` 恢復、`complete_phased_release` 立即推送給所有使用者。一旦發布即無法復原。Space 管理員可以將 App Store Connect 權限設為 Read only 來鎖定寫入操作。
 
@@ -292,3 +292,5 @@ Gmail 的搜尋（`search`）與讀取（`read`）會將信件內容張貼至對
 Gmail 的寄信（`send`）與回信（`reply`）預設為 **Ask（先詢問）**。每一筆請求都會出現在對話的 **Pending approvals（待核准）** 中，清楚顯示寄件者、收件者、主旨與內文。由 Space 管理員決定 **Allow once（允許一次）** 或 **Disallow（拒絕）**。核准一封信不會自動放行下一封；等待審核期間系統不會寄出任何郵件。
 
 前往 Apps → Gmail → Permissions，你可以切換 **Read only（唯讀）**、**Ask first（寫入前先詢問）** 或 **Read and write（讀寫皆允許）**。這項設定套用於該連線在所有對話中的行為：三種模式都允許讀取，Ask 會逐筆暫存變更待核准，Read and write 則直接執行變更。目前不提供針對單一頻道或單一操作的個別規則。Calendar 預設為 Read and write；Gmail、Google Ads、X 與 Linear 預設為 Ask first；GitHub 則支援 Read only 或 Read and write。
+
+正在比較工單或聊天橋接型代理方案？查看 xMatrix 與 [Linear Agents](/linear-alternatives) 及 [Slack Code](/slack-code-alternatives) 的比較。

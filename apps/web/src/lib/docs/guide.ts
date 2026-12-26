@@ -10,6 +10,7 @@ import { pageBlocks } from "@xmatrix/protocol";
 
 import { localizedPath, type SiteLocale } from "@/lib/site-locales";
 import { localizedSitePageMetadata } from "@/lib/site-metadata";
+import { modelsHref } from "@/lib/site-url";
 
 import agentsEn from "../../../../../docs/guide/agents.md?raw";
 import aiAppsEn from "../../../../../docs/guide/ai-apps.md?raw";
@@ -223,8 +224,57 @@ export function guidePageMetadata(slug: string[] | undefined, locale: SiteLocale
   return localizedSitePageMetadata(locale, page.basePath, page.searchTitle, page.description, "article");
 }
 
-/** `syntax.md#mentions` as written in the guide becomes `/docs/syntax#mentions` (or localized equivalent). */
+const SAME_ORIGIN_SITE_HOSTS = new Set(["xmatrix.page", "www.xmatrix.page"]);
+
+function isLocalizableSitePath(pathname: string): boolean {
+  return (
+    pathname === "/" ||
+    pathname === "/download" ||
+    pathname === "/support" ||
+    pathname === "/docs" ||
+    pathname.startsWith("/docs/") ||
+    /^\/[a-z0-9-]+-alternatives$/u.test(pathname)
+  );
+}
+
+/**
+ * Rewrites Markdown links in the user guide for the active locale:
+ * - `syntax.md#mentions` -> `/docs/syntax#mentions` (or localized equivalent)
+ * - `/models/` -> production model leaderboard (`/models/zh/` for `zh`/`zh-tw`)
+ * - same-origin site paths (`/`, `/download`, `/support`, `/<slug>-alternatives`,
+ *   or `https://xmatrix.page/...` pointing to them) -> `localizedPath(locale, basePath)`
+ */
 export function guideLinkHref(href: string, locale: SiteLocale = "en"): string {
   const rewritten = rewriteGuideLinkHref(href);
-  return rewritten ? localizedPath(locale, rewritten.basePath) + rewritten.hash : href;
+  if (rewritten) return localizedPath(locale, rewritten.basePath) + rewritten.hash;
+
+  let pathname: string | null = null;
+  let hash = "";
+  if (href.startsWith("/") && !href.startsWith("//")) {
+    const parsed = new URL(href, "https://xmatrix.page");
+    if (!parsed.search) {
+      pathname = parsed.pathname;
+      hash = parsed.hash;
+    }
+  } else if (href.startsWith("https://") || href.startsWith("http://")) {
+    try {
+      const parsed = new URL(href);
+      if (SAME_ORIGIN_SITE_HOSTS.has(parsed.hostname.toLowerCase()) && !parsed.search) {
+        pathname = parsed.pathname;
+        hash = parsed.hash;
+      }
+    } catch {
+      return href;
+    }
+  }
+
+  if (pathname === null) return href;
+  const normalized = pathname.length > 1 && pathname.endsWith("/") ? pathname.slice(0, -1) : pathname;
+  if (normalized === "/models") {
+    return `${modelsHref(locale)}${hash}`;
+  }
+  if (isLocalizableSitePath(normalized)) {
+    return localizedPath(locale, normalized) + hash;
+  }
+  return href;
 }

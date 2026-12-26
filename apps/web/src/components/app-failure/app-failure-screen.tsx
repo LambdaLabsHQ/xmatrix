@@ -15,10 +15,12 @@ import { canAutoReloadStaleBuild, tryReloadStaleBuild } from "@/lib/stale-build-
  */
 export function AppFailureScreen({
   error,
+  info,
   reset,
   boundary = "route",
 }: {
   error: Error & { digest?: string };
+  info?: { componentStack?: string };
   reset: () => void;
   boundary?: ScreenErrorBoundaryKind;
 }) {
@@ -26,18 +28,19 @@ export function AppFailureScreen({
   const [autoReloading, setAutoReloading] = useState(() => stale && canAutoReloadStaleBuild());
   const [reported, setReported] = useState<{ error: Error; reference: string } | null>(null);
   const reloadAttemptedRef = useRef(false);
+  const componentStack = info?.componentStack;
 
   useEffect(() => {
     console.error("[xmatrix] screen failed to render", error);
     if (stale) return;
     let active = true;
-    void reportScreenRenderError(error, { boundary }).then((reference) => {
+    void reportScreenRenderError(error, { boundary, componentStack }).then((reference) => {
       if (active && reference) setReported({ error, reference });
     });
     return () => {
       active = false;
     };
-  }, [error, stale, boundary]);
+  }, [error, stale, boundary, componentStack]);
 
   useEffect(() => {
     if (!autoReloading || reloadAttemptedRef.current) return;

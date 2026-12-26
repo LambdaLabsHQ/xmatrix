@@ -20,17 +20,20 @@ runs:
       if: runner.environment == 'github-hosted' && runner.os == 'Linux'
       uses: actions/cache/restore@v6
       with:
-        # Match only the pinned compiler, not a preinstalled runner toolchain.
-        path: ~/.rustup/toolchains/1.96.0-*
+        # Match only the pinned compiler and kache binary, not ambient runner toolchains.
+        path: |
+          ~/.rustup/toolchains/1.96.0-*
+          ~/.local/accelerator-ci/kache/v2.5.1
         key: rust-toolchain-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/actions/setup-unix-rust-toolchain/action.yml', '.github/actions/setup-rust-kache/action.yml') }}
 
     - name: Install pinned Unix Rust toolchain
-      if: runner.os != 'Windows'
+      if: runner.os != 'Windows' && inputs.cached-toolchain != 'true'
       uses: ./.github/actions/setup-unix-rust-toolchain
       with:
         components: clippy
         # The Linux Clippy job also checks the Windows target (scripts/ci.mjs).
         targets: x86_64-pc-windows-msvc
+        cached-toolchain: ${{ steps.rust-toolchain-cache.outputs.cache-hit }}
 
     - name: Install pinned Windows Rust toolchain
       if: runner.os == 'Windows'
@@ -133,7 +136,9 @@ runs:
           [System.IO.File]::AppendAllText($env:GITHUB_ENV, "$_`n", $utf8)
         }
 
-    - uses: ./.github/actions/cache-kache-bin
+    - name: Cache pinned kache binary
+      if: runner.os != 'Linux' || runner.environment != 'github-hosted' || steps.rust-toolchain-cache.outputs.cache-hit != 'true'
+      uses: ./.github/actions/cache-kache-bin
 
     - name: Set up kache on Unix
       if: runner.os != 'Windows'

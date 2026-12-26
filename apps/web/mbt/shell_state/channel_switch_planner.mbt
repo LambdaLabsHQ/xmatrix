@@ -36,6 +36,7 @@ pub(all) struct MbtSwitchIntentPlan {
   adoptSettledPreload : Bool
   /// "hit" | "preload" | "miss"
   cache : String
+  recordTiming : Bool
   checkpointClosed : Bool
   hasMessagesMsZero : Bool
 }
@@ -50,6 +51,7 @@ pub fn ss_plan_channel_switch_intent(
     triggerPreload: false,
     adoptSettledPreload: false,
     cache: "miss",
+    recordTiming: false,
     checkpointClosed: false,
     hasMessagesMsZero: false,
   }
@@ -111,6 +113,7 @@ pub fn ss_plan_channel_switch_intent(
     triggerPreload,
     adoptSettledPreload,
     cache,
+    recordTiming: !input.documentHidden,
     checkpointClosed: input.documentHidden,
     hasMessagesMsZero,
   }
@@ -194,6 +197,40 @@ pub fn ss_plan_switch_stalled_stage(
 }
 
 ///|
+pub(all) struct MbtSwitchCompleteInput {
+  hasActive : Bool
+  activeChannelId : String
+  targetChannelId : String
+  hasPerf : Bool
+  documentHidden : Bool
+  view : String
+  nowMs : Double
+  startedAtMs : Double
+}
+
+///|
+pub(all) struct MbtSwitchCompletePlan {
+  shouldClear : Bool
+  shouldReport : Bool
+  visibleMs : Double
+}
+
+///|
+pub fn ss_plan_channel_switch_complete(
+  input : MbtSwitchCompleteInput,
+) -> MbtSwitchCompletePlan {
+  if !input.hasActive || input.activeChannelId != input.targetChannelId {
+    return { shouldClear: false, shouldReport: false, visibleMs: 0.0 }
+  }
+  if !input.hasPerf || input.documentHidden || input.view != "messages" {
+    return { shouldClear: true, shouldReport: false, visibleMs: 0.0 }
+  }
+  let elapsed = input.nowMs - input.startedAtMs
+  let visibleMs = if elapsed > 0.0 { elapsed } else { 0.0 }
+  { shouldClear: true, shouldReport: true, visibleMs }
+}
+
+///|
 pub(all) struct MbtSwitchApproxCountInput {
   hasCatalogMessageCount : Bool
   catalogMessageCount : Double
@@ -263,10 +300,10 @@ pub fn ss_derive_opening_frame_state(
   let awaitingOpeningMemory = input.awaitingBundle &&
     input.hasUserId &&
     input.hasAuthoritativeChannel &&
-    input.heldMessageCount > 0 &&
     !input.heldIsProvisional &&
     !input.hasLocalChanges &&
     !input.hasOpeningContext
+  let _ = input.heldMessageCount
   {
     selectedChannelProvisional,
     selectedChannelKnown,
@@ -287,6 +324,7 @@ pub(all) struct MbtPointerRowIntentInput {
   ctrlKey : Bool
   shiftKey : Bool
   altKey : Bool
+  isRowAction : Bool
   switchTimingIsHitForChannel : Bool
 }
 
@@ -311,7 +349,7 @@ pub fn ss_plan_pointer_row_intent(
       preloadImmediately: false,
     }
   }
-  if input.channelId.length() == 0 {
+  if input.channelId.length() == 0 || input.isRowAction {
     return {
       clearDwell: false,
       scheduleDwellPreload: false,

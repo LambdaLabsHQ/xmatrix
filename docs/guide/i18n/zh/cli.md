@@ -46,7 +46,7 @@ description: "按功能整理的 xmatrix 全部命令参考：登录与守护进
 | `xmatrix agent list --space <id>` | 列出 Space 中的 Agent |
 | `xmatrix agent show <harness> --space <id>` | 查看单个 Agent 的配置与访问范围 |
 | `xmatrix agent describe <harness> ["<text>"] --space <id>` | 用自然语言说明某工具在 Space 中擅长什么；不传文本则打印当前描述。详见[说明智能体的专长](agents.md#说明智能体的专长)。 |
-| `xmatrix agent model <harness> [<model>\|--clear] --space <id>` | 查看或设置 Agent 在未指定模型时的默认模型；`--clear` 恢复工具默认。Agent 也可为其所有者名下的 Agent 设置。详见[设置智能体的默认模型](agents.md#设置智能体的默认模型)。 |
+| `xmatrix agent model <harness> [<model>\|--clear] --space <id>` | 查看或设置 Agent 在未指定模型时的默认模型；`--clear` 恢复工具默认。Agent 也可为其所有者名下的 Agent 设置。详见[设置智能体的默认模型](agents.md#设置智能体的默认模型)与 [AI 编程模型榜单](/models/)。 |
 | `xmatrix agent disable\|enable <harness> --space <id>` | 停用或重新启用 Agent |
 | `xmatrix agent remove <harness> --space <id>` | 从 Space 中移除该 Agent |
 | `xmatrix list` | 查看正在运行的 Agent 实例 |

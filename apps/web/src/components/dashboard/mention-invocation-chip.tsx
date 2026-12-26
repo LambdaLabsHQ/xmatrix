@@ -736,6 +736,7 @@ export function MentionControlChip({ invocation, outcome, notice, sentAt, onRunC
   invocation: AgentControlInvocation; outcome?: AgentControlOutcomeRecord; notice?: CommandNotice;
   sentAt?: string; notes?: readonly CommandNotice[]; onRunCommand?: (body: string) => Promise<void>;
 }) {
+  const locale = useReaderLocale();
   const next = onRunCommand ? controlNextStep(invocation, outcome) : undefined;
   const fresh = useBefore(sentAt && !notice ? Date.parse(sentAt) + CONTROL_RECEIPT_PENDING_MS : undefined);
   const view = controlView(invocation, outcome, notice, { fresh });
@@ -756,7 +757,9 @@ export function MentionControlChip({ invocation, outcome, notice, sentAt, onRunC
   const usedUp = outcome?.status === "catalog" ? outcome.usedUp ?? [] : [];
   const inlineSummary = outcome && (
     "summary" in outcome && outcome.summary ? outcome.summary
-      : outcome.status === "switched" && outcome.nextTurn ? `下一轮起用 ${outcome.selected}` : undefined
+      : outcome.status === "switched" && outcome.nextTurn
+        ? (locale === "zh" ? `下一轮起用 ${outcome.selected}` : `Next turn: ${outcome.selected}`)
+        : undefined
   );
   const settlementState = outcome?.status === "switched" && outcome.nextTurn
     ? "queued" : outcome && "settlement" in outcome ? outcome.settlement : undefined;

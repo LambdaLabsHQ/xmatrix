@@ -17,7 +17,7 @@ import {
   settleEvaluationTraceTurns,
 } from "../dist/block-evaluation-trace-control.js";
 import { doesTransferWidenExposure } from "../dist/block-placement-control.js";
-import { assertControlError } from "./pg-seed.fixture.mjs";
+import { assertControlError } from "./unit-helpers.fixture.mjs";
 import {
   originLostError,
   placedSingleReadRow,

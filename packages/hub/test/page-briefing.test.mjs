@@ -1,7 +1,45 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import * as db from "@xmatrix/db";
-import * as protocol from "@xmatrix/protocol";
+import {
+  DatabaseCircuitOpenError,
+  PageControlError,
+  capacityRejectedAtStart,
+  databaseReplayExhausted,
+  dueBriefingReaders,
+  lostBeforeCommit,
+} from "@xmatrix/db";
+const db = {
+  DatabaseCircuitOpenError,
+  PageControlError,
+  capacityRejectedAtStart,
+  databaseReplayExhausted,
+  dueBriefingReaders,
+  lostBeforeCommit,
+};
+import {
+  PAGE_BRIEFING_TONES,
+  PAGE_BRIEFING_WINDOWS,
+  TEXT_TASK_CLAIM_TTL_MS,
+  TEXT_TASK_INPUT_MAX_BYTES as __proto_TEXT_TASK_INPUT_MAX_BYTES,
+  pageBriefingWindow,
+  parseTextTaskRequest,
+  postgresJsonText,
+  sha256Hex,
+  sliceCodeUnitsSafe,
+  utf8ByteLength,
+} from "@xmatrix/protocol";
+const protocol = {
+  PAGE_BRIEFING_TONES,
+  PAGE_BRIEFING_WINDOWS,
+  TEXT_TASK_CLAIM_TTL_MS,
+  TEXT_TASK_INPUT_MAX_BYTES: __proto_TEXT_TASK_INPUT_MAX_BYTES,
+  pageBriefingWindow,
+  parseTextTaskRequest,
+  postgresJsonText,
+  sha256Hex,
+  sliceCodeUnitsSafe,
+  utf8ByteLength,
+};
 import { TEXT_TASK_INPUT_MAX_BYTES, TEXT_TASK_INSTRUCTION_MAX_BYTES } from "@xmatrix/protocol";
 import {
   briefingOffsetMinutes, briefingTimeZone, PAGE_BRIEFING_INSTRUCTION,

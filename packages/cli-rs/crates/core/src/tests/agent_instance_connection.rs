@@ -1373,3 +1373,106 @@ async fn handshake_failures_inline_join_edit_pagination_prebind_and_block_stream
         (Some(1), Some(9), Some("Hi there"))
     );
 }
+
+#[tokio::test]
+async fn reconnect_pauses_on_invalid_run_credential_until_token_changes() {
+    let (reconnected_tx, reconnected_rx) = oneshot::channel();
+    let (first_refusal_tx, first_refusal_rx) = oneshot::channel();
+    let (second_dial_tx, second_dial_rx) = oneshot::channel();
+    let (addr, server) = spawn_ws(move |listener| async move {
+        // Initial connection succeeds and then drops abruptly to trigger reconnect.
+        let (mut ws1, body1) = accept_connect(&listener).await;
+        assert_eq!(body1["token"], "expired-token");
+        send_connected(&mut ws1, &[]).await;
+        drop(ws1);
+
+        // First reconnect sends the expired token and is refused with agent_run_credential_invalid.
+        let (mut ws2, body2) = accept_connect(&listener).await;
+        assert_eq!(body2["token"], "expired-token");
+        send_json(
+            &mut ws2,
+            json!({
+                "type": "error",
+                "message": "The Agent run credential is invalid or expired. Reconnect with a fresh credential.",
+                "failure": {
+                    "code": "agent_run_credential_invalid",
+                    "diagnosticId": "diag-expired",
+                    "retryable": false,
+                    "stage": "relay.authenticate"
+                }
+            }),
+        )
+        .await;
+        drop(ws2);
+        let _ = first_refusal_tx.send(());
+
+        // While the token has not changed, the client must not redial with the same refused token.
+        let unexpected_redial =
+            tokio::time::timeout(Duration::from_millis(2_400), listener.accept()).await;
+        let _ = second_dial_tx.send(unexpected_redial.is_err());
+
+        // Once a fresh token is installed, reconnect resumes immediately and succeeds.
+        let (mut ws3, body3) = tokio::time::timeout(Duration::from_secs(3), accept_connect(&listener))
+            .await
+            .expect("client should reconnect immediately after token update");
+        assert_eq!(body3["token"], "fresh-token");
+        send_connected(&mut ws3, &[]).await;
+        let _ = reconnected_tx.send(());
+        // Keep socket open briefly so client observes Reconnected before disconnect.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    })
+    .await;
+
+    let mut client = client_at(format!("ws://{addr}/ws/agent-instances"), "expired-token");
+    let mut events = client.event_rx.take().unwrap();
+    let refresh_handle = client.auth_refresh_handle();
+    client.register().await.unwrap();
+
+    tokio::time::timeout(Duration::from_secs(4), first_refusal_rx)
+        .await
+        .unwrap()
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(1), refresh_handle.notified())
+        .await
+        .expect("credential refusal should request an auth refresh");
+
+    // Re-writing the exact same refused token must still keep reconnect paused.
+    client.update_auth_token("expired-token".into()).unwrap();
+
+    let stayed_paused = tokio::time::timeout(Duration::from_secs(4), second_dial_rx)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        stayed_paused,
+        "reconnect loop must not redial with the same refused token before a new token arrives"
+    );
+
+    // Installing a distinct fresh token wakes reconnect immediately.
+    let updated_at = std::time::Instant::now();
+    client.update_auth_token("fresh-token".into()).unwrap();
+    tokio::time::timeout(Duration::from_secs(2), reconnected_rx)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        updated_at.elapsed() < Duration::from_millis(900),
+        "fresh token should reconnect immediately without waiting for reconnect backoff (took {:?})",
+        updated_at.elapsed()
+    );
+
+    let saw_reconnected = tokio::time::timeout(Duration::from_secs(2), async {
+        while let Some(ev) = events.recv().await {
+            if matches!(ev, AgentInstanceConnectionEvent::Reconnected { .. }) {
+                return true;
+            }
+        }
+        false
+    })
+    .await
+    .unwrap_or(false);
+    assert!(saw_reconnected, "client should emit Reconnected event");
+
+    client.disconnect();
+    server.await.unwrap();
+}

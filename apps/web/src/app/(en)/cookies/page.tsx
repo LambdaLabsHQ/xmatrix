@@ -14,6 +14,7 @@ export default function CookieNoticePage() {
     <LegalDocument
       title="Cookie and Local Storage Notice"
       description="The required storage and device access used to authenticate, secure, and operate xMatrix."
+      href="/cookies"
       version="2026-12-19"
       effectiveDate="19 December 2026"
     >

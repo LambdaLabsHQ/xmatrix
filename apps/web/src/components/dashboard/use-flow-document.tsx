@@ -4,6 +4,7 @@ import { useSourceComments } from "../document/use-source-comments";
 import { canOpenFlowBlockEditor, type TimelineEditBridge } from "@/components/document/document-flow-continuity";
 import type { ConversationPage } from "@/components/pages/conversation-page-cards";
 import { isExtensionInlinePopover } from "@/lib/extension-embed";
+import { useReaderLocale } from "@/lib/onboarding-locale";
 import { faceDirectory } from "@/lib/faces/face-directory";
 import { errorFromResponse, xmatrixRawResponse } from "@/lib/query/api-client";
 import { useQueryClient } from "@tanstack/react-query";
@@ -785,6 +786,7 @@ export function useFlowDocument(rawProps: FlowDocumentProps) {
     [channel?.id, crdtSessionPool, localCrdtUserColor, resolveCrdtCursorFace, token],
   );
 
+  const readerLocale = useReaderLocale();
   const evaluationTraces = useChannelEvaluationTraces(channel?.id, token, !draftChannelMode && postPaintSecondaryQueriesEnabled);
   const heldRowsRef = useRef<TimelineItem[]>([]);
   const attention = useMemo(
@@ -793,11 +795,12 @@ export function useFlowDocument(rawProps: FlowDocumentProps) {
       liveInsertSuppressedIds: inlineInsertOwner.suppressedIds, inPageMargin, workingCursors,
       evictedWorkingAgentIds, channel, rosterKnown, expandedAutoFoldIds, cursorDirectory,
       workingCursorColors, viewerUserId, hasOlderMessages, evaluationTraces, heldRowsRef,
+      locale: readerLocale,
     }),
     [
       timeline, precomputedBase, inlineComments, suppressedClientMessageIds, inlineInsertOwner.suppressedIds,
       inPageMargin, workingCursors, evictedWorkingAgentIds, channel, rosterKnown, expandedAutoFoldIds,
-      cursorDirectory, workingCursorColors, viewerUserId, hasOlderMessages, evaluationTraces,
+      cursorDirectory, workingCursorColors, viewerUserId, hasOlderMessages, evaluationTraces, readerLocale,
     ],
   );
   const { rows, editorIndex, filteredBlockAliases, agentCursorsByBlock, liveMemoryCursors } = attention;
@@ -833,7 +836,8 @@ export function useFlowDocument(rawProps: FlowDocumentProps) {
   const openRedexes = useMemo(() => collectOpenRedexes(rows, {
     viewerUserId,
     pendingCrossSpaceGrantIds,
-  }), [rows, viewerUserId, pendingCrossSpaceGrantIds]);
+    locale: readerLocale,
+  }), [rows, viewerUserId, pendingCrossSpaceGrantIds, readerLocale]);
   const activeCursorBlockIds = useMemo(() => {
     const ids = new Set<string>();
     for (const [blockId, placed] of agentCursorsByBlock) {
@@ -1038,6 +1042,7 @@ export function useFlowDocument(rawProps: FlowDocumentProps) {
     prewarmBlockCrdt,
     liveEditCrdtConfig,
     continuedTurnFailures: precomputedBase.continuedTurnFailures,
+    handoffSuccessorReplies: precomputedBase.handoffSuccessorReplies,
     ...attention,
     memoryOwnerEligibleIds,
     ...memoryEmbeds,

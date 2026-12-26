@@ -189,6 +189,7 @@ export async function notifyDocumentCommentAgents(env: Env, input: {
       isCrystallize: Boolean(crystallize),
       explicitOnly: actor.principal.kind !== "user" || Boolean(crystallize),
       crossSourceRestricted: Boolean(comment.crossSource),
+      hasNewSummon: summons.length > 0,
     });
     const { audience, liveIds, resting } = workPlan;
     const anchor = comment.startBlockId ?? comment.sourceSpans?.[0]?.placement?.blockId;

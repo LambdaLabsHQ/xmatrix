@@ -22,24 +22,31 @@ export interface PageCursorRenderOptions {
   readonly imageUrl?: string | null;
   /** Optional awareness activity (`viewing` / `editing` / `writing` / `thinking`) rendered identically for Humans and Agents. */
   readonly activity?: string | null;
+  /** Reader display locale (`"zh"` by default). */
+  readonly locale?: "en" | "zh";
 }
 
 /**
  * Formats a Page awareness activity token into concise unified cursor status text
  * shared identically by Humans and Agents (`在看` / `正在改` / `正在写` / `思考中`).
  */
-export function formatPageAwarenessActivity(activity: unknown, idle = false): string | undefined {
+export function formatPageAwarenessActivity(
+  activity: unknown,
+  idle = false,
+  locale: "en" | "zh" = "zh",
+): string | undefined {
   if (idle || typeof activity !== "string") return undefined;
+  const zh = locale !== "en";
   switch (activity.trim().toLowerCase()) {
     case "editing":
-      return "正在改";
+      return zh ? "正在改" : "Editing";
     case "writing":
-      return "正在写";
+      return zh ? "正在写" : "Writing";
     case "thinking":
-      return "思考中";
+      return zh ? "思考中" : "Thinking";
     case "viewing":
     case "reading":
-      return "在看";
+      return zh ? "在看" : "Viewing";
     default:
       return undefined;
   }
@@ -167,7 +174,7 @@ export function buildUnifiedPageCursorElement(
   name.style.textOverflow = "ellipsis";
   name.textContent = displayName;
 
-  const statusText = formatPageAwarenessActivity(options?.activity, idle);
+  const statusText = formatPageAwarenessActivity(options?.activity, idle, options?.locale);
   if (statusText) {
     const status = document.createElement("span");
     status.className = "ProseMirror-yjs-cursor-status";

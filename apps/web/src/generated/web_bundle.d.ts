@@ -3743,6 +3743,7 @@ export interface MbtPointerRowIntentInput {
   readonly ctrlKey: boolean;
   readonly shiftKey: boolean;
   readonly altKey: boolean;
+  readonly isRowAction: boolean;
   readonly switchTimingIsHitForChannel: boolean;
 }
 
@@ -4245,6 +4246,23 @@ export interface MbtSwitchCheckpointPlan {
   readonly waitMs: number;
 }
 
+export interface MbtSwitchCompleteInput {
+  readonly hasActive: boolean;
+  readonly activeChannelId: string;
+  readonly targetChannelId: string;
+  readonly hasPerf: boolean;
+  readonly documentHidden: boolean;
+  readonly view: string;
+  readonly nowMs: number;
+  readonly startedAtMs: number;
+}
+
+export interface MbtSwitchCompletePlan {
+  readonly shouldClear: boolean;
+  readonly shouldReport: boolean;
+  readonly visibleMs: number;
+}
+
 export interface MbtSwitchIntentInput {
   readonly channelId: string;
   readonly hasPerf: boolean;
@@ -4277,6 +4295,7 @@ export interface MbtSwitchIntentPlan {
   readonly triggerPreload: boolean;
   readonly adoptSettledPreload: boolean;
   readonly cache: string;
+  readonly recordTiming: boolean;
   readonly checkpointClosed: boolean;
   readonly hasMessagesMsZero: boolean;
 }
@@ -7243,6 +7262,8 @@ export function ssPlanPointerRowIntent(input: MbtPointerRowIntentInput): MbtPoin
 export function ssDeriveOpeningFrameState(input: MbtOpeningFrameStateInput): MbtOpeningFrameState;
 
 export function ssComputeSwitchApproxCount(input: MbtSwitchApproxCountInput): number;
+
+export function ssPlanChannelSwitchComplete(input: MbtSwitchCompleteInput): MbtSwitchCompletePlan;
 
 export function ssPlanSwitchStalledStage(input: MbtSwitchStalledStageInput): MbtSwitchStalledStageResult;
 

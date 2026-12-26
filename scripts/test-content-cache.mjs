@@ -3,8 +3,12 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync,
 import os from "node:os";
 import path from "node:path";
 import process from "node:process";
+import { fileURLToPath } from "node:url";
 
 const CACHE_SCHEMA_VERSION = 4;
+const PURE_GENERATED_CACHE_FILENAME = "pure-generated-exports.json";
+const PURE_GENERATED_CACHE_SCHEMA_VERSION = 1;
+const IMPL_FILE_PATH = fileURLToPath(import.meta.url);
 const IGNORED_DIRS = new Set([
   ".git",
   ".astro",
@@ -25,7 +29,7 @@ const URL_ASSET_RE = /new\s+URL\(\s*["']([^"']+)["']\s*,\s*import\.meta\.url\s*\
 const URL_ROOT_ASSET_RE = /new\s+URL\(\s*["']([^"']+)["']\s*,\s*(?:root|repoRoot|rootDir|REPO_ROOT)\s*\)/gu;
 const URL_TEMPLATE_PREFIX_RE = /new\s+URL\(\s*`([^`$]+)\$\{[^`]*`\s*,\s*import\.meta\.url\s*\)/gu;
 const READ_REPO_FILE_RE = /\breadRepoFile\s*\(\s*["']([^"']+)["']\s*\)/gu;
-const READ_REPO_ALIAS_RE = /\b(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*readRepoFile\b/gu;
+const READ_REPO_ALIAS_RE = /\b(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*readRepoFile\b(?!\s*\()/gu;
 const PATH_JOIN_ROOT_RE = /(?:\bpath\.)?(?:join|resolve)\s*\(\s*(rootDir|repoRoot|repositoryRoot|REPO_ROOT|root)\s*,([^)\n]+)/gu;
 const ROOT_FROM_META_RE = /\b(?:const|let|var)\s+root\s*=\s*[^;\n]*import\.meta\.url/u;
 const LOAD_TS_MODULE_RE = /\bloadTsModule\s*\(\s*["']([^"']+)["']\s*\)/gu;
@@ -39,7 +43,7 @@ const DYNAMIC_IMPORT_RE = /\bimport\s*\(\s*(?!["'\s])/gu;
 const DYNAMIC_REQUIRE_RE = /\brequire\s*\(\s*(?!["'\s])/u;
 const OPAQUE_IO_ALWAYS_RE = /\b(?:readFileSync|readdirSync|existsSync|statSync|lstatSync|globSync|evalTypeScriptModule|loadTypeScriptModule)\b/u;
 const OPAQUE_READFILE_CALL_RE = /\breadFile\s*\(/u;
-const HAS_FS_IMPORT_RE = /(?:from|require\s*\()\s*["'](?:node:)?fs(?:\/promises)?["']|\bfs(?:\s*\.\s*promises)?\s*\.\s*readFile\b/u;
+const HAS_FS_IMPORT_RE = /(?:from|require\s*\()\s*["'](?:node:)?fs(?:\/promises)?["']|\b(?:fs(?:\s*\.\s*promises)?|fsp)\s*\.\s*readFile\b/u;
 const WORKSPACE_SHELL_FIXTURE_REL = "apps/web/src/components/dashboard/workspace-shell-source-fixture.cjs";
 const SOURCE_SCAN_FIXTURE_REL = "apps/web/src/components/dashboard/source-scan-fixture.cjs";
 const PROTOCOL_TS_LOADER_REL = "packages/protocol/test/load-typescript-module.mjs";
@@ -51,8 +55,18 @@ const DB_MIGRATE_SCRIPT_REL = "packages/db/scripts/migrate.mjs";
 const DB_POSTGRES_MIGRATION_FIXTURE_REL = "packages/db/test/postgres-migration.fixture.mjs";
 const DB_DINGTALK_CROSSDB_FIXTURE_REL = "packages/db/test/dingtalk-crossdb.fixture.mjs";
 const SCRIPT_TEST_FIXTURE_REL = "scripts/script-test-fixture.mjs";
+const RELEASE_COMMIT_FIXTURE_REL = "scripts/release-commit-test-fixture.mjs";
+const TEST_TELEMETRY_RESOURCES_REL = "scripts/test-telemetry/resources.mjs";
+const HUB_PRODUCTION_SECRETS_REL = "scripts/hub-production-secrets.mjs";
+const HTTPS_ENFORCEMENT_TEST_REL = "scripts/https-enforcement.test.mjs";
+const UNIDIRECTIONAL_IFC_REDTEAM_TEST_REL = "scripts/unidirectional-ifc-redteam.test.mjs";
 const WORKERD_OR_FULL_HUB_RE = /\b(?:startHubWorker|startPgHubWorker|startMockUserHubWorker|startJwtPgHubWorker|startGitHubUserWorker|startInProcessHub|createInProcessHub|unstable_dev)\b|index-scoped-authority-test|wrangler\.test\.toml|in-process-hub/u;
-const POSTGRES_OR_MIGRATION_RE = /\b(?:XMATRIX_TEST_POSTGRES_URL|XMATRIX_REQUIRE_POSTGRES_TEST|isolatedPostgres|spaceSecretFixture|inTestTransaction)\b|from\s+["']pg["']|packages\/db\/migrations/u;
+const POSTGRES_HARNESS_RE = /\b(?:XMATRIX_TEST_POSTGRES_URL|XMATRIX_REQUIRE_POSTGRES_TEST|isolatedPostgres|spaceSecretFixture|inTestTransaction)\b/u;
+const PG_DRIVER_IMPORT_RE = /(?:^[ \t]*import\s+(?:type\s+)?[^;"'`]*?\bfrom\s+["']pg["']|^[ \t]*(?:const|let|var)\s+[^=\n]+=\s*require\(\s*["']pg["']\s*\))/mu;
+const MIGRATION_DIR_REF_RE = /packages\/db\/migrations/u;
+const PRODUCTION_SRC_FILE_RE = /^(?:packages|apps)\/[^/]+\/src\//u;
+const REPO_ROOT_BINDING_RE = /\b(?:const|let|var)\s+(?:root|repoRoot|rootDir|repositoryRoot|REPO_ROOT)\s*=\s*[^;\n]*(?:import\.meta\.(?:url|dirname)|__dirname)/u;
+const REPO_ROOT_IMPORT_RE = /\bimport\s*\{[^}]*\b(?:rootDir|repoRoot|REPO_ROOT)\b[^}]*\}\s*from\s*["']\.\/(?:script-test-fixture|repository-paths)\.mjs["']/u;
 const WHOLE_REPO_SCAN_RE = /\b(?:scanWholeRepo\w*|scanRepo\w*|collectFormalCoverageReport)\s*\(/u;
 const GIT_LS_FILES_RE = /\bgit\s+ls-files\b/u;
 const EXPORT_DECL_RE = /\bexport\s+(?:declare\s+)?(?:async\s+)?(?:function|const|let|var|class|enum|type|interface)\s+([A-Za-z_$][A-Za-z0-9_$]*)/gu;
@@ -111,20 +125,118 @@ function loadTestContentCache(cacheFile) {
   return entries;
 }
 
+function writeJsonAtomic(filePath, value) {
+  mkdirSync(path.dirname(filePath), { recursive: true });
+  const tmp = `${filePath}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify(value), "utf8");
+  renameSync(tmp, filePath);
+}
+
 function saveTestContentCache(cacheFile, entriesMap) {
   if (!cacheFile) return;
   try {
-    mkdirSync(path.dirname(cacheFile), { recursive: true });
     const sortedEntries = Object.fromEntries(
       [...entriesMap.entries()].sort((a, b) => a[0].localeCompare(b[0])),
     );
-    const payload = JSON.stringify({
+    writeJsonAtomic(cacheFile, {
       schemaVersion: CACHE_SCHEMA_VERSION,
       entries: sortedEntries,
     });
-    const tmp = `${cacheFile}.${process.pid}.tmp`;
-    writeFileSync(tmp, payload, "utf8");
-    renameSync(tmp, cacheFile);
+  } catch {
+    // Best-effort cache write; never fail a passing test run on cache I/O.
+  }
+}
+
+function loadPureGeneratedExportCache(cacheFile, expectedSelfHash) {
+  const entries = new Map();
+  if (!cacheFile || !expectedSelfHash || !existsSync(cacheFile)) return entries;
+  try {
+    const parsed = JSON.parse(readFileSync(cacheFile, "utf8"));
+    if (
+      parsed?.schemaVersion !== PURE_GENERATED_CACHE_SCHEMA_VERSION
+      || parsed?.cacheSchemaVersion !== CACHE_SCHEMA_VERSION
+      || parsed?.selfHash !== expectedSelfHash
+      || typeof parsed.files !== "object"
+      || !parsed.files
+    ) {
+      return entries;
+    }
+    for (const [rel, raw] of Object.entries(parsed.files)) {
+      if (!raw || typeof raw !== "object" || typeof raw.fileHash !== "string" || raw.fileHash.length !== 64) {
+        continue;
+      }
+      if (raw.sliceable !== true) continue;
+      if (!Array.isArray(raw.exportNames) || raw.exportNames.length === 0) continue;
+      if (!raw.exportNames.every((name) => typeof name === "string" && name.length > 0)) continue;
+      const exportHashes = Object.create(null);
+      if (raw.exportHashes && typeof raw.exportHashes === "object") {
+        let validHashes = true;
+        for (const [sym, digest] of Object.entries(raw.exportHashes)) {
+          if (typeof digest !== "string" || digest.length !== 64) {
+            validHashes = false;
+            break;
+          }
+          exportHashes[sym] = digest;
+        }
+        if (!validHashes) continue;
+      }
+      entries.set(rel, {
+        fileHash: raw.fileHash,
+        sliceable: true,
+        exportNames: raw.exportNames,
+        exportHashes,
+      });
+    }
+  } catch {
+    return new Map();
+  }
+  return entries;
+}
+
+function savePureGeneratedExportCache(cacheFile, expectedSelfHash, updatesMap) {
+  if (!cacheFile || !expectedSelfHash || !updatesMap || updatesMap.size === 0) return;
+  try {
+    mkdirSync(path.dirname(cacheFile), { recursive: true });
+    // Merge with any fresh sibling entries written by concurrent scopes sharing the same cache dir.
+    const merged = loadPureGeneratedExportCache(cacheFile, expectedSelfHash);
+    for (const [rel, update] of updatesMap.entries()) {
+      const prev = merged.get(rel);
+      if (prev && prev.fileHash === update.fileHash) {
+        const mergedHashes = { ...prev.exportHashes, ...update.exportHashes };
+        merged.set(rel, {
+          fileHash: update.fileHash,
+          sliceable: true,
+          exportNames: update.exportNames,
+          exportHashes: mergedHashes,
+        });
+      } else {
+        merged.set(rel, {
+          fileHash: update.fileHash,
+          sliceable: true,
+          exportNames: update.exportNames,
+          exportHashes: { ...update.exportHashes },
+        });
+      }
+    }
+    const sortedFiles = {};
+    for (const [rel, entry] of [...merged.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+      const sortedHashes = {};
+      for (const [sym, digest] of Object.entries(entry.exportHashes).sort((a, b) => a[0].localeCompare(b[0]))) {
+        sortedHashes[sym] = digest;
+      }
+      sortedFiles[rel] = {
+        fileHash: entry.fileHash,
+        sliceable: true,
+        exportNames: entry.exportNames,
+        exportHashes: sortedHashes,
+      };
+    }
+    writeJsonAtomic(cacheFile, {
+      schemaVersion: PURE_GENERATED_CACHE_SCHEMA_VERSION,
+      cacheSchemaVersion: CACHE_SCHEMA_VERSION,
+      selfHash: expectedSelfHash,
+      files: sortedFiles,
+    });
   } catch {
     // Best-effort cache write; never fail a passing test run on cache I/O.
   }
@@ -180,6 +292,22 @@ function stripJsBoth(source, { keepModuleSpecifiers = true } = {}) {
   const maskedChunks = [];
   let i = 0;
   const len = source.length;
+  // Track brace depth inside active template literal `${...}` interpolations so
+  // nested template literals stay synchronized and expressions remain visible to
+  // identifier/call scanners while static template text is masked 1:1.
+  const templateBraceStack = [];
+  const lastNonSpaceCharCode = () => {
+    for (let k = maskedChunks.length - 1; k >= 0; k -= 1) {
+      const chunk = maskedChunks[k];
+      for (let j = chunk.length - 1; j >= 0; j -= 1) {
+        const c = chunk.charCodeAt(j);
+        if (c !== 32 && c !== 9 && c !== 10 && c !== 13 && c !== 12 && c !== 11 && c !== 0xa0) {
+          return c;
+        }
+      }
+    }
+    return -1;
+  };
   const recentPrefix = () => {
     let acc = "";
     for (let k = maskedChunks.length - 1; k >= 0 && acc.length < 96; k -= 1) {
@@ -187,20 +315,100 @@ function stripJsBoth(source, { keepModuleSpecifiers = true } = {}) {
     }
     return acc.slice(-96);
   };
+  const canKeepQuotedLiteral = () => {
+    if (!keepModuleSpecifiers) return false;
+    // `isModuleSpecifierContext` can only match after `from`, `import`, `(`, or `,`.
+    const last = lastNonSpaceCharCode();
+    if (last !== 109 && last !== 116 && last !== 40 && last !== 44) return false;
+    return isModuleSpecifierContext(recentPrefix());
+  };
+  const canStartRegexHere = () => {
+    const last = lastNonSpaceCharCode();
+    if (last === -1) return true;
+    if (
+      last === 40 || last === 44 || last === 61 || last === 58 || last === 59
+      || last === 91 || last === 123 || last === 125 || last === 33 || last === 38
+      || last === 124 || last === 63 || last === 43 || last === 45 || last === 42
+      || last === 37 || last === 94 || last === 126 || last === 60 || last === 62
+    ) {
+      return true;
+    }
+    // Only keywords ending in n/e/w/f/d/t/o (return/in, case/delete/else, throw, typeof/of, void/yield, await, do) can precede a regex literal.
+    if (last !== 110 && last !== 101 && last !== 119 && last !== 102 && last !== 100 && last !== 116 && last !== 111) {
+      return false;
+    }
+    return canStartRegexLiteral(recentPrefix());
+  };
+  const scanTemplateText = () => {
+    const textStart = i;
+    while (i < len) {
+      const c = source.charCodeAt(i);
+      if (c === 92) {
+        i = Math.min(len, i + 2);
+        continue;
+      }
+      if (c === 96) {
+        const text = source.slice(textStart, i);
+        commentChunks.push(text, "`");
+        maskedChunks.push(maskPreservingNewlines(text), "`");
+        i += 1;
+        return;
+      }
+      if (c === 36 && source.charCodeAt(i + 1) === 123) {
+        const text = source.slice(textStart, i);
+        commentChunks.push(text, "${");
+        maskedChunks.push(maskPreservingNewlines(text), "${");
+        i += 2;
+        templateBraceStack.push(0);
+        return;
+      }
+      i += 1;
+    }
+    const text = source.slice(textStart, len);
+    commentChunks.push(text);
+    maskedChunks.push(maskPreservingNewlines(text));
+  };
   while (i < len) {
     const ch = source.charCodeAt(i);
-    if (ch === 39 || ch === 34 || ch === 96) {
+    if (ch === 39 || ch === 34) {
       const end = skipQuotedLiteral(source, i, ch);
       const raw = source.slice(i, end);
       commentChunks.push(raw);
-      if (ch === 96) {
-        maskedChunks.push(`\`${maskPreservingNewlines(raw.slice(1, -1))}\``);
-      } else {
-        const keep = keepModuleSpecifiers && isModuleSpecifierContext(recentPrefix());
-        maskedChunks.push(keep ? raw : `${raw[0]}${maskPreservingNewlines(raw.slice(1, -1))}${raw[raw.length - 1]}`);
-      }
+      const keep = canKeepQuotedLiteral();
+      maskedChunks.push(keep ? raw : `${raw[0]}${maskPreservingNewlines(raw.slice(1, -1))}${raw[raw.length - 1]}`);
       i = end;
       continue;
+    }
+    if (ch === 96) {
+      commentChunks.push("`");
+      maskedChunks.push("`");
+      i += 1;
+      scanTemplateText();
+      continue;
+    }
+    if (templateBraceStack.length > 0) {
+      if (ch === 123) {
+        templateBraceStack[templateBraceStack.length - 1] += 1;
+        commentChunks.push("{");
+        maskedChunks.push("{");
+        i += 1;
+        continue;
+      }
+      if (ch === 125) {
+        if (templateBraceStack[templateBraceStack.length - 1] === 0) {
+          templateBraceStack.pop();
+          commentChunks.push("}");
+          maskedChunks.push("}");
+          i += 1;
+          scanTemplateText();
+          continue;
+        }
+        templateBraceStack[templateBraceStack.length - 1] -= 1;
+        commentChunks.push("}");
+        maskedChunks.push("}");
+        i += 1;
+        continue;
+      }
     }
     if (ch === 47) {
       const next = source.charCodeAt(i + 1);
@@ -223,7 +431,7 @@ function stripJsBoth(source, { keepModuleSpecifiers = true } = {}) {
         maskedChunks.push(masked);
         continue;
       }
-      if (canStartRegexLiteral(recentPrefix())) {
+      if (canStartRegexHere()) {
         const start = i;
         i += 1;
         let inClass = false;
@@ -254,6 +462,7 @@ function stripJsBoth(source, { keepModuleSpecifiers = true } = {}) {
     while (i < len) {
       const c = source.charCodeAt(i);
       if (c === 39 || c === 34 || c === 96 || c === 47) break;
+      if (templateBraceStack.length > 0 && (c === 123 || c === 125)) break;
       i += 1;
     }
     const seg = source.slice(start, i);
@@ -579,16 +788,56 @@ function createLockfileHasher(lockfilePath, globalLockHash) {
         return map;
       };
 
+      const importers = parseBlockMap(sections.get("importers"));
+      const packages = parseBlockMap(sections.get("packages"));
+      const snapshots = parseBlockMap(sections.get("snapshots"));
+      const patchedDependencies = new Map();
       const globalParts = [];
       for (const [name, secLines] of [...sections.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
         if (name === "importers" || name === "packages" || name === "snapshots") continue;
+        if (name === "patchedDependencies" && /^patchedDependencies:\s*$/u.test(secLines[0] ?? "")) {
+          const entries = [];
+          let curEntry = null;
+          let wellFormed = true;
+          for (let i = 1; i < secLines.length; i += 1) {
+            const line = secLines[i];
+            if (!line.trim()) continue;
+            const key = splitTwoSpaceYamlKey(line);
+            if (key !== null) {
+              if (curEntry !== null) entries.push(curEntry);
+              curEntry = { key, lines: [line] };
+            } else if (curEntry !== null && line.startsWith("    ")) {
+              curEntry.lines.push(line);
+            } else {
+              wellFormed = false;
+              break;
+            }
+          }
+          if (curEntry !== null) entries.push(curEntry);
+          if (wellFormed) {
+            const unmapped = [];
+            for (const entry of entries) {
+              const block = entry.lines.join("\n");
+              if (packages.has(entry.key) && !patchedDependencies.has(entry.key)) {
+                patchedDependencies.set(entry.key, block);
+              } else {
+                unmapped.push(block);
+              }
+            }
+            if (unmapped.length > 0) {
+              globalParts.push(`patchedDependencies:\n${unmapped.join("\n")}`);
+            }
+            continue;
+          }
+        }
         globalParts.push(secLines.join("\n"));
       }
       parsed = {
         globalHeaderHash: hash("sha256", globalParts.join("\n---\n")),
-        importers: parseBlockMap(sections.get("importers")),
-        packages: parseBlockMap(sections.get("packages")),
-        snapshots: parseBlockMap(sections.get("snapshots")),
+        importers,
+        packages,
+        snapshots,
+        patchedDependencies,
         importerDepsCache: new Map(),
         snapshotDepsCache: new Map(),
       };
@@ -749,7 +998,11 @@ function createLockfileHasher(lockfilePath, globalLockHash) {
 
     const parts = [`hdr:${parsed.globalHeaderHash}`];
     for (const imp of [...visitedImporters].sort()) parts.push(`imp:${imp}\n${parsed.importers.get(imp)}`);
-    for (const pk of [...visitedPkgs].sort()) parts.push(`pkg:${pk}\n${parsed.packages.get(pk)}`);
+    for (const pk of [...visitedPkgs].sort()) {
+      parts.push(`pkg:${pk}\n${parsed.packages.get(pk)}`);
+      const patched = parsed.patchedDependencies.get(pk);
+      if (patched !== undefined) parts.push(`patch:${pk}\n${patched}`);
+    }
     for (const sk of [...visitedSnaps].sort()) parts.push(`snap:${sk}\n${parsed.snapshots.get(sk)}`);
     const digest = hash("sha256", parts.join("\n---\n"));
     scopeHashCache.set(cacheKey, digest);
@@ -757,9 +1010,10 @@ function createLockfileHasher(lockfilePath, globalLockHash) {
   };
 }
 
-function createTestHasher(rawRootDir) {
+function createTestHasher(rawRootDir, { env = process.env, pureGeneratedCacheFile = null, writeOnly = false } = {}) {
   const rootDir = path.resolve(rawRootDir);
   const fileHashCache = new Map();
+  const textSourceCache = new Map();
   const manifestHashCache = new Map();
   const relPosixCache = new Map();
   const filePartCache = new Map();
@@ -776,6 +1030,10 @@ function createTestHasher(rawRootDir) {
   const resolveRelCache = new Map();
   const resolveAliasCache = new Map();
   const pathKindCache = new Map();
+  let pureGeneratedDiskEntries = null;
+  let pureGeneratedDiskUpdates = null;
+  let pureGeneratedCacheDirty = false;
+  let pureGeneratedSelfHash = null;
 
   function getPathKind(absPath) {
     const cached = pathKindCache.get(absPath);
@@ -924,6 +1182,35 @@ function createTestHasher(rawRootDir) {
       fileHashCache.set(absPath, "missing");
       return "missing";
     }
+  }
+
+  function readSourceUtf8(absPath) {
+    if (textSourceCache.has(absPath)) return textSourceCache.get(absPath);
+    try {
+      const buf = readFileSync(absPath);
+      if (!fileHashCache.has(absPath)) {
+        fileHashCache.set(absPath, hash("sha256", buf));
+      }
+      const text = buf.toString("utf8");
+      textSourceCache.set(absPath, text);
+      return text;
+    } catch {
+      if (!fileHashCache.has(absPath)) fileHashCache.set(absPath, "missing");
+      textSourceCache.set(absPath, null);
+      return null;
+    }
+  }
+
+  function ensurePureGeneratedDiskCache() {
+    if (!pureGeneratedCacheFile) return;
+    if (pureGeneratedSelfHash !== null) return;
+    const repoSelf = hashFile(path.join(rootDir, "scripts/test-content-cache.mjs"));
+    const implSelf = hashFile(IMPL_FILE_PATH);
+    pureGeneratedSelfHash = `${repoSelf}:${implSelf}`;
+    pureGeneratedDiskEntries = writeOnly
+      ? new Map()
+      : loadPureGeneratedExportCache(pureGeneratedCacheFile, pureGeneratedSelfHash);
+    pureGeneratedDiskUpdates = new Map();
   }
 
   function hashDirectory(absDir, { excludeTests = false, excludeTopLevelDirs = null } = {}) {
@@ -1165,10 +1452,12 @@ function createTestHasher(rawRootDir) {
       barrelCache.set(absFile, null);
       return null;
     }
-    let rawSource = "";
-    try {
-      rawSource = readFileSync(absFile, "utf8");
-    } catch {
+    const rawSource = readSourceUtf8(absFile);
+    if (rawSource === null) {
+      barrelCache.set(absFile, null);
+      return null;
+    }
+    if (!rawSource.includes("export") || !rawSource.includes("from")) {
       barrelCache.set(absFile, null);
       return null;
     }
@@ -1262,7 +1551,7 @@ function createTestHasher(rawRootDir) {
   const PURE_GEN_HARD_DISALLOWED_RE = /(?<![A-Za-z0-9_$.])(?:import|require|eval|Function|Proxy|Reflect|process|delete|with)(?![A-Za-z0-9_$])|(?<![A-Za-z0-9_$.])Object\s*\.\s*(?:defineProperty|defineProperties|assign|setPrototypeOf)(?![A-Za-z0-9_$])|(?<![A-Za-z0-9_$.])export\s+(?:default|\*)/u;
   const PURE_GEN_REINTERPRET_FN_RE = /^\$(?:i64|f64|i32|f32)_reinterpret_(?:f64|i64|f32|i32)$/u;
   const PURE_GEN_TEXT_DECODER_IIFE_RE = /^\(\s*\([^()]*\)\s*=>\s*function\s*\([^()]*\)\s*\{[\s\S]*\}\s*\)\s*\(([\s\S]*)\)$/u;
-  const PURE_GEN_TEXT_DECODER_ARG_RE = /^new\s+TextDecoder\s*\(\s*(?:"\s*"|\s*)(?:,\s*\{\s*ignoreBOM\s*:\s*(?:true|false)\s*\}\s*)?\)$/u;
+  const PURE_GEN_TEXT_DECODER_ARG_RE = /^new\s+TextDecoder\s*\(\s*(?:"\s*"|'\s*'|\s*)(?:,\s*\{\s*(?:(?:fatal|ignoreBOM)\s*:\s*(?:true|false)(?:\s*,\s*(?:fatal|ignoreBOM)\s*:\s*(?:true|false))*\s*,?\s*)?\}\s*)?\)$/u;
   const PURE_GEN_UINT8_ARRAY_RE = /^new\s+Uint8Array\s*\(\s*(?:\[\s*(?:-?\d+(?:\s*,\s*-?\d+)*)?\s*\])?\s*\)$/u;
 
   const PURE_GEN_IMPURE_INIT_RE = /(?:(?<![=!<>])=(?![=>])|\+\+|--|\bfunction\b|=>|\bawait\b|\byield\b)/u;
@@ -1337,22 +1626,9 @@ function createTestHasher(rawRootDir) {
     return -1;
   }
 
-  function analyzePureGeneratedModule(absFile) {
-    if (pureGeneratedCache.has(absFile)) return pureGeneratedCache.get(absFile);
-    if (!/\.(?:m?js)$/u.test(absFile)) {
-      pureGeneratedCache.set(absFile, null);
-      return null;
-    }
-    let rawSource = "";
-    try {
-      rawSource = readFileSync(absFile, "utf8");
-    } catch {
-      pureGeneratedCache.set(absFile, null);
-      return null;
-    }
+  function parsePureGeneratedModuleLive(absFile, rawSource) {
     const { commentStripped, stripped } = stripJsBoth(rawSource, { keepModuleSpecifiers: false });
     if (!/\bexport\s*\{/u.test(stripped) || PURE_GEN_HARD_DISALLOWED_RE.test(stripped)) {
-      pureGeneratedCache.set(absFile, null);
       return null;
     }
 
@@ -1373,10 +1649,7 @@ function createTestHasher(rawRootDir) {
       }
     };
 
-    const failClosed = () => {
-      pureGeneratedCache.set(absFile, null);
-      return null;
-    };
+    const failClosed = () => null;
 
     const recordDecl = (kind, name, start, end, extra = null) => {
       decls.set(name, {
@@ -1830,8 +2103,12 @@ function createTestHasher(rawRootDir) {
       return digest;
     }
 
+    return { exportsMap, hashExport, hasExportedType: createExportedTypeChecker(absFile) };
+  }
+
+  function createExportedTypeChecker(absFile) {
     let exportedTypeNames = null;
-    const hasExportedType = (typeName) => {
+    return (typeName) => {
       if (exportedTypeNames === null) {
         exportedTypeNames = new Set();
         const dtsPath = absFile.replace(/\.m?js$/u, ".d.ts");
@@ -1846,19 +2123,108 @@ function createTestHasher(rawRootDir) {
       }
       return exportedTypeNames.has(typeName);
     };
+  }
 
-    const info = { exportsMap, hashExport, hasExportedType };
-    pureGeneratedCache.set(absFile, info);
-    return info;
+  function analyzePureGeneratedModule(absFile) {
+    if (pureGeneratedCache.has(absFile)) return pureGeneratedCache.get(absFile);
+    if (!/\.(?:m?js)$/u.test(absFile)) {
+      pureGeneratedCache.set(absFile, null);
+      return null;
+    }
+    ensurePureGeneratedDiskCache();
+    const rel = relPosix(absFile);
+    const diskEntry = pureGeneratedDiskEntries?.get(rel);
+    if (diskEntry) {
+      const currentFileHash = hashFile(absFile);
+      if (currentFileHash === diskEntry.fileHash && diskEntry.sliceable) {
+        const exportsSet = new Set(diskEntry.exportNames);
+        const exportHashes = diskEntry.exportHashes;
+        let hydrated = null;
+        let hydratedAttempted = false;
+        const hasExportedType = createExportedTypeChecker(absFile);
+        const info = {
+          exportsMap: exportsSet,
+          hasExportedType,
+          hashExport(exportedName) {
+            if (!exportsSet.has(exportedName)) return null;
+            const hit = exportHashes[exportedName];
+            if (typeof hit === "string" && hit.length === 64) return hit;
+            if (!hydratedAttempted) {
+              hydratedAttempted = true;
+              const rawSource = readSourceUtf8(absFile);
+              if (rawSource !== null) hydrated = parsePureGeneratedModuleLive(absFile, rawSource);
+            }
+            if (!hydrated) return null;
+            const digest = hydrated.hashExport(exportedName);
+            if (digest) {
+              exportHashes[exportedName] = digest;
+              if (pureGeneratedDiskUpdates) {
+                pureGeneratedDiskUpdates.set(rel, {
+                  fileHash: currentFileHash,
+                  sliceable: true,
+                  exportNames: diskEntry.exportNames,
+                  exportHashes,
+                });
+                pureGeneratedCacheDirty = true;
+              }
+            }
+            return digest;
+          },
+        };
+        pureGeneratedCache.set(absFile, info);
+        return info;
+      }
+    }
+
+    const rawSource = readSourceUtf8(absFile);
+    if (rawSource === null || !/\bexport\s*\{/u.test(rawSource)) {
+      pureGeneratedCache.set(absFile, null);
+      return null;
+    }
+    const live = parsePureGeneratedModuleLive(absFile, rawSource);
+    if (!live) {
+      pureGeneratedCache.set(absFile, null);
+      return null;
+    }
+    if (pureGeneratedDiskUpdates) {
+      const currentFileHash = hashFile(absFile);
+      const exportNames = [...live.exportsMap.keys()];
+      const exportHashes = Object.create(null);
+      const recordEntry = () => {
+        pureGeneratedDiskUpdates.set(rel, {
+          fileHash: currentFileHash,
+          sliceable: true,
+          exportNames,
+          exportHashes,
+        });
+        pureGeneratedCacheDirty = true;
+      };
+      recordEntry();
+      const origHashExport = live.hashExport;
+      const wrapped = {
+        exportsMap: live.exportsMap,
+        hasExportedType: live.hasExportedType,
+        hashExport(exportedName) {
+          const digest = origHashExport(exportedName);
+          if (digest && exportHashes[exportedName] !== digest) {
+            exportHashes[exportedName] = digest;
+            recordEntry();
+          }
+          return digest;
+        },
+      };
+      pureGeneratedCache.set(absFile, wrapped);
+      return wrapped;
+    }
+    pureGeneratedCache.set(absFile, live);
+    return live;
   }
 
   function analyzeFile(absFile) {
     const cached = fileAnalysisCache.get(absFile);
     if (cached) return cached;
-    let source = "";
-    try {
-      source = readFileSync(absFile, "utf8");
-    } catch {
+    const source = readSourceUtf8(absFile);
+    if (source === null) {
       const empty = {
         relativeImports: [],
         symbolImports: [],
@@ -1873,8 +2239,11 @@ function createTestHasher(rawRootDir) {
         dynamicImport: false,
         opaqueIo: false,
         pureTmpdirTest: false,
+        cliOnlyRepoAssets: false,
+        refsRepoRoot: false,
         fullHub: false,
         postgres: false,
+        migrationDirRef: false,
         wholeRepoScan: false,
       };
       fileAnalysisCache.set(absFile, empty);
@@ -1994,8 +2363,10 @@ function createTestHasher(rawRootDir) {
     const extractStaticNamespaceSymbols = (starClause, matchStart, matchEnd, resolved) => {
       const aliasMatch = /^\*\s+as\s+([A-Za-z_$][A-Za-z0-9_$]*)$/u.exec(starClause.trim());
       if (!aliasMatch || resolved.kind !== "file") return null;
-      const pureGen = analyzePureGeneratedModule(resolved.target);
-      if (!pureGen) return null;
+      const barrel = analyzeBarrel(resolved.target);
+      const validBarrel = barrel && !barrel.hasUnresolvedExport ? barrel : null;
+      const pureGen = validBarrel ? null : analyzePureGeneratedModule(resolved.target);
+      if (!validBarrel && !pureGen) return null;
       if (codeOnlyStripped === null) {
         // Mask preserved module-specifier string literals (e.g. `"#mbt/..."`, `"@xmatrix/core-mbt"`)
         // so namespace aliases like `mbt` do not falsely match inside import path strings.
@@ -2017,7 +2388,9 @@ function createTestHasher(rawRootDir) {
         const propMatch = /^\s*\.\s*([A-Za-z_$][A-Za-z0-9_$]*)/u.exec(after);
         if (!propMatch) return null;
         const prop = propMatch[1];
-        if (!pureGen.exportsMap.has(prop)) {
+        if (validBarrel) {
+          if (!validBarrel.symbolToTargets.has(prop)) return null;
+        } else if (!pureGen.exportsMap.has(prop)) {
           const afterProp = after.slice(propMatch[0].length);
           if (
             isTypeScript
@@ -2220,6 +2593,9 @@ function createTestHasher(rawRootDir) {
         ["__dirname", path.dirname(absFile)],
         ["__filename", absFile],
       ]);
+      if ([...relativeImports].some((t) => relPosix(t) === SCRIPT_TEST_FIXTURE_REL) && /\brootDir\b/u.test(stripped)) {
+        pathEnv.set("rootDir", rootDir);
+      }
       const urlDirVars = new Set();
       const stringArrayEnv = new Map();
       const assignments = extractConstAssignments(commentStripped);
@@ -2308,7 +2684,18 @@ function createTestHasher(rawRootDir) {
 
       for (const item of assignments) {
         const arr = parsePureStringArrayLiteral(item.expr);
-        if (arr !== null) stringArrayEnv.set(item.name, arr);
+        if (arr !== null) {
+          stringArrayEnv.set(item.name, arr);
+          continue;
+        }
+        // Support `const X = ["a", "b"].map((p) => \`prefix${p}suffix\`)`.
+        const mapExpr = /^([\s\S]+?)\.\s*map\s*\(\s*\(?\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*\)?\s*=>\s*`([^`$]*)\$\{([A-Za-z_$][A-Za-z0-9_$]*)\}([^`$]*)`\s*\)$/u.exec(unwrapParens(item.expr));
+        if (mapExpr && mapExpr[2] === mapExpr[4]) {
+          const baseArr = parsePureStringArrayLiteral(mapExpr[1]);
+          if (baseArr !== null) {
+            stringArrayEnv.set(item.name, baseArr.map((v) => `${mapExpr[3]}${v}${mapExpr[5]}`));
+          }
+        }
       }
       for (let pass = 0; pass < 4; pass += 1) {
         let changed = false;
@@ -2486,12 +2873,35 @@ function createTestHasher(rawRootDir) {
         })) return false;
       }
 
+      const importsReleaseCommitFixture = [...relativeImports].some((t) => relPosix(t) === RELEASE_COMMIT_FIXTURE_REL);
+      if (importsReleaseCommitFixture && relFile !== RELEASE_COMMIT_FIXTURE_REL) {
+        const { stringArrayEnv } = buildStaticPathEnv();
+        if (!forEachTrackedCall(/\bfixtureRepository\s*\(/gu, (args) => {
+          if (args.length === 0) return true;
+          if (args.length !== 1) return false;
+          const arg0 = unwrapParens(args[0]);
+          const objMatch = /^\{\s*scripts(?:\s*:\s*([\s\S]+?))?\s*,?\s*\}$/u.exec(arg0);
+          if (!objMatch) return false;
+          const scriptsExpr = objMatch[1] ? unwrapParens(objMatch[1]) : "scripts";
+          const list = parsePureStringArrayLiteral(scriptsExpr)
+            ?? (/^[A-Za-z_$][A-Za-z0-9_$]*$/u.test(scriptsExpr) ? stringArrayEnv.get(scriptsExpr) : null);
+          if (!list) return false;
+          for (const rel of list) {
+            const target = resolveExistingFileInRepo(path.resolve(rootDir, rel));
+            if (!target) return false;
+            if (/\.(?:[cm]?[jt]sx?)$/u.test(target)) relativeImports.add(target);
+            else repoAssetFiles.add(target);
+          }
+          return true;
+        })) return false;
+      }
+
       const importsScriptFixture = [...relativeImports].some((t) => relPosix(t) === SCRIPT_TEST_FIXTURE_REL);
       if (importsScriptFixture && relFile !== SCRIPT_TEST_FIXTURE_REL && /\breadRepoFile\b/u.test(stripped)) {
         const { stringArrayEnv } = buildStaticPathEnv();
         const helperSpans = [];
         const trackedFns = new Set(["readRepoFile"]);
-        const aliasRe = /\b(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*readRepoFile\b/gu;
+        const aliasRe = /\b(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*readRepoFile\b(?!\s*\()/gu;
         let am;
         while ((am = aliasRe.exec(stripped)) !== null) {
           trackedFns.add(am[1]);
@@ -2633,28 +3043,27 @@ function createTestHasher(rawRootDir) {
         );
       }
 
-      if (relFile === DB_MIGRATE_SCRIPT_REL) {
-        return (
-          countNonImportFsCalls() === 2
-          && commentStripped.includes("readdir(directory)")
-          && commentStripped.includes('readFile(resolve(directory, name), "utf8")')
-          && POSTGRES_OR_MIGRATION_RE.test(source)
-          && !DYNAMIC_REQUIRE_RE.test(stripped)
-        );
-      }
-
-      if (relFile === DB_POSTGRES_MIGRATION_FIXTURE_REL) {
-        if (
-          countNonImportFsCalls() === 1
-          && commentStripped.includes("MIGRATION_FILE_RE = /^[A-Za-z0-9_.-]+\\.sql$/u")
-          && commentStripped.includes('!MIGRATION_FILE_RE.test(filename) || filename.includes("..")')
-          && commentStripped.includes('readFile(new URL(`../migrations/${filename}`, import.meta.url), "utf8")')
-          && !DYNAMIC_REQUIRE_RE.test(stripped)
-        ) {
-          repoAssetDirs.add(path.join(rootDir, "packages/db/migrations"));
-          return true;
-        }
-        return false;
+      if (relFile === DB_MIGRATE_SCRIPT_REL || relFile === DB_POSTGRES_MIGRATION_FIXTURE_REL) {
+        const verified = relFile === DB_MIGRATE_SCRIPT_REL
+          ? (
+              countNonImportFsCalls() === 2
+              && commentStripped.includes("readdir(directory)")
+              && commentStripped.includes('readFile(resolve(directory, name), "utf8")')
+              && (
+                POSTGRES_HARNESS_RE.test(source)
+                || PG_DRIVER_IMPORT_RE.test(commentStripped)
+                || MIGRATION_DIR_REF_RE.test(source)
+              )
+            )
+          : (
+              countNonImportFsCalls() === 1
+              && commentStripped.includes("MIGRATION_FILE_RE = /^[A-Za-z0-9_.-]+\\.sql$/u")
+              && commentStripped.includes('!MIGRATION_FILE_RE.test(filename) || filename.includes("..")')
+              && commentStripped.includes('readFile(new URL(`../migrations/${filename}`, import.meta.url), "utf8")')
+            );
+        if (!verified || DYNAMIC_REQUIRE_RE.test(stripped)) return false;
+        repoAssetDirs.add(path.join(rootDir, "packages/db/migrations"));
+        return true;
       }
 
       if (relFile === DB_DINGTALK_CROSSDB_FIXTURE_REL) {
@@ -2676,9 +3085,253 @@ function createTestHasher(rawRootDir) {
         );
       }
 
+      if (relFile === RELEASE_COMMIT_FIXTURE_REL) {
+        if (
+          countNonImportFsCalls() !== 2
+          || !commentStripped.includes("for (const file of [...versionedPaths, ...scripts])")
+          || !commentStripped.includes('readFileSync(path.join(repoRoot, file), "utf8")')
+          || !commentStripped.includes('readFileSync(target, "utf8")')
+          || DYNAMIC_REQUIRE_RE.test(stripped)
+        ) {
+          return false;
+        }
+        // Resolve every entry of `versionedPaths` statically from `scripts/version.mjs`; fail closed on drift.
+        const versionAbs = path.join(rootDir, "scripts/version.mjs");
+        if (getPathKind(versionAbs) !== "file") return false;
+        const versionStripped = stripJsComments(readFileSync(versionAbs, "utf8"));
+        const vAssigns = extractConstAssignments(versionStripped);
+        const strMap = new Map();
+        const arrMap = new Map();
+        for (const a of vAssigns) {
+          const s = parsePureStringLiteral(a.expr);
+          if (s !== null) strMap.set(a.name, s);
+          const arr = parsePureStringArrayLiteral(a.expr);
+          if (arr !== null) arrMap.set(a.name, arr);
+        }
+        const vpDecl = vAssigns.find((a) => a.name === "versionedPaths");
+        if (!vpDecl) return false;
+        const vpTrim = vpDecl.expr.trim();
+        if (!vpTrim.startsWith("[") || !vpTrim.endsWith("]")) return false;
+        if (findMatchingDelim(vpTrim, 0, "[", "]") !== vpTrim.length - 1) return false;
+        const resolvedVersioned = [];
+        for (const item of splitTopLevelArgs(vpTrim.slice(1, -1))) {
+          if (item.startsWith("...")) {
+            const arrName = item.slice(3).trim();
+            const arr = arrMap.get(arrName);
+            if (!arr) return false;
+            resolvedVersioned.push(...arr);
+          } else {
+            const lit = parsePureStringLiteral(item) ?? strMap.get(item.trim()) ?? null;
+            if (lit === null) return false;
+            resolvedVersioned.push(lit);
+          }
+        }
+        if (resolvedVersioned.length === 0) return false;
+        for (const rel of resolvedVersioned) {
+          const target = resolveExistingFileInRepo(path.resolve(rootDir, rel));
+          if (!target) return false;
+          repoAssetFiles.add(target);
+        }
+        return true;
+      }
+
+      if (relFile === TEST_TELEMETRY_RESOURCES_REL) {
+        return (
+          countNonImportFsCalls() === 5
+          && commentStripped.includes("readdirSync(procRoot, { withFileTypes: true })")
+          && commentStripped.includes('readFileSync(`${procRoot}/${entry.name}/stat`, "utf8")')
+          && commentStripped.includes('readFileSync(`${procRoot}/${pid}/status`, "utf8")')
+          && commentStripped.includes("readdirSync(`${procRoot}/${pid}/fd`)")
+          && commentStripped.includes('for (const directory of ["/proc/self/fd", "/dev/fd"])')
+          && commentStripped.includes("readdirSync(directory)")
+          && !DYNAMIC_REQUIRE_RE.test(stripped)
+        );
+      }
+
+      if (relFile === HUB_PRODUCTION_SECRETS_REL) {
+        if (
+          countNonImportFsCalls() !== 1
+          || !commentStripped.includes("function loadProtocol(root, name)")
+          || !commentStripped.includes("const dist = path.join(root, `packages/protocol/dist/${name}.js`);")
+          || !commentStripped.includes("return nodeRequire(existsSync(dist) ? dist : path.join(root, `packages/protocol/src/${name}.ts`));")
+          || DYNAMIC_REQUIRE_RE.test(stripped)
+        ) {
+          return false;
+        }
+        const callRe = /\bloadProtocol\s*\(/gu;
+        let lm;
+        let seenCalls = 0;
+        while ((lm = callRe.exec(commentStripped)) !== null) {
+          const before = commentStripped.slice(Math.max(0, lm.index - 16), lm.index);
+          if (/\bfunction\s*$/u.test(before)) continue;
+          const args = extractCallArgsAfter(commentStripped, lm.index + "loadProtocol".length);
+          if (!args || args.length !== 2) return false;
+          const nameLit = parsePureStringLiteral(args[1]);
+          if (nameLit === null) return false;
+          const target = resolveExistingFileInRepo(path.join(rootDir, "packages/protocol/src", `${nameLit}.ts`));
+          if (!target) return false;
+          relativeImports.add(target);
+          seenCalls += 1;
+        }
+        return seenCalls > 0;
+      }
+
+      if (relFile === HTTPS_ENFORCEMENT_TEST_REL) {
+        // `scripts/https-enforcement.test.mjs` mounts a static subset of Hub redirect,
+        // Web worker runtime, and Web route helpers into an os.tmpdir() fixture.
+        // Verify exact fs call inventory and add every copied JS/TS module to
+        // `relativeImports` so transitive imports (`@xmatrix/protocol`, `#mbt/*`,
+        // `apps/web/src/generated`) are hashed fail-closed.
+        if (
+          countNonImportFsCalls() !== 5
+          || !commentStripped.includes('readFile(new URL("../packages/hub/src/https-redirect.ts", import.meta.url), "utf8")')
+          || !commentStripped.includes('readFile(new URL("../apps/web/package.json", import.meta.url), "utf8")')
+          || !commentStripped.includes('readFile(new URL("../version.json", import.meta.url))')
+          || !commentStripped.includes('existsSync(new URL("../packages/protocol/dist/hub-transport.js", import.meta.url))')
+          || !commentStripped.includes('readFile(new URL(`../apps/web/${file}`, import.meta.url))')
+          || !commentStripped.includes('for (const file of ["app-shell-route.ts", "xmatrix-proxy-routes.ts", "xmatrix-proxy-handlers.ts"])')
+          || !commentStripped.includes('cp(fileURLToPath(new URL(`../apps/web/src/lib/${file}`, import.meta.url))')
+          || !commentStripped.includes('cp(fileURLToPath(new URL("../apps/web/worker", import.meta.url))')
+          || DYNAMIC_REQUIRE_RE.test(stripped)
+        ) {
+          return false;
+        }
+        const cpCalls = commentStripped.match(/\bcp\s*\(/gu) ?? [];
+        if (cpCalls.length !== 2) return false;
+        const { stringArrayEnv } = buildStaticPathEnv();
+        const workerModules = stringArrayEnv.get("workerModules");
+        if (!workerModules || workerModules.length === 0) return false;
+        // `URL_TEMPLATE_PREFIX_RE` matches `new URL(\`../apps/web/${file}\`, ...)` and sweeps
+        // the entire `apps/web/` directory (pulling in unrelated configs like `vite.config.mjs`).
+        // Replace that broad sweep with the exact statically verified files and `apps/web/worker/`.
+        const webDirAbs = path.join(rootDir, "apps/web");
+        repoAssetDirs.delete(webDirAbs);
+        for (const existing of relativeImports) {
+          if (path.dirname(existing) === webDirAbs) relativeImports.delete(existing);
+        }
+        const staticModules = [
+          "packages/hub/src/https-redirect.ts",
+          "packages/protocol/src/hub-transport.ts",
+          "apps/web/src/lib/app-shell-route.ts",
+          "apps/web/src/lib/xmatrix-proxy-routes.ts",
+          "apps/web/src/lib/xmatrix-proxy-handlers.ts",
+          ...workerModules.map((name) => `apps/web/${name}`),
+        ];
+        for (const rel of staticModules) {
+          const target = resolveExistingFileInRepo(path.join(rootDir, rel));
+          if (!target) return false;
+          relativeImports.add(target);
+        }
+        for (const rel of ["apps/web/package.json", "version.json"]) {
+          const target = resolveExistingFileInRepo(path.join(rootDir, rel));
+          if (!target) return false;
+          repoAssetFiles.add(target);
+        }
+        const workerDir = resolveExistingDirInRepo(path.join(rootDir, "apps/web/worker"));
+        if (!workerDir) return false;
+        repoAssetDirsNoTest.add(workerDir);
+        const walkWorkerModules = (dir) => {
+          for (const entry of readdirSync(dir, { withFileTypes: true })) {
+            if (IGNORED_DIRS.has(entry.name)) continue;
+            if (/\.test\.|\.spec\.|\.e2e\./u.test(entry.name)) continue;
+            const full = path.join(dir, entry.name);
+            if (entry.isDirectory()) walkWorkerModules(full);
+            else if (entry.isFile() && /\.(?:[cm]?[jt]s)$/u.test(entry.name)) {
+              relativeImports.add(full);
+            }
+          }
+        };
+        walkWorkerModules(workerDir);
+        return true;
+      }
+
+      if (relFile === UNIDIRECTIONAL_IFC_REDTEAM_TEST_REL) {
+        // Fail closed when live mobile browsers are required (runner browser binary state).
+        if (env.XMATRIX_REQUIRE_MOBILE_BROWSERS) return false;
+        if (
+          countNonImportFsCalls() !== 10
+          || !commentStripped.includes("function loadTsModule(relPath)")
+          || !commentStripped.includes('const src = fs.readFileSync(abs, "utf8");')
+          || !commentStripped.includes('if (fs.existsSync(`${base}.ts`)) return loadTsModule(path.relative(rootDir, `${base}.ts`));')
+          || !commentStripped.includes('if (fs.existsSync(`${base}.tsx`)) return loadTsModule(path.relative(rootDir, `${base}.tsx`));')
+          || !commentStripped.includes('if (fs.existsSync(base)) return webRequire(base);')
+          || !commentStripped.includes("cachedPlaywrightProbe = exe && fs.existsSync(exe) ? pw : null;")
+          || !commentStripped.includes("if (!fs.existsSync(pw[engine].executablePath()) && !process.env.XMATRIX_REQUIRE_MOBILE_BROWSERS)")
+          || !commentStripped.includes("readFile: (fileName) => files.get(fileName),")
+        ) {
+          return false;
+        }
+        // Verify exact `require(...)` inventory (only lockfile-pinned tools, core-mbt, and protocol).
+        const reqCalls = [];
+        const reqRe = /\brequire\s*\(/gu;
+        let rm2;
+        while ((rm2 = reqRe.exec(stripped)) !== null) {
+          const prev = stripped.slice(Math.max(0, rm2.index - 12), rm2.index);
+          if (/(?:create|local|web|const\s+)$/u.test(prev) || stripped[rm2.index - 1] === ".") continue;
+          const args = extractCallArgsAfter(commentStripped, rm2.index + "require".length);
+          if (!args || args.length !== 1) return false;
+          reqCalls.push(unwrapParens(args[0]));
+        }
+        const expectedReqs = new Set([
+          'path.join(rootDir, "node_modules/typescript")',
+          'path.join(rootDir, "packages/core-mbt/dist/index.js")',
+          'path.join(rootDir, "packages/protocol/dist/index.js")',
+          'path.join(rootDir, "apps/web/node_modules/@playwright/test")',
+          'path.join(rootDir, "node_modules/.pnpm/node_modules/esbuild")',
+        ]);
+        if (reqCalls.length === 0 || !reqCalls.every((arg) => expectedReqs.has(arg))) {
+          return false;
+        }
+        workspaceManifests.add("@xmatrix/web");
+        for (const wsPkg of ["@xmatrix/core-mbt", "@xmatrix/protocol"]) {
+          const entry = workspaceExportMap.get(wsPkg);
+          if (entry?.target) relativeImports.add(entry.target);
+          else workspaceImports.add(wsPkg);
+        }
+        // Track every static `loadTsModule("...")` target as a relative JS/TS import
+        // (transitively walking `@/`, relative, `#mbt/*`, and workspace imports).
+        const loadCallRe = /\bloadTsModule\s*\(/gu;
+        let lm;
+        let loadedCount = 0;
+        while ((lm = loadCallRe.exec(commentStripped)) !== null) {
+          const before = commentStripped.slice(Math.max(0, lm.index - 16), lm.index);
+          if (/\bfunction\s*$/u.test(before)) continue;
+          const args = extractCallArgsAfter(commentStripped, lm.index + "loadTsModule".length);
+          if (!args || args.length !== 1) return false;
+          const arg0 = unwrapParens(args[0]);
+          if (arg0 === 'path.relative(rootDir, `${base}.ts`)' || arg0 === 'path.relative(rootDir, `${base}.tsx`)') {
+            continue;
+          }
+          const lit = parsePureStringLiteral(arg0);
+          if (lit === null) return false;
+          const target = resolveExistingFileInRepo(path.join(rootDir, lit));
+          if (!target) return false;
+          relativeImports.add(target);
+          loadedCount += 1;
+        }
+        if (loadedCount === 0) return false;
+        // Verify the remaining static `fs.readFileSync(...)` calls outside `loadTsModule`.
+        const { evalExpr } = buildStaticPathEnv();
+        const rfRe = /\breadFileSync\s*\(/gu;
+        let rfm;
+        let extraReads = 0;
+        while ((rfm = rfRe.exec(commentStripped)) !== null) {
+          const args = extractCallArgsAfter(commentStripped, rfm.index + "readFileSync".length);
+          if (!args || args.length === 0) return false;
+          const arg0 = unwrapParens(args[0]);
+          if (arg0 === "abs") continue;
+          const targetVal = evalExpr(arg0);
+          const existing = targetVal ? resolveExistingFileInRepo(targetVal) : null;
+          if (!existing) return false;
+          repoAssetFiles.add(existing);
+          extraReads += 1;
+        }
+        return extraReads === 2;
+      }
+
       if (/\bevalTypeScriptModule\b/u.test(stripped)) return false;
 
-      const { pathEnv, stringArrayEnv, evalExpr } = buildStaticPathEnv();
+      const { pathEnv, urlDirVars, stringArrayEnv, evalExpr } = buildStaticPathEnv();
       const tracksEvaluatedTs = /\b(?:transpileTypeScript|new\s+Function|vm\s*\.)\b/u.test(stripped);
       const recordStaticFile = (target, asModule = false) => {
         if (asModule || (tracksEvaluatedTs && /\.(?:[cm]?[jt]sx?)$/u.test(target))) {
@@ -2743,20 +3396,35 @@ function createTestHasher(rawRootDir) {
           path.resolve(path.dirname(absFile), `${prefix}${lit}${suffix}`));
       }
 
+      const urlBaseHelperRe = /\bconst\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*\(\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*\)\s*=>\s*(?:[A-Za-z_$][A-Za-z0-9_$.]*\s*\(\s*)?(?:fs\s*\.\s*)?readFileSync\s*\(\s*new\s+URL\s*\(\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*,\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*\)(?:\s*,\s*["'][^"']+["'])?\s*\)\s*\)?/gu;
+      let ubm;
+      while ((ubm = urlBaseHelperRe.exec(commentStripped)) !== null) {
+        const [, fnName, param1, param2, baseVar] = ubm;
+        if (param1 !== param2) continue;
+        const basePath = pathEnv.get(baseVar);
+        if (!basePath) continue;
+        const baseDir = (urlDirVars.has(baseVar) || resolveExistingDirInRepo(basePath))
+          ? basePath
+          : path.dirname(basePath);
+        registerStaticReaderHelper(fnName, ubm.index, ubm.index + ubm[0].length, false, ([lit]) =>
+          path.resolve(baseDir, lit));
+      }
+
       const inHelperSpan = (idx) => helperSpans.some(([s, e]) => idx >= s && idx < e);
 
       // Pure os.tmpdir() fixture tests (and tests combining static repo reads with
-      // mkdtemp/withTempDir temp paths): every fs.* call must EITHER resolve to a
-      // static repo file/dir (hashed in repoAssetFiles/repoAssetDirs) OR inspect a
-      // local temp path not rooted in pathEnv / process / __dirname / __filename.
+      // mkdtemp/withTempDir/fixtureRepository temp paths): every fs.* call must EITHER
+      // resolve to a static repo file/dir (hashed in repoAssetFiles/repoAssetDirs) OR
+      // inspect a local temp path not rooted in pathEnv / process / __dirname / __filename.
       const hasTmpdirCreation =
         /\bmkdtemp(?:Sync)?\s*\(\s*(?:path\s*\.\s*)?join\s*\(\s*(?:os\s*\.\s*)?tmpdir\s*\(\s*\)/u.test(commentStripped)
-        || /\bwithTempDir\s*\(/u.test(stripped);
+        || /\bwithTempDir\s*\(/u.test(stripped)
+        || (/\bfixtureRepository\s*\(/u.test(stripped) && [...relativeImports].some((t) => relPosix(t) === RELEASE_COMMIT_FIXTURE_REL));
 
       // Helper to expand a `for (const v of STATIC_ARRAY)` or `[...].map((v) => ...)` binding
       // for a single loop variable inside `new URL(\`prefix${v}suffix\`, import.meta.url)` or `path.join(BASE, ..., v)`.
       const resolveStaticLoopValues = (varName, callIdx) => {
-        const before = commentStripped.slice(Math.max(0, callIdx - 600), callIdx);
+        const before = commentStripped.slice(Math.max(0, callIdx - 1200), callIdx);
         const forVar = new RegExp(`for\\s*\\(\\s*const\\s+${varName}\\s+of\\s+([A-Za-z_$][A-Za-z0-9_$]*)\\s*\\)`, "gu");
         let lastFor = null;
         let m;
@@ -2766,19 +3434,33 @@ function createTestHasher(rawRootDir) {
         let lastLit = null;
         while ((m = forLit.exec(before)) !== null) lastLit = m;
         if (lastLit) return parsePureStringArrayLiteral(lastLit[1]);
-        const mapLit = new RegExp(`(\\[[^\\]]*\\])\\s*\\.\\s*map\\s*\\(\\s*\\(?\\s*${varName}\\s*\\)?\\s*=>\\s*$`, "u").exec(before);
+        const mapLit = new RegExp(`(\\[[^\\]]*\\])\\s*\\.\\s*map\\s*\\(\\s*\\(?\\s*${varName}\\s*\\)?\\s*=>\\s*(?:(?:fs|fsp)\\s*\\.\\s*)?$`, "u").exec(before);
         if (mapLit) return parsePureStringArrayLiteral(mapLit[1]);
         return null;
       };
 
       const expandStaticLoopPaths = (rawArg, callIdx) => {
         const arg = unwrapParens(rawArg);
-        // Pattern 1: new URL(`prefix${v}suffix`, import.meta.url)
+        // Pattern 1: new URL(`prefix${v}suffix`, import.meta.url) or new URL(v, import.meta.url | BASE)
         const urlTpl = /^new\s+URL\s*\(\s*`([^`$]*)\$\{([A-Za-z_$][A-Za-z0-9_$]*)\}([^`$]*)`\s*,\s*import\.meta\.url\s*\)$/u.exec(arg);
         if (urlTpl) {
           const vals = resolveStaticLoopValues(urlTpl[2], callIdx);
           if (!vals || vals.length === 0) return null;
           return vals.map((v) => path.resolve(path.dirname(absFile), `${urlTpl[1]}${v}${urlTpl[3]}`));
+        }
+        const urlDirect = /^new\s+URL\s*\(\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*,\s*(import\.meta\.url|[A-Za-z_$][A-Za-z0-9_$]*)\s*\)$/u.exec(arg);
+        if (urlDirect) {
+          const vals = resolveStaticLoopValues(urlDirect[1], callIdx);
+          if (!vals || vals.length === 0) return null;
+          const baseDir = urlDirect[2] === "import.meta.url"
+            ? path.dirname(absFile)
+            : (() => {
+                const bv = pathEnv.get(urlDirect[2]);
+                if (!bv) return null;
+                return (urlDirVars.has(urlDirect[2]) || resolveExistingDirInRepo(bv)) ? bv : path.dirname(bv);
+              })();
+          if (!baseDir) return null;
+          return vals.map((v) => path.resolve(baseDir, v));
         }
         // Pattern 2: path.join(BASE, "lit"..., loopVar)
         const joinCall = /^(?:path\s*\.\s*)?(join|resolve)\s*\(([\s\S]*)\)$/u.exec(arg);
@@ -2943,8 +3625,14 @@ function createTestHasher(rawRootDir) {
                 continue;
               }
             }
-            // Case 3: pure temp-dir path (strictly not rooted in pathEnv / process / __dirname).
-            if (isSafeTempPathArg(firstArg)) {
+            // Case 3: pure temp-dir path (strictly not rooted in pathEnv / process / __dirname),
+            // or pinned runtime binary (`process.execPath`, already bound via `node:${process.versions.node}`),
+            // or constant system tool existence probe (`existsSync("/bin/bash")`).
+            if (
+              isSafeTempPathArg(firstArg)
+              || (kind === "readFileSync" && firstArg === "process.execPath")
+              || (kind === "existsSync" && firstArg === '"/bin/bash"')
+            ) {
               continue;
             }
             allTmpOrStatic = false;
@@ -3075,6 +3763,44 @@ function createTestHasher(rawRootDir) {
       }
     }
 
+    const hasTopLevelRepoRootBinding = () => {
+      if (REPO_ROOT_IMPORT_RE.test(commentStripped) || /\bprocess\s*\.\s*cwd\s*\(/u.test(stripped)) {
+        return true;
+      }
+      // Scan top-level statements (brace depth 0) so repo-root bindings
+      // scoped strictly inside CLI entry points (`function main()` or
+      // `if (process.argv[1] ...)`) do not taint pure library importers.
+      let depth = 0;
+      let topLevel = "";
+      for (let i = 0; i < stripped.length; i += 1) {
+        const ch = stripped[i];
+        if (ch === "{") {
+          depth += 1;
+          topLevel += " ";
+          continue;
+        }
+        if (ch === "}") {
+          depth = Math.max(0, depth - 1);
+          topLevel += " ";
+          continue;
+        }
+        topLevel += depth === 0 ? ch : " ";
+      }
+      return REPO_ROOT_BINDING_RE.test(topLevel);
+    };
+
+    const isProductionSource = PRODUCTION_SRC_FILE_RE.test(relFile);
+    const refsRepoRoot = (
+      REPO_ROOT_BINDING_RE.test(commentStripped)
+      || REPO_ROOT_IMPORT_RE.test(commentStripped)
+      || /\bprocess\s*\.\s*cwd\s*\(/u.test(stripped)
+    );
+    const cliOnlyRepoAssets = (
+      relFile.startsWith("scripts/")
+      && (repoAssetDirs.size > 0 || repoAssetFiles.size > 0 || repoAssetDirsNoTest.size > 0 || repoAssetDocsCorpus)
+      && !hasTopLevelRepoRootBinding()
+    );
+
     const analysis = {
       relativeImports: [...relativeImports],
       symbolImports: [...symbolImportsMap.entries()].map(([target, syms]) => ({
@@ -3094,8 +3820,11 @@ function createTestHasher(rawRootDir) {
       }),
       opaqueIo,
       pureTmpdirTest,
+      cliOnlyRepoAssets,
+      refsRepoRoot,
       fullHub: WORKERD_OR_FULL_HUB_RE.test(source),
-      postgres: POSTGRES_OR_MIGRATION_RE.test(source),
+      postgres: POSTGRES_HARNESS_RE.test(source) || (!isProductionSource && PG_DRIVER_IMPORT_RE.test(commentStripped)),
+      migrationDirRef: MIGRATION_DIR_REF_RE.test(source),
       wholeRepoScan: WHOLE_REPO_SCAN_RE.test(stripped) || GIT_LS_FILES_RE.test(commentStripped),
     };
     fileAnalysisCache.set(absFile, analysis);
@@ -3107,11 +3836,44 @@ function createTestHasher(rawRootDir) {
   const hashLockfileForImporters = createLockfileHasher(lockfilePath, globalLockHash);
   const selfHash = hashFile(path.join(rootDir, "scripts/test-content-cache.mjs"));
 
+  let postgresMigrationScriptsCache;
+  function getPostgresMigrationScriptClosure() {
+    if (postgresMigrationScriptsCache !== undefined) return postgresMigrationScriptsCache;
+    const migrateAbs = path.join(rootDir, DB_MIGRATE_SCRIPT_REL);
+    if (!existsSync(migrateAbs)) {
+      postgresMigrationScriptsCache = null;
+      return null;
+    }
+    const files = new Set();
+    const stack = [migrateAbs];
+    while (stack.length > 0) {
+      const current = stack.pop();
+      if (files.has(current)) continue;
+      files.add(current);
+      const analysis = analyzeFile(current);
+      if (analysis.unresolvedRelative || analysis.dynamicImport) {
+        postgresMigrationScriptsCache = null;
+        return null;
+      }
+      for (const target of analysis.relativeImports) {
+        if (!files.has(target)) stack.push(target);
+      }
+    }
+    postgresMigrationScriptsCache = [...files];
+    return postgresMigrationScriptsCache;
+  }
+
   function computeTestInputHash(
     testRelPath,
-    { extraFiles = [], forcePostgres = false, skipOpaqueIo = true, ignoreOpaqueFiles = [] } = {},
+    { extraFiles = [], forcePostgres = false, postgresDisabled = false, skipOpaqueIo = true, ignoreOpaqueFiles = [] } = {},
   ) {
     const absEntry = path.resolve(rootDir, testRelPath);
+    const effectivePostgresDisabled = Boolean(
+      postgresDisabled
+      && !forcePostgres
+      && !env.XMATRIX_TEST_POSTGRES_URL?.trim()
+      && env.XMATRIX_REQUIRE_POSTGRES_TEST !== "true",
+    );
     const ignoreOpaqueSet = skipOpaqueIo && ignoreOpaqueFiles.length > 0
       ? new Set(ignoreOpaqueFiles.map((file) => toPosix(file)))
       : null;
@@ -3130,6 +3892,8 @@ function createTestHasher(rawRootDir) {
     let needsPostgres = forcePostgres;
     let needsRepoMeta = false;
     let entryIsPureTmpdir = false;
+    let entryRefsRepoRoot = false;
+    let entrySourceForUrlProbe = "";
 
     while (queue.length > 0) {
       const current = queue.pop();
@@ -3140,13 +3904,15 @@ function createTestHasher(rawRootDir) {
       const ownerMeta = ownerDir ? workspaceByDir.get(ownerDir) : null;
       if (ownerMeta) workspaceManifests.add(ownerMeta.name);
       const analysis = analyzeFile(current);
-      if (current === absEntry && analysis.pureTmpdirTest) {
-        entryIsPureTmpdir = true;
-      }
-      if (analysis.wholeRepoScan) {
-        return null;
+      if (current === absEntry) {
+        if (analysis.pureTmpdirTest) entryIsPureTmpdir = true;
+        if (analysis.refsRepoRoot) entryRefsRepoRoot = true;
+        entrySourceForUrlProbe = readSourceUtf8(current) ?? "";
       }
       const isIgnoredOpaque = Boolean(ignoreOpaqueSet?.has(relPosix(current)));
+      if (analysis.wholeRepoScan && (current === absEntry || !isIgnoredOpaque)) {
+        return null;
+      }
       if (skipOpaqueIo && analysis.opaqueIo && !isIgnoredOpaque) {
         return null;
       }
@@ -3168,14 +3934,33 @@ function createTestHasher(rawRootDir) {
       for (const pkg of analysis.workspaceImports) workspacePkgs.add(pkg);
       for (const pkg of analysis.workspaceManifests) workspaceManifests.add(pkg);
       for (const subImp of analysis.subpathImports ?? []) subpathImports.add(subImp);
-      if (!(entryIsPureTmpdir && isIgnoredOpaque)) {
+      const entrySpawnsCurrentViaMetaUrl = Boolean(
+        current !== absEntry
+        && analysis.cliOnlyRepoAssets
+        && entrySourceForUrlProbe
+        && new RegExp(`new\\s+URL\\(\\s*["'][^"']*${path.basename(current).replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}["']\\s*,\\s*import\\.meta\\.url\\s*\\)`, "u").test(entrySourceForUrlProbe),
+      );
+      const skipIgnoredScriptAssets = Boolean(
+        isIgnoredOpaque
+        && (
+          entryIsPureTmpdir
+          || (analysis.cliOnlyRepoAssets && !entryRefsRepoRoot && !entrySpawnsCurrentViaMetaUrl)
+        ),
+      );
+      if (!skipIgnoredScriptAssets) {
         for (const assetFile of analysis.repoAssetFiles) repoAssetFiles.add(assetFile);
         for (const assetDir of analysis.repoAssetDirs) repoAssetDirs.add(assetDir);
         for (const assetDir of analysis.repoAssetDirsNoTest) repoAssetDirsNoTest.add(assetDir);
         if (analysis.repoAssetDocsCorpus) needsDocsCorpus = true;
       }
       if (analysis.fullHub) needsFullHub = true;
-      if (analysis.postgres) needsPostgres = true;
+      if (analysis.postgres && !effectivePostgresDisabled) needsPostgres = true;
+      if (
+        analysis.migrationDirRef
+        && !((current === absEntry && analysis.pureTmpdirTest) || skipIgnoredScriptAssets)
+      ) {
+        repoAssetDirs.add(path.join(rootDir, "packages/db/migrations"));
+      }
       if (analysis.unresolvedRelative || analysis.dynamicImport) {
         if (ownerDir) fallbackDirs.add(ownerDir);
         else needsRepoMeta = true;
@@ -3215,6 +4000,7 @@ function createTestHasher(rawRootDir) {
     const parts = [
       `v:${CACHE_SCHEMA_VERSION}`,
       `node:${process.versions.node}`,
+      `pg-mode:${effectivePostgresDisabled ? "disabled" : "enabled"}`,
       `lock:${lockHash}`,
       `cache-impl:${selfHash}`,
       `entry:${toPosix(testRelPath)}`,
@@ -3266,9 +4052,16 @@ function createTestHasher(rawRootDir) {
     }
     if (needsPostgres) {
       parts.push(`pg-migrations:${hashDirectory(path.join(rootDir, "packages/db/migrations"))}`);
-      // PostgreSQL setup runs the CLI out of process. Include the scripts
-      // it loads even for tests that only connect to a prepared database.
-      repoAssetDirs.add(path.join(rootDir, "packages/db/scripts"));
+      // PostgreSQL setup runs `packages/db/scripts/migrate.mjs` out of process.
+      // Track its transitive local import closure (failing closed to the whole
+      // `packages/db/scripts` directory if `migrate.mjs` is missing or dynamic)
+      // so edits to unrelated ops/analytics scripts do not invalidate every PG test.
+      const migrationScripts = getPostgresMigrationScriptClosure();
+      if (migrationScripts) {
+        for (const scriptFile of migrationScripts) repoAssetFiles.add(scriptFile);
+      } else {
+        repoAssetDirs.add(path.join(rootDir, "packages/db/scripts"));
+      }
       for (const input of ["run-auto-routing-repro.mjs", "setup-test-postgres.sh", "test-postgres-apt.conf", "test-postgres-tools.mjs"]) {
         repoAssetFiles.add(path.join(rootDir, "scripts", input));
       }
@@ -3318,7 +4111,23 @@ function createTestHasher(rawRootDir) {
     return hash("sha256", parts.join("\n"));
   }
 
-  return { computeTestInputHash };
+  return {
+    computeTestInputHash,
+    isPureGeneratedModuleSliceable: (relPath) => Boolean(analyzePureGeneratedModule(path.resolve(rootDir, relPath))),
+    flushPureGeneratedCache() {
+      if (pureGeneratedCacheDirty && pureGeneratedCacheFile && pureGeneratedSelfHash) {
+        savePureGeneratedExportCache(pureGeneratedCacheFile, pureGeneratedSelfHash, pureGeneratedDiskUpdates);
+        pureGeneratedCacheDirty = false;
+      }
+    },
+  };
+}
+
+export function inspectPureGeneratedModules(rootDir, relPaths) {
+  const hasher = createTestHasher(rootDir);
+  return Object.fromEntries(
+    relPaths.map((relPath) => [toPosix(relPath), hasher.isPureGeneratedModuleSliceable(relPath)]),
+  );
 }
 
 export function writeTestContentCachePlan(plan, planFile) {
@@ -3414,6 +4223,7 @@ export function partitionCachedTests({
   files,
   extraFiles = [],
   forcePostgres = false,
+  postgresDisabled = false,
   skipOpaqueIo = true,
   ignoreOpaqueFiles = [],
   planFile = "",
@@ -3442,7 +4252,8 @@ export function partitionCachedTests({
   });
   if (precomputed) return precomputed;
   const existingEntries = writeOnly ? new Map() : loadTestContentCache(cacheFile);
-  const hasher = createTestHasher(rootDir);
+  const pureGeneratedCacheFile = path.join(path.dirname(cacheFile), PURE_GENERATED_CACHE_FILENAME);
+  const hasher = createTestHasher(rootDir, { env, pureGeneratedCacheFile, writeOnly });
   const hashes = new Map();
   const cachedFiles = [];
   const uncachedFiles = [];
@@ -3452,6 +4263,7 @@ export function partitionCachedTests({
     const digest = hasher.computeTestInputHash(key, {
       extraFiles,
       forcePostgres,
+      postgresDisabled,
       skipOpaqueIo,
       ignoreOpaqueFiles,
     });
@@ -3467,6 +4279,7 @@ export function partitionCachedTests({
       uncachedFiles.push(file);
     }
   }
+  hasher.flushPureGeneratedCache();
   return buildPartitionResult({
     scope,
     cacheFile,

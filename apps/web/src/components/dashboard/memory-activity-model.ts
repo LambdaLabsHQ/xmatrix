@@ -187,6 +187,21 @@ export function resolveMemoryWindowDefaultDiff(input: {
   return true;
 }
 
+export const MAX_CONVERSATION_LINKED_PAGES = 12;
+
+/**
+ * Whether a conversation page link renders an inline Memory document slice or
+ * discussion quote (and therefore requires the full current `PageDocument` before
+ * Frame 0 can settle). Shared by `useConversationPages` and `openingContextStatus`.
+ */
+export function linkNeedsInlinePageDocument(
+  link: { readonly quote: string | null; readonly source: PageLink["source"] },
+): boolean {
+  // `page_link_upsert_v4` ranks `manual` above `edit`, so a manually linked page later
+  // edited in this Flow retains `source: "manual"` and relies on `revisionInfo` to render.
+  return Boolean(link.quote) || link.source === "edit" || link.source === "manual";
+}
+
 export interface ConversationPageLinkCandidate {
   readonly blockId: string;
   readonly quote: string | null;

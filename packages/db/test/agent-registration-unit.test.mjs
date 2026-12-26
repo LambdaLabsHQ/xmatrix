@@ -21,7 +21,7 @@ import {
   cleanLifecycleData,
   cleanStoredLifecycles,
 } from "../scripts/agent-lifecycle-cleanup.mjs";
-import { assertControlError, makeRoutedDb } from "./pg-seed.fixture.mjs";
+import { assertControlError, makeRoutedDb } from "./unit-helpers.fixture.mjs";
 import { activePlacementRow, placedChannel, recordingDatabase } from "./recording-database.fixture.mjs";
 import { registeredRunRows } from "./registered-run.fixture.mjs";
 import { sourceFiles, sourceText } from "./source-file.fixture.mjs";

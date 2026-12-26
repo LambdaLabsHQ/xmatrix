@@ -100,6 +100,7 @@ export function Navbar({ locale = "en" }: { locale?: Locale }) {
               </Link>
               <Link
                 href={appHref("/app")}
+                rel="nofollow"
                 className="text-[13px] font-medium tracking-[-0.015em] text-foreground/65 transition-colors hover:text-foreground"
               >
                 {copy.openApp}
@@ -161,6 +162,7 @@ export function Navbar({ locale = "en" }: { locale?: Locale }) {
               <LiquidGlassPill
                 as={Link}
                 href={appHref("/app")}
+                rel="nofollow"
                 onClick={() => setMenuOpen(false)}
                 className="inline-flex h-10 w-full items-center px-3 text-sm font-medium"
               >

@@ -6,8 +6,9 @@ import {
   openLiveChannelBlockStream,
 } from "../channel-block-session-sync";
 import { containsRawSayMarker } from "../raw-say-marker";
-import { createChannelCollaboratorReconcilePort, reconcileChannelCollaboratorAction } from "../channel-collaborators-reconcile";
-import { recordRepeatedAgentProblem } from "../agent-problem-notice";
+import { createChannelCollaboratorReconcilePort, reconcileChannelCollaboratorAction, type ReconcileChannelCollaboratorsResult } from "../channel-collaborators-reconcile";
+import { EXPECTED_USAGE_LIMIT_HANDOFF_REFUSAL_CODES } from "../handoff-successor";
+import { recordRepeatedAgentProblem, updateAgentProblem } from "../agent-problem-notice";
 import { patchCommandResultControls, recordCommandResult, settleQuestionnaireInPlace } from "../command-result";
 import { consumeActiveInstancePendingSwitch, holdRegistrationUsageLimit } from "../registration-launch-dispatch";
 import { publishChannelInvocationsChanged } from "../channel-live-judgment";
@@ -155,6 +156,31 @@ export interface AgentInstanceRuntimeSignalsPort {
   disconnected?(session: Readonly<AgentInstanceRuntimeSession>): void | Promise<void>;
 }
 
+export type UsageLimitHandoffOutcome =
+  | { readonly kind: "handed_off"; readonly entry: ReconcileChannelCollaboratorsResult["body"]["applied"][number] }
+  | { readonly kind: "noop" }
+  | { readonly kind: "failed"; readonly code?: string; readonly expectedRefusal: boolean };
+
+/** Classify a declarative usage-limit handoff reconcile response so expected operational refusals and no-ops never emit false Sentry errors. */
+export function classifyUsageLimitHandoffOutcome(
+  result: Pick<ReconcileChannelCollaboratorsResult, "status" | "body">,
+): UsageLimitHandoffOutcome {
+  const handoffEntry = result.body.applied.find((item) => item.kind === "handoff");
+  if (result.status === 200 && result.body.ok) {
+    if (handoffEntry && handoffEntry.status !== "error") {
+      return { kind: "handed_off", entry: handoffEntry };
+    }
+    return { kind: "noop" };
+  }
+  const errors = result.body.applied.filter((item) => item.status === "error");
+  const code = errors.find((item) => typeof item.code === "string" && item.code.trim())?.code
+    ?? (typeof result.body.code === "string" && result.body.code.trim() ? result.body.code.trim() : undefined);
+  const expectedRefusal = result.status === 200 && errors.length > 0 && errors.every(
+    (item) => item.code !== undefined && EXPECTED_USAGE_LIMIT_HANDOFF_REFUSAL_CODES.has(item.code),
+  );
+  return { kind: "failed", ...(code ? { code } : {}), expectedRefusal };
+}
+
 export interface PostgresAgentInstancePortDependencies {
   authenticate(token: string): Promise<AuthUser>;
   messages: RuntimeMessages;
@@ -239,9 +265,55 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
       recordRepeat: (n) => recordRepeatedAgentProblem(input.env, n),
       offerUsageLimitRetry: (r) => offerUsageLimitRecovery(input.env, r),
       handoffUsageLimitedInstance: async (h) => {
-        await reconcileChannelCollaboratorAction({
+        const problemSource = { channelId: h.channelId, messageId: h.sourceMessageId };
+        const sourceLabel = `@${h.target}`;
+        await updateAgentProblem(input.env, problemSource, {
+          handoff: { status: "handing_off", mode: "auto", source: sourceLabel, at: new Date().toISOString() },
+        }).catch(() => undefined);
+        const result = await reconcileChannelCollaboratorAction({
           action: { kind: "handoff", target: h.target, ordinal: h.ordinal, instanceId: h.instanceId, to: { agent: "auto", ordinal: h.ordinal } },
-          port: createChannelCollaboratorReconcilePort({ env: input.env, channelId: h.channelId, actorUserId: h.actorUserId, requestId: h.requestId }),
+          port: createChannelCollaboratorReconcilePort({
+            env: input.env, channelId: h.channelId, actorUserId: h.actorUserId, requestId: h.requestId,
+            usageLimitFailureMessageId: h.sourceMessageId,
+          }),
+        });
+        const outcome = classifyUsageLimitHandoffOutcome(result);
+        if (outcome.kind === "handed_off") {
+          const handoffEntry = outcome.entry;
+          await updateAgentProblem(input.env, problemSource, {
+            handoff: {
+              status: "handed_off",
+              mode: "auto",
+              source: sourceLabel,
+              ...(handoffEntry.detail ? { successorName: handoffEntry.detail } : {}),
+              ...(handoffEntry.successorHarness ? { successorHarness: handoffEntry.successorHarness } : {}),
+              ...(handoffEntry.successorInstanceId ? { successorInstanceId: handoffEntry.successorInstanceId } : {}),
+              ...(handoffEntry.successorMachine ? { successorMachine: handoffEntry.successorMachine } : {}),
+              at: new Date().toISOString(),
+            },
+          }).catch(() => undefined);
+          return;
+        }
+        if (outcome.kind === "noop") {
+          console.warn("Agent usage-limit handoff reconcile returned ok without a handoff entry", {
+            channelId: h.channelId, instanceId: h.instanceId, target: h.target,
+            sourceMessageId: h.sourceMessageId, status: result.status, applied: result.body.applied,
+          });
+          return;
+        }
+        await updateAgentProblem(input.env, problemSource, {
+          handoff: {
+            status: "failed",
+            mode: "auto",
+            source: sourceLabel,
+            ...(outcome.code ? { reasonCode: outcome.code } : {}),
+            at: new Date().toISOString(),
+          },
+        }).catch(() => undefined);
+        const log = outcome.expectedRefusal ? console.warn : console.error;
+        log(`Agent usage-limit handoff did not launch a successor${outcome.code ? ` (${outcome.code})` : ""}`, {
+          channelId: h.channelId, instanceId: h.instanceId, target: h.target,
+          sourceMessageId: h.sourceMessageId, status: result.status, code: outcome.code, error: result.body.error, applied: result.body.applied,
         });
       },
       holdsNornRequest: async (s) => (await openNornRequests(input.env, { channelId: s.run.channelId, runId: s.principal.runId, instanceId: s.run.instanceId })).some((r) => r.held),

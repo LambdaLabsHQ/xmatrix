@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { promisify } from "node:util";
 import { setTimeout } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 import { Client, Pool } from "pg";
 import { createAuthorityDatabase } from "../dist/index.js";
 
@@ -168,7 +169,7 @@ function templateCloneLockKey(templateName) {
 /** A uniquely named database and runtime role, removed even if setup fails. */
 export async function isolatedPostgres(
   prefix,
-  { migrate = true, shard = false, runtimeRole = true, freshMigration = false } = {},
+  { migrate = true, shard = false, runtimeRole = true, freshMigration = false, drainTimeoutMs = 5_000 } = {},
 ) {
   assert.ok(connectionString, "XMATRIX_TEST_POSTGRES_URL is required");
   assert.match(prefix, /^[a-z_][a-z0-9_]*$/u);
@@ -193,7 +194,7 @@ export async function isolatedPostgres(
         // pg Pool.end() can settle before its removed clients' sockets close.
         // FORCE races those sockets and emits 57P01 in the test that owns them.
         // Wait only for this fixture's connections; a leak fails cleanup.
-        const deadline = Date.now() + 5_000;
+        const deadline = Date.now() + drainTimeoutMs;
         while ((await admin.query("SELECT 1 FROM pg_stat_activity WHERE datname=$1 LIMIT 1", [name])).rowCount) {
           assert.ok(Date.now() < deadline, `connections did not drain from fixture ${name}`);
           await setTimeout(25);
@@ -225,11 +226,10 @@ export async function isolatedPostgres(
     const url = new URL(connectionString);
     url.pathname = `/${name}`;
     let applied;
-    // Run the CLI in its own directory. The test cache tracks the whole
-    // script tree (including CLI helpers) and the PostgreSQL migration tree.
+    // Run the migration CLI directly by file URL so the test cache tracks only
+    // `migrate.mjs` and its transitive imports instead of unrelated ops scripts.
     if (migrate && !cleanTemplate) applied = JSON.parse((await promisify(execFile)(process.execPath,
-      ["migrate.mjs", "apply", "--revision=local", "--allow-contract"], {
-        cwd: new URL("../scripts/", import.meta.url),
+      [fileURLToPath(new URL("../scripts/migrate.mjs", import.meta.url)), "apply", "--revision=local", "--allow-contract"], {
         timeout: 120_000, env: { ...process.env, DATABASE_URL: url.toString(), POSTGRES_RUNTIME_ROLE: role },
       })).stdout);
     client = new Client({ connectionString: url.toString() });

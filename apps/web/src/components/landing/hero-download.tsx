@@ -52,7 +52,7 @@ function OtherPlatforms({ locale, platform, surface }: { locale: Locale; platfor
     <p className={`text-sm leading-[1.6] text-[#6d6c67] ${ALSO_LINKS} ${surface === "wood" ? "max-w-[27rem]" : "md:max-w-[min(31rem,46%)]"}`}>
       {sentence.split(/(\{list\}|\{browser\})/u).map((piece, index) =>
         piece === "{list}" ? <Fragment key={index}>{list}</Fragment>
-          : piece === "{browser}" ? <Link key={index} href={appHref("/login")}>{hero.inBrowser}</Link>
+          : piece === "{browser}" ? <Link key={index} href={appHref("/login")} rel="nofollow">{hero.inBrowser}</Link>
             : piece)}
     </p>
   );
@@ -72,9 +72,9 @@ export function HeroDownload({ locale, surface = "paper" }: { locale: Locale; su
   const signedInUserId = useOptionalAuthUserId();
   const pill = "inline-flex h-12 w-full items-center justify-center gap-2 px-7 text-sm sm:w-auto";
   // One anchor whatever the device turns out to be: finding it out changes the link's address and words, not the element.
-  const action = (href: string, children: ReactNode, onClick?: () => void) => surface === "wood"
-    ? <LiquidGlassPill as="a" href={href} onClick={onClick} className={pill}>{children}</LiquidGlassPill>
-    : <WoodPanel as="a" href={href} onClick={onClick} className={`site-wood-pill ${pill}`}>{children}</WoodPanel>;
+  const action = (href: string, children: ReactNode, onClick?: () => void, rel?: string) => surface === "wood"
+    ? <LiquidGlassPill as="a" href={href} rel={rel} onClick={onClick} className={pill}>{children}</LiquidGlassPill>
+    : <WoodPanel as="a" href={href} rel={rel} onClick={onClick} className={`site-wood-pill ${pill}`}>{children}</WoodPanel>;
 
   const nativeHref = native?.href ?? localizedPath(locale, "/download");
 
@@ -82,7 +82,7 @@ export function HeroDownload({ locale, surface = "paper" }: { locale: Locale; su
     <div className={`flex flex-col items-stretch gap-[1.125rem] sm:items-start ${surface === "wood" ? "" : "mt-10"}`}
       data-testid={surface === "wood" ? "closing-download" : "hero-download"}>
       {platform === "Linux"
-        ? action(appHref("/login"), <>{hero.startFree}<ArrowRight className="size-5" /></>)
+        ? action(appHref("/login"), <>{hero.startFree}<ArrowRight className="size-5" /></>, undefined, "nofollow")
         : action(
             nativeHref,
             <><Download className="size-4" />{native?.label ?? landingCopy[locale].nav.download}</>,

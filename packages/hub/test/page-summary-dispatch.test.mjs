@@ -1,7 +1,31 @@
 import assert from "node:assert/strict";
 import { Client } from "pg";
-import * as db from "@xmatrix/db";
-import * as protocol from "@xmatrix/protocol";
+import {
+  PageControlError,
+  PostgresPageRepository,
+} from "@xmatrix/db";
+const db = {
+  PageControlError,
+  PostgresPageRepository,
+};
+import {
+  MACHINE_TEXT_TASK_CAPABILITY,
+  PAGE_RESULT_KINDS,
+  TEXT_TASK_INPUT_MAX_BYTES,
+  pageLineDiff,
+  postgresJsonText,
+  sliceCodeUnitsSafe,
+  utf8ByteLength,
+} from "@xmatrix/protocol";
+const protocol = {
+  MACHINE_TEXT_TASK_CAPABILITY,
+  PAGE_RESULT_KINDS,
+  TEXT_TASK_INPUT_MAX_BYTES,
+  pageLineDiff,
+  postgresJsonText,
+  sliceCodeUnitsSafe,
+  utf8ByteLength,
+};
 
 import { connectionString, integration, savepointDatabase } from "../../db/test/postgres-database.fixture.mjs";
 import { loadCommonJsSourceModule } from "./support/commonjs-source-module.mjs";

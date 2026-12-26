@@ -45,6 +45,7 @@ export const MOVABLE_SPACE_TABLES = Object.freeze([
   "message_mutations",
   "message_reactions",
   "message_sequence_reservations",
+  "message_summon_dispatches",
   "messages",
   "agent_inbox",
   "block_evaluation_traces",
@@ -72,11 +73,15 @@ export const MOVABLE_SPACE_TABLES = Object.freeze([
   "space_billing_checkout_intents",
   "space_billing_subscriptions",
   "space_billing_usage",
+  "free_page_edit_sessions",
   "space_billing_webhook_events",
   "space_control_heads",
   "space_credit_state",
   "space_credit_usage",
   "space_credit_purchases",
+  "space_ai_credit_state",
+  "space_ai_credit_reservations",
+  "space_ai_credit_pack_purchases",
   "space_dreams",
   "document_settled_ops",
   "paid_call_receipts",
@@ -155,6 +160,10 @@ export const GLOBAL_DATA_TABLES = Object.freeze([
   "admin_activity_rollup",
   // Identity admission fences stay on every physical shard, independent of Spaces.
   "account_deletion_fences",
+  // Per-account monthly Free Collaboration Credits are owner-scoped, independent of any single Space.
+  "account_free_credit_state",
+  // Per-account lifetime Built-in AI Auto trial credits are owner-scoped, independent of any single Space.
+  "account_ai_trial_state",
   // Application-wide signed retirement survives removal of all Space bindings.
   // App connections themselves remain movement blockers on the primary shard.
   "app_sentry_installation_lifecycle",

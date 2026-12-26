@@ -75,7 +75,7 @@ export const SPACE_PURGE_STEPS: readonly PurgeStep[] = Object.freeze([
     "data.message_annotations",
     "data.message_attachment_refs", "data.message_attachments", "data.message_attention",
     "data.message_attention_revisions", "data.message_moves", "data.message_mutations", "data.message_reactions",
-    "data.message_sequence_reservations", "data.messages",
+    "data.message_sequence_reservations", "data.message_summon_dispatches", "data.messages",
     "data.agent_inbox", "data.block_evaluation_traces", "data.block_revisions", "data.container_blocks", "data.container_revisions", "data.container_block_events",
     "data.document_settled_ops",
     "data.page_access",
@@ -87,8 +87,11 @@ export const SPACE_PURGE_STEPS: readonly PurgeStep[] = Object.freeze([
     "data.space_agent_registration_access", "data.space_agent_registrations",
     "data.space_billing_checkout_intents", "data.space_harness_profiles",
     "data.space_billing_subscriptions", "data.space_billing_usage", "data.space_billing_webhook_events",
+    "data.free_page_edit_sessions",
     "data.space_credit_state", "data.space_credit_usage",
     "data.space_credit_purchases",
+    "data.space_ai_credit_state", "data.space_ai_credit_reservations",
+    "data.space_ai_credit_pack_purchases",
     "data.space_dreams",
     "data.paid_call_receipts",
     "data.space_invites", "data.space_join_requests",
@@ -187,7 +190,7 @@ export const CHANNEL_PURGE_STEPS: readonly PurgeStep[] = Object.freeze([
     "data.first_message_launch_choices", "data.message_asks",
     "data.message_annotations", "data.message_attachment_refs", "data.message_attachments",
     "data.message_attention", "data.message_attention_revisions", "data.message_moves", "data.message_mutations",
-    "data.message_reactions", "data.message_sequence_reservations", "data.messages", "data.agent_inbox", "data.block_evaluation_traces",
+    "data.message_reactions", "data.message_sequence_reservations", "data.message_summon_dispatches", "data.messages", "data.agent_inbox", "data.block_evaluation_traces",
     "data.machine_run_routes", "data.machine_run_snapshot_heads", "data.machine_run_terminal_reports",
     "data.trace_access_grants", "data.natural_key_counters", "data.natural_key_reservations",
     "data.instances", "data.runs",
@@ -238,6 +241,7 @@ export const CHANNEL_MOVE_FACT_STEPS: readonly ChannelMoveFactStep[] = Object.fr
   ["channel_move_channel_document_blocks_v1", "channel_document_blocks", "update"],
   ["channel_move_document_comments_v1", "document_comments", "update"],
   ["channel_move_message_asks_v1", "message_asks", "delete"],
+  ["channel_move_message_summon_dispatches_v1", "message_summon_dispatches", "delete"],
   ["channel_move_quota_retries_v1", "agent_quota_retries", "delete"],
   ["channel_move_agent_message_executions_v1", "agent_message_executions", "update"],
   // A program, its requests, and its shadow traces move together: FKs are checked at commit.
@@ -294,6 +298,7 @@ export const PAGE_REMOVE_DIRECT_TABLES: readonly string[] = Object.freeze([
   "data.page_result_marks",
   "data.page_results",
   "data.page_revisions",
+  "data.free_page_edit_sessions",
 ]);
 
 /**

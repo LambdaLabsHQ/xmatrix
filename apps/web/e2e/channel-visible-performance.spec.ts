@@ -139,9 +139,10 @@ for (const [scenario, description] of [
   ["touch", "a batch arriving between touch down and activation records message arrival before the frame"],
   ["stall", "a stalled switch reports its wait before a visible frame, exactly once"],
   ["leave", "a first selection from the list retains wait evidence when abandoned without a frame"],
+  ["background", "backgrounding a stalled switch drops its post-resume visible timing while keeping the pre-background wait"],
 ] as const) {
   test(description, async ({ page }) => {
-    const stalled = scenario === "stall" || scenario === "leave";
+    const stalled = scenario === "stall" || scenario === "leave" || scenario === "background";
     const target = { ...E2E_CHANNEL, id: "channel-racing", name: "racing", messageCount: 1,
       historyHeadSequence: 1, lastMessageSequence: 1, contentAuthority: tail({ id: "channel-racing" }).contentAuthority };
     await routeHumanSocket(page);
@@ -192,6 +193,23 @@ for (const [scenario, description] of [
       await releaseFixture(page, "racing-batch");
       await releaseFixture(page, "held-open");
       await expect(page.locator(`[id="message:${target.id}"]`)).toHaveCount(0);
+      expect(await fixtureRequestBodies(page, "sample-timing")).toHaveLength(1);
+      return;
+    }
+    if (scenario === "background") {
+      await page.evaluate(() => {
+        let hidden = true;
+        Object.defineProperty(document, "hidden", { configurable: true, get: () => hidden });
+        document.dispatchEvent(new Event("visibilitychange"));
+        hidden = false;
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      await releaseFixture(page, "racing-batch");
+      await releaseFixture(page, "held-open");
+      const message = page.locator(`[id="message:${target.id}"]`);
+      await expect(message).toBeVisible({ timeout: 3000 });
+      await expect(message).toBeInViewport();
+      await page.waitForTimeout(250);
       expect(await fixtureRequestBodies(page, "sample-timing")).toHaveLength(1);
       return;
     }
@@ -652,4 +670,130 @@ test("normal Flow skips full-page reads for read-only links while preserving man
   await expect(page.getByText("Read Page 0 › Status")).toBeVisible();
   expect(await fixtureRequests(page, "manual-page-doc")).not.toHaveLength(0);
   expect(await fixtureRequests(page, "readonly-page-docs")).toHaveLength(0);
+});
+
+async function stubEmptyBaseOpen(page: Page, id: string, base: ReturnType<typeof buildChannelRow>) {
+  await fixtureRule(page, {
+    id,
+    pattern: "**/api/xmatrix/channels/open",
+    responder: { kind: "static", forChannelId: base.id, json: { history: { messages: [], hasMore: false, historyHeadSequence: 0, contentAuthority: base.contentAuthority } } },
+  });
+}
+
+test("an uncached miss whose bare WS messages arrive before /open settles does not launch standalone Memory waterfalls", async ({ page }) => {
+  const id = "channel-miss-ws-race";
+  const text = "Uncached miss completed by original open bundle.";
+  const base = buildChannelRow(E2E_CHANNEL.id, "general", 0, 0, 1);
+  const target = buildChannelRow(id, "miss-ws-race", 30_000, 2, 5);
+  const messages = buildSwitchMessages(id, text);
+  const history = { channelId: id, hasMore: false, historyHeadSequence: 2, contentAuthority: target.contentAuthority, messages };
+  const bundle = buildSwitchBundle(id);
+
+  await routeHumanSocket(page, (frame, reply) => {
+    if (frame.type === "ping") reply({ type: "pong", requestId: frame.requestId });
+    if (frame.type === "user_focus_channel" && frame.channelId === id) {
+      // Simulate WebSocket focus delivering bare messages while /open is still in flight.
+      reply({
+        type: "channel_history",
+        requestId: frame.requestId,
+        channelId: id,
+        messages,
+        hasMore: false,
+        historyHeadSequence: 2,
+        contentAuthority: target.contentAuthority,
+      });
+    }
+  });
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [base, target] });
+  await recordSwitchTiming(page);
+  await fixtureRule(page, { id: "miss-tails", pattern: "**/api/xmatrix/channels/tails", responder: { kind: "static", json: { tails: [] } } });
+  await stubEmptyBaseOpen(page, "miss-base-open", base);
+
+  await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
+  await expect(page.getByText("No messages yet.", { exact: true })).toBeVisible();
+  await fixtureRule(page, {
+    id: "miss-target-open", pattern: "**/api/xmatrix/channels/open",
+    responder: { kind: "deferred", forChannelId: id, json: { history, openBundle: bundle } },
+  });
+  await deferAllChannelReads(page, id, { allowOpen: true });
+  await page.locator(`[data-channel-row-id="${id}"]`).click();
+  await expect.poll(() => fixtureRequests(page, "miss-target-open"), { timeout: 3000 }).toHaveLength(1);
+  // Wait long enough for bare WS messages to commit while staying well inside client_bundle_grace (1,200 ms).
+  await page.waitForTimeout(250);
+  const standaloneBeforeSettle = await Promise.all(["held-links", "held-trail", "held-edits", "held-pages"].map(key => fixtureRequests(page, key)));
+  expect(standaloneBeforeSettle.flat()).toEqual([]);
+
+  await releaseFixture(page, "miss-target-open");
+  await assertSwitchVisible(page, id, text);
+  const standaloneAfterSettle = await Promise.all(["held-links", "held-trail", "held-edits", "held-pages"].map(key => fixtureRequests(page, key)));
+  expect(standaloneAfterSettle.flat()).toEqual([]);
+  const targetOpens = await fixtureRequestBodies(page, "miss-target-open");
+  expect(targetOpens.filter(body => body.channelId === id && body.afterSequence === undefined)).toHaveLength(1);
+});
+
+test("a mobile 20-row warmed tail with older history paints a cache hit without rereading /open", async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "userAgentData", { value: undefined, configurable: true });
+    Object.defineProperty(navigator, "platform", { value: "iPhone", configurable: true });
+    Object.defineProperty(navigator, "userAgent", {
+      value: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1",
+      configurable: true,
+    });
+  });
+  const id = "channel-mobile-20";
+  const base = buildChannelRow(E2E_CHANNEL.id, "general", 0, 0, 1);
+  const target = buildChannelRow(id, "mobile-warm", 30_000, 100, 4);
+  const sample = tail({ id });
+  const history = {
+    ...sample,
+    hasMore: true,
+    historyHeadSequence: 100,
+    emptyMemoryContext: true,
+    contentAuthority: target.contentAuthority,
+    messages: Array.from({ length: 20 }, (_, i) => ({
+      ...sample.messages[0]!,
+      sequence: 81 + i,
+      messageId: `${id}-m${i}`,
+      body: `Mobile warmed message number ${i} with enough text to fill the viewport comfortably.`,
+    })),
+  };
+  await routeHumanSocket(page);
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [base, target] });
+  await recordSwitchTiming(page);
+  await fixtureJson(page, "mobile-20-tails", "**/api/xmatrix/channels/tails", { tails: [history] });
+  await stubEmptyBaseOpen(page, "mobile-base-open", base);
+
+  await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
+  await expect.poll(() => fixtureRequests(page, "mobile-20-tails"), { timeout: 3000 }).not.toHaveLength(0);
+  // Hold all subsequent reads: mobile 20-row warmup with emptyMemoryContext must be a direct cache hit.
+  await deferAllChannelReads(page, id);
+  await page.locator(`[data-channel-row-id="${id}"]`).click();
+  await expect(page.locator(`[id="message:${id}-m19"]`)).toBeInViewport({ timeout: 3000 });
+  await expect.poll(() => fixtureRequestBodies(page, "sample-timing"), { timeout: 3000 }).toEqual([
+    expect.objectContaining({ cache: "hit", messagesMs: 0 }),
+  ]);
+  await assertNoReplacementOpen(page, id);
+});
+
+test("pressing a sidebar row action button does not preload /open or arm switch timing", async ({ page }) => {
+  const id = "channel-row-action-target";
+  const base = buildChannelRow(E2E_CHANNEL.id, "general", 0, 0, 1);
+  const target = buildChannelRow(id, "row-action-target", 30_000, 2, 1);
+  await routeHumanSocket(page);
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [base, target] });
+  await recordSwitchTiming(page);
+  await fixtureRule(page, { id: "row-action-tails", pattern: "**/api/xmatrix/channels/tails", responder: { kind: "static", json: { tails: [] } } });
+  await stubEmptyBaseOpen(page, "row-action-base-open", base);
+  await fixtureRule(page, {
+    id: "row-action-target-open", pattern: "**/api/xmatrix/channels/open",
+    responder: { kind: "static", forChannelId: id, json: { history: tail({ id }) } },
+  });
+
+  await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
+  await expect(page.getByText("No messages yet.", { exact: true })).toBeVisible();
+  const actionButton = page.locator(`[data-channel-row-id="${id}"] [data-channel-row-action="true"]`).first();
+  await actionButton.dispatchEvent("pointerdown", { pointerType: "mouse", button: 0, bubbles: true });
+  await page.waitForTimeout(150);
+  expect(await fixtureRequests(page, "row-action-target-open")).toEqual([]);
+  expect(await fixtureRequestBodies(page, "sample-timing")).toEqual([]);
 });

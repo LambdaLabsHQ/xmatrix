@@ -1,7 +1,44 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import * as coreMbt from "@xmatrix/core-mbt";
-import * as protocol from "@xmatrix/protocol";
+import {
+  SYSTEM_ANNOTATION_AUTHOR,
+  addressesInstance,
+  channelInstanceAddress,
+  classifyCrystallizeTarget,
+  computeEditCursorSpan,
+  diffBirthplaceSummonDelta,
+  hasBirthplaceDeclarationCandidates,
+  isAddressableAgentInstance,
+  isChannelResidentInstance,
+  isNonDocumentRuntimeRecord,
+  messagePublicationEvidence,
+  parseAutoLaunchMentions,
+  parseConnectorInvocation,
+  parseMessageInteraction,
+  plainRecord,
+  selectCommentResolverAgent,
+  summonMentions,
+} from "@xmatrix/protocol";
+const protocol = {
+  SYSTEM_ANNOTATION_AUTHOR,
+  addressesInstance,
+  channelInstanceAddress,
+  classifyCrystallizeTarget,
+  computeEditCursorSpan,
+  diffBirthplaceSummonDelta,
+  hasBirthplaceDeclarationCandidates,
+  isAddressableAgentInstance,
+  isChannelResidentInstance,
+  isNonDocumentRuntimeRecord,
+  messagePublicationEvidence,
+  parseAutoLaunchMentions,
+  parseConnectorInvocation,
+  parseMessageInteraction,
+  plainRecord,
+  selectCommentResolverAgent,
+  summonMentions,
+};
 import * as inline from "../src/channel-inline-comments.ts";
 import * as frames from "../src/runtime-transport/channel-message-frame.ts";
 import { isSubstantiveChannelEdit } from "../src/channel-about-policy.ts";
@@ -156,10 +193,14 @@ test("document comment delivery persists durable inbox before fanout, enforces p
   assert.deepEqual(await d2.notify({ body: "@codex:99" }), { deliveryFailed: true });
   await d2.notify({ body: "@all" });
   assert.equal(d2.live[2].wake.payload.metadata.xmatrixDocumentCommentDelivery.interruptRequested, true);
-  await d2.notify({ body: "@auto repo:org/project check" });
+  assert.deepEqual(await d2.notify({ body: "@auto repo:org/project check" }), {});
   assert.equal(d2.launches.length, 1);
+  assert.deepEqual(await d2.notify({ body: "@antigravity" }), {});
+  assert.equal(d2.launches.length, 2);
+  assert.deepEqual(d2.launches[1].tags, { harness: "antigravity" });
   d2.instances[1].rest = "stopped";
   assert.deepEqual(await d2.notify({ body: "@codex:2" }), { deliveryFailed: true });
+  assert.deepEqual(await d2.notify({ body: "@codex:2 @antigravity" }), { deliveryFailed: true });
 
   // Human push mentions, quiet agent reply push, and cross-source body stripping.
   const d3 = await discussion(true);
@@ -174,14 +215,16 @@ test("document comment delivery persists durable inbox before fanout, enforces p
 });
 
 test("document patch delivery pushes every edit to existing Agents, launches new summons once, and preserves wakeMentionScope", async () => {
-  const deliveries = []; const restingWakes = []; const launchCalls = [];
+  const deliveries = []; const restingWakes = []; const launchCalls = []; const firstMessageNameSyncs = [];
   const workDispatch = await loadCommonJsSourceModule(new URL("../src/document-work-dispatch.ts", import.meta.url), (n) => (n === "@xmatrix/core-mbt" ? coreMbt : {}));
   const { deliverDocumentPatchBatchSideEffects } = await loadCommonJsSourceModule(
     new URL("../src/channel-messages.ts", import.meta.url),
     (name) => ({
       "@xmatrix/core-mbt": coreMbt, "@xmatrix/protocol": protocol, "./document-work-dispatch": workDispatch,
       "./runtime-transport/channel-message-frame": frames, "./channel-about-policy": { isSubstantiveChannelEdit },
+      "./channel-about": { syncAutomaticNameByFirstMessageEdit: async (_e, i) => { firstMessageNameSyncs.push(i); } },
       "./registration-launch-dispatch": { dispatchRegistrationLaunchesAfterMessage: async (i) => { launchCalls.push(i); return { selectionCount: 1, rejected: [] }; } },
+      "./message-summon-reconcile": { reconcileMessageSummonsAfterEdit: async () => null },
       "./unified-block-wake": { blockWorkFields: () => ({}), wakeRestingAgentsForBlockChange: async (_e, i) => { restingWakes.push(i); return ["inst-resting"]; } },
       "./runtime-transport/runtime-principal-delivery": {
         RUNTIME_CHANNEL_MESSAGE_URL: "https://runtime/channel-message", RUNTIME_CHANNEL_OBSERVABLE_EVENT_URL: "https://runtime/observable",
@@ -215,7 +258,20 @@ test("document patch delivery pushes every edit to existing Agents, launches new
   assert.deepEqual(v2.wokenInstanceIds.sort(), ["inst-live-1", "inst-resting"]);
 
   await deliverEdit(11, 3, v2Body, "我们早就定过，所有修改都要推送，不允许特殊处理\n\n@codex 你来一起审查", "2026-12-21T09:40:40Z");
-  assert.deepEqual([deliveries.length, restingWakes.length, launchCalls.length], [2, 2, 1]);
+  assert.deepEqual([deliveries.length, restingWakes.length, launchCalls.length, firstMessageNameSyncs.length], [2, 2, 1, 0]);
+
+  await deliverDocumentPatchBatchSideEffects(
+    {}, "ch-1", {
+      contentRevision: 12, fanoutSpaceId: "sp-1",
+      liveRouting: { recipientUserIds: ["u-daniel"], recipientNotifications: [], instanceOwnerUserIds: ["u-daniel"], openQuestionsByInstance: {} },
+      editedMessages: [{ previousBody: "我们", message: { messageId: "m-1", channelId: "ch-1", sequence: 1, entityVersion: 2, body: "我们把首条编辑同步到标题", editedAt: "2026-12-21T09:40:45Z", from: { kind: "user", userId: "u-daniel", label: "Daniel" } } }],
+      tombstoneMessages: [],
+    }, { kind: "user", id: "u-daniel" }, {},
+  );
+  assert.deepEqual(firstMessageNameSyncs, [{
+    channelId: "ch-1", spaceId: "sp-1", messageId: "m-1", entityVersion: 2,
+    previousBody: "我们", body: "我们把首条编辑同步到标题", actorUserId: "u-daniel",
+  }]);
 
   // postgresPrepareAndCommitDocumentPatchInTx marks newly added summon launch=true while keeping wakeMentionScope="".
   const initialRecord = await prepareRelayV2MessageRecord({

@@ -235,11 +235,14 @@ export function TermsOfServiceContent() {
           agreement.
         </p>
         <p>
-          <strong className="text-foreground">Free Spaces.</strong> A Free Space includes up to three
-          human seats and a lifetime allowance of 500 accepted durable messages. The allowance does not
-          reset monthly or on any date, and deleting or recalling a message does not restore it. When a
-          Free Space reaches the allowance, existing messages remain readable and new messages are refused
-          until the Space is upgraded.
+          <strong className="text-foreground">Free Spaces.</strong> Each account includes up to
+          500 Collaboration Credits per UTC calendar month shared across all Free Spaces it owns,
+          with up to three human seats per Free Space. Each Channel message by a person, Agent, or
+          app uses one credit, and page edits by the same author on the same page within 10 minutes
+          in the same UTC month count as one credit. Credits reset on the 1st of each UTC month;
+          deleting or creating a Space does not restore or add credits. When the monthly allowance
+          is used up, existing content remains readable and new writes are paused until the next
+          UTC month or upgrade to Pro.
         </p>
         <p>
           <strong className="text-foreground">Agent credits.</strong> Each purchased Pro seat includes

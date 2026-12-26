@@ -2585,19 +2585,24 @@ async fn spawn_headless_agent(
         || intent.requested_effort.is_some()
         || intent.requested_parameters.is_some()
     {
+        let scoped_source = intent
+            .initial_message_source
+            .as_ref()
+            .filter(|source| {
+                source.channel_id == intent.channel_id
+                    && Some(source.message_id.as_str()) == source_message_id
+            })
+            .cloned();
+        let initial_message_author_kind = scoped_source
+            .as_ref()
+            .and_then(|_| intent.initial_message_author_kind.clone());
         let context = InitialSpawnContext {
             requested_model: intent.requested_model.clone(),
             requested_effort: intent.requested_effort.clone(),
             requested_parameters: intent.requested_parameters.clone(),
             goal: intent.goal.clone(),
-            initial_message_source: intent
-                .initial_message_source
-                .as_ref()
-                .filter(|source| {
-                    source.channel_id == intent.channel_id
-                        && Some(source.message_id.as_str()) == source_message_id
-                })
-                .cloned(),
+            initial_message_source: scoped_source,
+            initial_message_author_kind,
         };
         if let Ok(encoded) = serde_json::to_string(&context) {
             command.env(INITIAL_SPAWN_CONTEXT_ENV, encoded);

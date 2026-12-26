@@ -16,7 +16,7 @@ import {
   hostObservedRequirements, machineResourceObservation, machineMentionValue, machineTagSelects,
   harnessParameterObservation, launchHarnessParameters, launchReusePolicy, daemonOfflineRefusal,
   launchRefusal, validateHarnessParameterValues, currentRoutingQuotaWindows, RUN_PHASES_BEFORE_READY,
-  MACHINE_TEXT_TASK_CAPABILITY,
+  MACHINE_TEXT_TASK_CAPABILITY, textTaskRequiredCapability,
   type AgentQuotaRetryAdmission, type QuotaRetryRegistration, type SpaceAgentRegistrationKey,
   type RegistrationResourceLimits, type AgentRoutingRequirements, type RegistrationLaunchBinding,
   type MachineResourceObservation, type RoutingModelOption, type RoutingQuotaWindow,
@@ -50,7 +50,7 @@ import { REGISTRATION_KEY_SQL, registrationKeyValues } from "./agent-registratio
 import { currentRegistrationQuotaJoin, isRegistrationBillingRefusalRow, registrationQuotaColumns, registrationQuotaReading,
   registrationQuotaUsage, registrationQuotaWindows, type RegistrationQuotaUsage } from "./agent-registration-quota-probe.js";
 import { firstMessageSummonId, messageAuthoredForActor, readMessageInvocationSelections } from "./message-invocation-selections.js";
-import { initialMessageSource, withInitialMessageSource } from "./runtime-initial-input.js";
+import { readInitialMessageSource, withInitialMessageSource } from "./runtime-initial-input.js";
 import { MessageAuthorityError } from "./message-authority-error.js";
 import { lockChannelLifecycle } from "./channel-capability-policy.js";
 import { instanceOrdinalFor, reserveNaturalKey } from "./natural-keys.js";
@@ -383,7 +383,20 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
   }
 
   private result(row: QueryResultRow, reused: boolean) {
-    return { runId: String(row.run_id), instanceId: String(row.instance_id), launchId: String(row.launch_id), agentName: String(row.display_name), reused };
+    const req = row.launch_request_json && typeof row.launch_request_json === "object" && !Array.isArray(row.launch_request_json)
+      ? row.launch_request_json as Record<string, unknown>
+      : undefined;
+    const harness = typeof row.harness === "string" && row.harness.trim() ? row.harness.trim() : undefined;
+    const machineName = typeof req?.machineName === "string" && req.machineName.trim() ? req.machineName.trim() : undefined;
+    return {
+      runId: String(row.run_id),
+      instanceId: String(row.instance_id),
+      launchId: String(row.launch_id),
+      agentName: String(row.display_name),
+      ...(harness ? { harness } : {}),
+      ...(machineName ? { machineName } : {}),
+      reused,
+    };
   }
 
   private async machineAgents(tag: string): Promise<MachineAgents | undefined> {
@@ -562,9 +575,10 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
       const at = new Date().toISOString(), configuration = parseSpaceAgentConfiguration(row!.configuration_json);
       const initialMessageId = input.sourceMessageId ?? input.initialMessageId;
       const expectedInputVersion = input.sourceMessageId !== undefined && row!.source_revision != null ? Number(row!.source_revision) : undefined;
-      const messageSource = initialMessageId === undefined ? undefined : await initialMessageSource(tx, {
+      const messageSourceRecord = initialMessageId === undefined ? undefined : await readInitialMessageSource(tx, {
         spaceId: input.key.spaceId, channelId: input.channelId, messageId: initialMessageId, actorUserId: input.actorUserId,
         ...(expectedInputVersion !== undefined ? { expectedInputVersion, expectedBodyHash: String(row!.source_body_hash) } : {}) });
+      const messageSource = messageSourceRecord?.source;
       if (input.sourceMessageId !== undefined && (!messageSource || messageSource.bodyHash !== row!.source_body_hash)) {
         throw new RegistrationAccessError("registration_source_changed", 409);
       }
@@ -580,7 +594,8 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
         managementSpaceId: workspace.managed_key && !workspace.remote_repo ? workspace.managed_key : undefined, sourceMessageId: initialMessageId,
         context: compact({ requestedModel: !input.useRuntimeDefaultModel ? allocation.runtimeModel : undefined,
           preferredModel: input.useRuntimeDefaultModel && input.preferredModel ? input.preferredModel : undefined,
-          requestedEffort: input.requirements.effort || undefined, requestedParameters: input.requirements.parameters, checkoutRepo }),
+          requestedEffort: input.requirements.effort || undefined, requestedParameters: input.requirements.parameters, checkoutRepo,
+          initialMessageAuthorKind: messageSourceRecord?.authorKind }),
         ...registrationInstructionsSpawnFields(configuration), ...spaceRules, ...connectedApps,
         remoteRepo: workspace.remote_repo || undefined, runWorktree: workspace.remote_repo ? true : undefined,
         workspace: compact({ managedKey: workspace.managed_key || undefined, metadata: workspace.managed_key ? workspace.metadata_json : undefined,
@@ -960,6 +975,7 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
 
   async handoffFallbackOrigin(input: { commandId: string; channelId: string; runId: string }): Promise<{
     actorUserId: string; body: string; tags: AutoLaunchTags; sourceInstanceId: string; presentationMessageId?: string;
+    usageLimitFailureMessageId?: string;
     sourceMention?: string; handoffContext?: Record<string, unknown>; handoffPackage?: Record<string, unknown>; failed: SpaceAgentRegistrationKey[] } | undefined> {
     const commandId = text(input.commandId, 200), channelId = text(input.channelId), runId = text(input.runId);
     const [row] = await this.readSpace(commandId, "registration.launch.handoff-fallback-origin", {
@@ -980,6 +996,7 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
     const rec = (v: unknown) => v && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : undefined;
     return compact({ actorUserId: String(row.actor_user_id), body: row.prompt, tags, failed, sourceInstanceId: String(meta.handoffSourceInstanceId),
       presentationMessageId: typeof request.presentationMessageId === "string" ? request.presentationMessageId : undefined,
+      usageLimitFailureMessageId: typeof meta.usageLimitFailureMessageId === "string" ? meta.usageLimitFailureMessageId : undefined,
       sourceMention: typeof meta.sourceMention === "string" ? meta.sourceMention : undefined,
       handoffContext: rec(row.handoff_context), handoffPackage: rec(row.handoff_package) });
   }
@@ -1218,7 +1235,7 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
       const models = candidate.models.filter((m) => environment.models.includes(m));
       if (!target.textTask && candidate.models.length && !models.length && !catalogModels) { drop(); continue; }
       const route = target.textTask
-        ? (online.length === 1 && daemonCapable(online[0]!, MACHINE_TEXT_TASK_CAPABILITY) ? { daemon: online[0]!, workspaceReferences: [] as string[] } : undefined)
+        ? (online.length === 1 && daemonCapable(online[0]!, MACHINE_TEXT_TASK_CAPABILITY) && daemonCapable(online[0]!, textTaskRequiredCapability(candidate.key.harness)) ? { daemon: online[0]!, workspaceReferences: [] as string[] } : undefined)
         : routableRegistrationLaunch((online.length ? online : reconnecting).filter((r) => daemonCapable(r, "registration_launch_v3")),
           { runtimeDefaultOnly: !models.length, workspaceReferences: candidate.workspaceReferences, managedWorkspace: target.managedWorkspace === true, registeredWorkspaceIds: new Set(workspaces.map((r) => String(r.workspace_id))) });
       if (!route) { routeDropped = true; drop(); continue; }

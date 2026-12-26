@@ -5,7 +5,7 @@ import {
   CHANNEL_DOC_YJS_FRAGMENT, CHANNEL_DOC_YJS_MSG_AWARENESS, CHANNEL_DOC_YJS_MSG_FLUSH,
   CHANNEL_DOC_YJS_MSG_NOTICE, CHANNEL_DOC_YJS_MSG_SYNC, CHANNEL_DOC_YJS_SECTION_BLOCK_ID_ATTR,
   CHANNEL_DOC_YJS_SECTION_DOC_NODE, CHANNEL_DOC_YJS_SECTION_EDITABLE_ATTR, CHANNEL_DOC_YJS_SECTION_NODE,
-  CHANNEL_DOC_YJS_TAIL_BLOCK_ID, documentFlushId, mergePageConverging, parseChannelDocumentYjsFlushPayload,
+  CHANNEL_DOC_YJS_TAIL_BLOCK_ID, PAGE_SESSION_LINEAGE_RESET_CLOSE_CODE, documentFlushId, mergePageConverging, parseChannelDocumentYjsFlushPayload,
   resolveBlockFlushPlan, sha256Hex, type ChannelDocumentBlockSpan, type ChannelDocumentYjsFlushPayload,
   type ChannelDocumentYjsNotice, type DocumentTransactionFlowBlockUpdate, type DocumentWindowToken,
 } from "@xmatrix/protocol";
@@ -25,6 +25,29 @@ import { canonicalBlockBody, normalizeBlockBody, readShardFragment, writeShardFr
 
 const ORIGIN_HYDRATE = "channel-doc-hydrate";
 const ORIGIN_EXTERNAL = "channel-doc-external";
+const MAX_CONSECUTIVE_YJS_RESYNCS = 3;
+
+type YjsUpdateVerdict = "allow" | "resync" | "lineage_reset" | "forbidden";
+
+function classifyYjsUpdateOutcome(input: {
+  readonly hasAnyWriteAccess: boolean;
+  readonly mutated: boolean;
+  readonly sectionVerdict: "allow" | "lineage_reset" | "forbidden";
+  readonly structuralError: boolean;
+  readonly hasPendingState: boolean;
+  readonly consecutiveResyncs: number;
+}): YjsUpdateVerdict {
+  if (!input.hasAnyWriteAccess) {
+    if (input.mutated || input.hasPendingState) return "forbidden";
+    return input.structuralError ? "lineage_reset" : "allow";
+  }
+  if (input.sectionVerdict === "forbidden") return "forbidden";
+  if (input.sectionVerdict === "lineage_reset" || input.structuralError) return "lineage_reset";
+  if (input.hasPendingState) {
+    return input.consecutiveResyncs < MAX_CONSECUTIVE_YJS_RESYNCS ? "resync" : "lineage_reset";
+  }
+  return "allow";
+}
 
 export interface ChannelDocumentSessionPrincipal {
   readonly kind?: "user" | "agent"; readonly id: string; readonly label: string; readonly actorSnapshot?: Record<string, unknown>;
@@ -107,8 +130,10 @@ export class ChannelDocumentSession {
   private currentWindowScopeHash: string;
   private crdtEpoch: string = crypto.randomUUID();
   private flushing: Promise<void> | null = null;
+  private externalSyncing: Promise<unknown> | null = null;
   private preview: Y.Doc | null = null;
   private readonly editBases = new Map<string, number>();
+  private readonly pendingResyncCounts = new Map<string, number>();
   private tail: Readonly<{ since: number }> = { since: 0 };
   private draft = Symbol();
   private coveredDraft?: { readonly draft: symbol; readonly blockId?: string };
@@ -257,12 +282,24 @@ export class ChannelDocumentSession {
       Boolean(this.head), this.head ? this.head.sections.map((s) => s.blockId) : [], this.head?.contentRevision ?? 0,
       Boolean(prefetchedHead), prefetchedHead ? prefetchedHead.sections.map((s) => s.blockId) : [], prefetchedHead?.contentRevision ?? 0,
     );
-    if (action === "close_4009") { this.clients.set(client.id, client); this.ports.close(client.id, 4009, "lineage_reset"); this.clients.delete(client.id); return; }
-    if (action === "external_sync" && prefetchedHead) await this.applyExternalSync({ head: prefetchedHead, authorLabel: client.principal.label });
+    const staleSameRevPrefetch = Boolean(
+      this.head && prefetchedHead
+      && prefetchedHead.contentRevision === this.head.contentRevision
+      && (() => {
+        const prefIds = new Set(prefetchedHead.sections.map((s) => s.blockId));
+        return this.head!.sections.some((s) => !prefIds.has(s.blockId));
+      })(),
+    );
+    if (action === "external_sync" && prefetchedHead && !staleSameRevPrefetch) {
+      await this.applyExternalSync({ head: prefetchedHead, authorLabel: client.principal.label });
+    }
     if (!this.head) {
       const loaded = prefetchedHead ?? (await this.ports.loadHead(client.principal));
-      this.hydrateFromHead(loaded);
-      this.currentWindowScopeHash = await computeChannelDocumentWindowScopeHash(loaded.sections.map((s) => s.blockId));
+      const scopeHash = await computeChannelDocumentWindowScopeHash(loaded.sections.map((s) => s.blockId));
+      if (!this.head) {
+        this.hydrateFromHead(loaded);
+        this.currentWindowScopeHash = scopeHash;
+      }
     }
     const { doc, awareness } = this.ensureDoc();
     this.clients.set(client.id, client);
@@ -282,13 +319,14 @@ export class ChannelDocumentSession {
     const ownedIds = this.clientAwarenessIds.get(connectionId);
     this.clientAwarenessIds.delete(connectionId);
     this.editBases.delete(connectionId);
+    this.pendingResyncCounts.delete(connectionId);
     if (ownedIds && ownedIds.size > 0 && this.awareness) awarenessProtocol.removeAwarenessStates(this.awareness, [...ownedIds], connectionId);
-    while (this.clients.size === 0 && this.flushing) await this.flushing;
+    while (this.clients.size === 0 && (this.flushing || this.externalSyncing)) await (this.flushing ?? this.externalSyncing);
     if (this.clients.size === 0) this.destroy();
   }
 
-  private allowsUpdate(client: ChannelDocumentSessionClient, update: Uint8Array): boolean {
-    if (!this.doc || !this.head) return false;
+  private validateUpdate(client: ChannelDocumentSessionClient, update: Uint8Array): YjsUpdateVerdict {
+    if (!this.doc || !this.head) return "lineage_reset";
     if (!this.preview) {
       this.preview = new Y.Doc();
       this.preview.getXmlFragment(CHANNEL_DOC_YJS_FRAGMENT);
@@ -297,25 +335,46 @@ export class ChannelDocumentSession {
     const preview = this.preview;
     const root = preview.getXmlFragment(CHANNEL_DOC_YJS_FRAGMENT);
     const sections = this.head.sections;
-    let allowed = true;
+    let mutated = false;
+    let structuralError = false;
+    let sectionVerdict: "allow" | "lineage_reset" | "forbidden" = "allow";
     const check = (tx: Y.Transaction) => {
+      if (tx.changed.size > 0) mutated = true;
       for (const [target, keys] of tx.changed) {
         let parent = target;
         while (parent.parent && parent.parent !== root) parent = parent.parent;
-        if (parent.parent !== root || parent === target || !(parent instanceof Y.XmlElement)) { allowed = false; break; }
+        if (parent.parent !== root || parent === target || !(parent instanceof Y.XmlElement)) {
+          structuralError = true;
+          break;
+        }
         const id = String(parent.getAttribute(CHANNEL_DOC_YJS_SECTION_BLOCK_ID_ATTR) ?? "");
-        if (!allowsSectionYjsUpdateMbt(id, CHANNEL_DOC_YJS_TAIL_BLOCK_ID, client.canAppend, client.canEdit, Boolean(this.editableByBlockId.get(id)))) { allowed = false; break; }
-        if (Object.is(parent.get(0), target) && [...keys].some((k) => k !== null)) allowed = false;
+        const isTail = id === CHANNEL_DOC_YJS_TAIL_BLOCK_ID;
+        if (!isTail && (!id || !this.editableByBlockId.has(id))) {
+          sectionVerdict = "lineage_reset";
+        } else if (!allowsSectionYjsUpdateMbt(id, CHANNEL_DOC_YJS_TAIL_BLOCK_ID, client.canAppend, client.canEdit, this.editableByBlockId.get(id) === true)) {
+          sectionVerdict = "forbidden";
+          break;
+        }
+        if (Object.is(parent.get(0), target) && [...keys].some((k) => k !== null)) structuralError = true;
       }
     };
     preview.on("afterTransaction", check);
     try {
       Y.applyUpdate(preview, update);
-      allowed &&= root.length === sections.length + 1 && !preview.store.pendingStructs && !preview.store.pendingDs;
-    } catch { allowed = false; }
+      if (root.length !== sections.length + 1) structuralError = true;
+    } catch { structuralError = true; }
     finally { preview.off("afterTransaction", check); }
-    if (!allowed) { preview.destroy(); this.preview = null; }
-    return allowed;
+    const hasPendingState = Boolean(preview.store.pendingStructs || preview.store.pendingDs);
+    const verdict = classifyYjsUpdateOutcome({
+      hasAnyWriteAccess: client.canEdit || client.canAppend,
+      mutated,
+      sectionVerdict,
+      structuralError,
+      hasPendingState,
+      consecutiveResyncs: this.pendingResyncCounts.get(client.id) ?? 0,
+    });
+    if (verdict !== "allow") { preview.destroy(); this.preview = null; }
+    return verdict;
   }
 
   async receive(connectionId: string, payload: Uint8Array): Promise<void> {
@@ -328,7 +387,23 @@ export class ChannelDocumentSession {
       if (subKind === syncProtocol.messageYjsSyncStep2 || subKind === syncProtocol.messageYjsUpdate) {
         decoding.readVarUint(dec);
         const update = decoding.readVarUint8Array(dec);
-        if (this.allowsUpdate(client, update)) { Y.applyUpdate(this.doc, update, connectionId); return; }
+        const verdict = this.validateUpdate(client, update);
+        if (verdict === "allow") {
+          this.pendingResyncCounts.delete(connectionId);
+          Y.applyUpdate(this.doc, update, connectionId);
+          return;
+        }
+        if (verdict === "resync") {
+          this.pendingResyncCounts.set(connectionId, (this.pendingResyncCounts.get(connectionId) ?? 0) + 1);
+          this.ports.send(connectionId, encodeSyncFrame((enc) => syncProtocol.writeSyncStep1(enc, this.doc!)));
+          return;
+        }
+        if (verdict === "lineage_reset") {
+          this.ports.send(connectionId, encodeNoticeFrame({ type: "closed", reason: "lineage_reset" }));
+          this.ports.close(connectionId, PAGE_SESSION_LINEAGE_RESET_CLOSE_CODE, "lineage_reset");
+          await this.disconnect(connectionId);
+          return;
+        }
         this.ports.send(connectionId, encodeNoticeFrame({ type: "closed", reason: "forbidden" }));
         this.ports.close(connectionId, 4003, "document_readonly");
         await this.disconnect(connectionId);
@@ -365,7 +440,7 @@ export class ChannelDocumentSession {
     const snapshot = this.readAllSections();
     const expectedContentRevision = options.expectedContentRevision ?? this.head?.contentRevision;
     const draft = this.draft;
-    while (this.flushing) await this.flushing;
+    while (this.flushing || this.externalSyncing) await (this.flushing ?? this.externalSyncing);
     const task = this.runFlush(client, { ...options, expectedContentRevision }, snapshot, draft).finally(() => { this.flushing = null; });
     this.flushing = task;
     await task;
@@ -469,16 +544,22 @@ export class ChannelDocumentSession {
                 options.mode ?? "", Boolean(options.opId), error.staleWindow, attemptInput.expectedContentRevision,
                 fresh.contentRevision, this.head.sections.map((s) => s.blockId), fresh.sections.map((s) => s.blockId),
               )) throw error;
-              await this.applyExternalSync({ head: fresh, authorLabel: "external" });
+              await this.applyExternalSyncLocked({ head: fresh, authorLabel: "external" });
               if (!this.head || this.clients.get(client.id) !== client || this.head.contentRevision !== fresh.contentRevision || planAt(fresh.contentRevision) !== "append") throw error;
               attemptInput = { ...attemptInput, expectedContentRevision: fresh.contentRevision, windowToken: fresh.windowToken };
               continue;
             }
             if (!verdict.writeEdits || verdict.wantTailAppend || attempt >= 2) throw error;
             const fresh = await this.ports.loadHead(client.principal).catch(() => null);
-            if (!fresh || fresh.contentRevision <= attemptInput.expectedContentRevision) throw error;
-            const synced = await this.applyExternalSync({ head: fresh, authorLabel: "external" });
-            if (synced.reset || !this.head || !this.doc || this.clients.get(client.id) !== client) throw error;
+            const blockListChanged = Boolean(
+              fresh && (
+                fresh.sections.length !== this.head.sections.length
+                || fresh.sections.some((sec, idx) => sec.blockId !== this.head!.sections[idx]?.blockId)
+              ),
+            );
+            if (!fresh || fresh.contentRevision < attemptInput.expectedContentRevision || (fresh.contentRevision === attemptInput.expectedContentRevision && !blockListChanged)) throw error;
+            await this.applyExternalSyncLocked({ head: fresh, authorLabel: "external" });
+            if (!this.head || !this.doc || this.clients.get(client.id) !== client) throw error;
             latestSections = this.readAllSections().sections;
             edits = collectEdits(latestSections);
             if (edits.length === 0) {
@@ -505,44 +586,93 @@ export class ChannelDocumentSession {
       };
       const committed = await commitWithAutoMerge();
 
+      // Precompute scope hash BEFORE any in-memory state mutation so this.head,
+      // this.editableByBlockId, and this.doc transition atomically with zero await gap.
+      const nextScopeHash = verdict.wantTailAppend || committed.removedBlockIds.length > 0
+        ? await computeChannelDocumentWindowScopeHash(committed.sections.map((s) => s.blockId))
+        : this.currentWindowScopeHash;
       if (!this.head || !this.doc) return;
       if (verdict.wantTailAppend || committed.removedBlockIds.length) this.tail = { since: committed.contentRevision };
       this.coveredDraft = verdict.writeEdits ? { draft, blockId: options.blockId } : undefined;
       for (const [id, base] of this.editBases) if (base !== this.head.contentRevision) this.editBases.delete(id);
-      this.head = { contentRevision: committed.contentRevision, hasOlder: this.head.hasOlder, windowToken: committed.windowToken, blocks: committed.blocks, sections: committed.sections };
-      if (verdict.wantTailAppend || committed.removedBlockIds.length > 0) {
-        this.currentWindowScopeHash = await computeChannelDocumentWindowScopeHash(committed.sections.map((s) => s.blockId));
+      if (committed.contentRevision >= this.head.contentRevision) {
+        this.head = { contentRevision: committed.contentRevision, hasOlder: this.head.hasOlder, windowToken: committed.windowToken, blocks: committed.blocks, sections: committed.sections };
+        this.currentWindowScopeHash = nextScopeHash;
+        this.editableByBlockId = new Map(committed.sections.map((s) => [s.blockId, s.editable]));
       }
       for (const sec of latestSections) if (sec.identity && edits.some((e) => e.blockId === sec.blockId)) this.identities.set(sec.blockId, sec.identity);
-      this.editableByBlockId = new Map(committed.sections.map((s) => [s.blockId, s.editable]));
 
-      if (committed.removedBlockIds.length > 0) {
-        const removedSet = new Set(committed.removedBlockIds);
-        const root = this.doc.getXmlFragment(CHANNEL_DOC_YJS_FRAGMENT);
-        this.doc.transact(() => {
-          for (let i = root.length - 1; i >= 0; i -= 1) {
-            const child = root.get(i);
-            if (child instanceof Y.XmlElement && child.nodeName === CHANNEL_DOC_YJS_SECTION_NODE
-              && removedSet.has(String(child.getAttribute(CHANNEL_DOC_YJS_SECTION_BLOCK_ID_ATTR) ?? ""))) root.delete(i, 1);
-          }
-        }, ORIGIN_EXTERNAL);
-      }
-      if (verdict.wantTailAppend && committed.appendedBlockId) {
-        const root = this.doc.getXmlFragment(CHANNEL_DOC_YJS_FRAGMENT);
-        const tailEl = this.findSectionElement(CHANNEL_DOC_YJS_TAIL_BLOCK_ID);
-        if (tailEl) {
-          this.doc.transact(() => {
-            tailEl.setAttribute(CHANNEL_DOC_YJS_SECTION_BLOCK_ID_ATTR, committed.appendedBlockId!);
+      const committedIds = new Set(committed.sections.map((s) => s.blockId));
+      const root = this.doc.getXmlFragment(CHANNEL_DOC_YJS_FRAGMENT);
+      const addedCommitDocs: Array<{ readonly sec: ChannelDocumentSectionSnapshot; readonly docEl: Y.XmlElement }> = [];
+      let needEmptyFreshTail = false;
+      this.doc.transact(() => {
+        let promotedTailEl: Y.XmlElement | null = null;
+        if (verdict.wantTailAppend && committed.appendedBlockId) {
+          const tailEl = this.findSectionElement(CHANNEL_DOC_YJS_TAIL_BLOCK_ID);
+          if (tailEl) {
+            promotedTailEl = tailEl;
+            tailEl.setAttribute(CHANNEL_DOC_YJS_SECTION_BLOCK_ID_ATTR, committed.appendedBlockId);
             tailEl.setAttribute(CHANNEL_DOC_YJS_SECTION_EDITABLE_ATTR, "true");
             const freshTail = new Y.XmlElement(CHANNEL_DOC_YJS_SECTION_NODE);
             freshTail.setAttribute(CHANNEL_DOC_YJS_SECTION_BLOCK_ID_ATTR, CHANNEL_DOC_YJS_TAIL_BLOCK_ID);
             freshTail.setAttribute(CHANNEL_DOC_YJS_SECTION_EDITABLE_ATTR, "true");
             freshTail.insert(0, [new Y.XmlElement(CHANNEL_DOC_YJS_SECTION_DOC_NODE)]);
             root.insert(root.length, [freshTail]);
-          }, ORIGIN_EXTERNAL);
+            needEmptyFreshTail = true;
+          }
+        }
+        const seenInRoot = new Set<string>();
+        if (promotedTailEl && committed.appendedBlockId) seenInRoot.add(committed.appendedBlockId);
+        let hasTail = false;
+        for (let i = root.length - 1; i >= 0; i -= 1) {
+          const child = root.get(i);
+          if (!(child instanceof Y.XmlElement) || child.nodeName !== CHANNEL_DOC_YJS_SECTION_NODE) {
+            root.delete(i, 1);
+            continue;
+          }
+          const bid = String(child.getAttribute(CHANNEL_DOC_YJS_SECTION_BLOCK_ID_ATTR) ?? "");
+          if (bid === CHANNEL_DOC_YJS_TAIL_BLOCK_ID) {
+            if (hasTail) root.delete(i, 1);
+            else hasTail = true;
+            continue;
+          }
+          if (child === promotedTailEl) continue;
+          if (!committedIds.has(bid) || seenInRoot.has(bid)) {
+            root.delete(i, 1);
+            if (!committedIds.has(bid)) this.identities.delete(bid);
+          } else {
+            seenInRoot.add(bid);
+          }
+        }
+        if (!hasTail) {
+          const freshTail = new Y.XmlElement(CHANNEL_DOC_YJS_SECTION_NODE);
+          freshTail.setAttribute(CHANNEL_DOC_YJS_SECTION_BLOCK_ID_ATTR, CHANNEL_DOC_YJS_TAIL_BLOCK_ID);
+          freshTail.setAttribute(CHANNEL_DOC_YJS_SECTION_EDITABLE_ATTR, "true");
+          freshTail.insert(0, [new Y.XmlElement(CHANNEL_DOC_YJS_SECTION_DOC_NODE)]);
+          root.insert(root.length, [freshTail]);
+          needEmptyFreshTail = true;
+        }
+        for (const sec of committed.sections) {
+          if (!seenInRoot.has(sec.blockId)) {
+            const el = new Y.XmlElement(CHANNEL_DOC_YJS_SECTION_NODE);
+            el.setAttribute(CHANNEL_DOC_YJS_SECTION_BLOCK_ID_ATTR, sec.blockId);
+            el.setAttribute(CHANNEL_DOC_YJS_SECTION_EDITABLE_ATTR, sec.editable ? "true" : "false");
+            root.insert(Math.max(0, root.length - 1), [el]);
+            const docEl = new Y.XmlElement(CHANNEL_DOC_YJS_SECTION_DOC_NODE);
+            el.insert(0, [docEl]);
+            addedCommitDocs.push({ sec, docEl });
+          }
+        }
+        if (needEmptyFreshTail) {
           const freshTailDoc = this.findSectionDocElement(CHANNEL_DOC_YJS_TAIL_BLOCK_ID);
           if (freshTailDoc) writeShardFragment(freshTailDoc, "", ORIGIN_EXTERNAL);
         }
+        for (const { sec, docEl } of addedCommitDocs) writeShardFragment(docEl, sec.body, ORIGIN_EXTERNAL);
+      }, ORIGIN_EXTERNAL);
+      for (const { sec, docEl } of addedCommitDocs) {
+        this.projections.set(sec, readShardFragment(docEl));
+        this.identities.set(sec.blockId, liveIdentity(docEl));
       }
 
       const cEnc = shieldJson(committed);
@@ -559,47 +689,123 @@ export class ChannelDocumentSession {
     }
   }
 
-  private resetLineage(closeReason: string): void {
-    const notice = encodeNoticeFrame({ type: "closed", reason: "lineage_reset" });
-    for (const id of this.clients.keys()) { this.ports.send(id, notice); this.ports.close(id, 4009, closeReason); }
-    this.destroy();
-  }
-
   private async reconcileAfterStaleCommit(principal: ChannelDocumentSessionPrincipal): Promise<void> {
     if (!this.head || !this.doc) return;
     try {
       const freshHead = await this.ports.loadHead(principal);
-      const outcome = await this.applyExternalSync({ head: freshHead, authorLabel: "external" });
-      if (!outcome.applied && freshHead.contentRevision !== this.head?.contentRevision) this.resetLineage("window_scope_changed");
-    } catch { this.resetLineage("window_scope_changed"); }
+      await this.applyExternalSyncLocked({ head: freshHead, authorLabel: "external" });
+    } catch {
+      // Transient reload failure must never tear down an active Y.Doc session;
+      // the rejected flush already received its flush_error notice.
+    }
   }
 
-  async applyExternalSync(input: { readonly head: ChannelDocumentLoadedHead; readonly authorLabel: string }): Promise<{ readonly applied: boolean; readonly reset?: boolean; readonly hadConflict?: boolean }> {
+  async applyExternalSync(input: { readonly head: ChannelDocumentLoadedHead; readonly authorLabel: string }): Promise<{ readonly applied: boolean; readonly hadConflict?: boolean }> {
+    while (this.flushing || this.externalSyncing) await (this.flushing ?? this.externalSyncing);
+    const task = this.applyExternalSyncLocked(input).finally(() => {
+      if (this.externalSyncing === task) this.externalSyncing = null;
+    });
+    this.externalSyncing = task;
+    return await task;
+  }
+
+  private async applyExternalSyncLocked(input: { readonly head: ChannelDocumentLoadedHead; readonly authorLabel: string }): Promise<{ readonly applied: boolean; readonly hadConflict?: boolean }> {
+    // Precompute scope hash BEFORE reading head or mutating this.doc so the entire
+    // reconciliation (plan + Y.Doc mutation + head/editableByBlockId update) runs atomically.
+    const nextScopeHash = await computeChannelDocumentWindowScopeHash(input.head.sections.map((s) => s.blockId));
     if (!this.head || !this.doc) return { applied: false };
-    const incomingHash = await computeChannelDocumentWindowScopeHash(input.head.sections.map((s) => s.blockId));
     const prevEnc = shieldJson(this.head.sections.map((s) => ({ blockId: s.blockId, body: s.body, projected: this.projectionOf(s) })));
     const incEnc = shieldJson(input.head.sections.map((s) => {
       const docEl = this.findSectionDocElement(s.blockId);
       return { blockId: s.blockId, body: s.body, projected: this.projectionOf(s), hasDocEl: Boolean(docEl), liveBody: docEl ? normalizeBlockBody(readShardFragment(docEl)) : "" };
     }));
     const plan = unshieldValue(
-      JSON.parse(planExternalSyncSectionsJson(this.head.contentRevision, input.head.contentRevision, this.currentWindowScopeHash, incomingHash, prevEnc.json, incEnc.json)) as
-        | { action: "reset_lineage" } | { action: "noop" }
-        | { action: "apply"; steps: Array<{ blockId: string; mode: "direct" | "merge"; baseBody: string; liveBody: string; incomingBody: string }> },
+      JSON.parse(planExternalSyncSectionsJson(this.head.contentRevision, input.head.contentRevision, prevEnc.json, incEnc.json)) as
+        | { action: "noop" }
+        | { action: "apply"; removedBlockIds?: string[]; addedBlockIds?: string[]; steps: Array<{ blockId: string; mode: "direct" | "merge"; baseBody: string; liveBody: string; incomingBody: string }> },
       prevEnc.shielded || incEnc.shielded,
     );
-    if (plan.action === "reset_lineage") { this.resetLineage("window_scope_changed"); return { applied: true, reset: true }; }
     if (plan.action === "noop") return { applied: false };
+    // At the same contentRevision only pure appends can extend the window;
+    // a same-revision snapshot missing already-known blocks is stale and must never delete them.
+    if (input.head.contentRevision === this.head.contentRevision && (plan.removedBlockIds?.length ?? 0) > 0) {
+      return { applied: false };
+    }
+
+    // Y.XmlFragment("prosemirror") stores <section blockId="..."> slots keyed by blockId
+    // independently of block display order (which lives in PG / head.blocks), so additions,
+    // removals, and move: reorders all reconcile in-place without destroying surviving CRDT state.
+    const root = this.doc.getXmlFragment(CHANNEL_DOC_YJS_FRAGMENT);
+    const incomingIds = new Set(input.head.sections.map((sec) => sec.blockId));
+    const addedDocEls: Array<{ readonly sec: ChannelDocumentSectionSnapshot; readonly docEl: Y.XmlElement }> = [];
+    this.doc.transact(() => {
+      const seenInRoot = new Set<string>();
+      let hasTail = false;
+      for (let i = root.length - 1; i >= 0; i -= 1) {
+        const child = root.get(i);
+        if (!(child instanceof Y.XmlElement) || child.nodeName !== CHANNEL_DOC_YJS_SECTION_NODE) {
+          root.delete(i, 1);
+          continue;
+        }
+        const bid = String(child.getAttribute(CHANNEL_DOC_YJS_SECTION_BLOCK_ID_ATTR) ?? "");
+        if (bid === CHANNEL_DOC_YJS_TAIL_BLOCK_ID) {
+          if (hasTail) root.delete(i, 1);
+          else hasTail = true;
+          continue;
+        }
+        if (!incomingIds.has(bid) || seenInRoot.has(bid)) {
+          root.delete(i, 1);
+          if (!incomingIds.has(bid)) this.identities.delete(bid);
+        } else {
+          seenInRoot.add(bid);
+        }
+      }
+      if (!hasTail) {
+        const tailEl = new Y.XmlElement(CHANNEL_DOC_YJS_SECTION_NODE);
+        tailEl.setAttribute(CHANNEL_DOC_YJS_SECTION_BLOCK_ID_ATTR, CHANNEL_DOC_YJS_TAIL_BLOCK_ID);
+        tailEl.setAttribute(CHANNEL_DOC_YJS_SECTION_EDITABLE_ATTR, "true");
+        root.insert(root.length, [tailEl]);
+        const tailDoc = new Y.XmlElement(CHANNEL_DOC_YJS_SECTION_DOC_NODE);
+        tailEl.insert(0, [tailDoc]);
+        writeShardFragment(tailDoc, "", ORIGIN_EXTERNAL);
+      }
+      for (const sec of input.head.sections) {
+        const existing = this.findSectionElement(sec.blockId);
+        const nextAttr = sec.editable ? "true" : "false";
+        if (!existing) {
+          const el = new Y.XmlElement(CHANNEL_DOC_YJS_SECTION_NODE);
+          el.setAttribute(CHANNEL_DOC_YJS_SECTION_BLOCK_ID_ATTR, sec.blockId);
+          el.setAttribute(CHANNEL_DOC_YJS_SECTION_EDITABLE_ATTR, nextAttr);
+          root.insert(Math.max(0, root.length - 1), [el]);
+          const docEl = new Y.XmlElement(CHANNEL_DOC_YJS_SECTION_DOC_NODE);
+          el.insert(0, [docEl]);
+          addedDocEls.push({ sec, docEl });
+        } else if (existing.getAttribute(CHANNEL_DOC_YJS_SECTION_EDITABLE_ATTR) !== nextAttr) {
+          existing.setAttribute(CHANNEL_DOC_YJS_SECTION_EDITABLE_ATTR, nextAttr);
+        }
+      }
+      for (const { sec, docEl } of addedDocEls) {
+        writeShardFragment(docEl, sec.body, ORIGIN_EXTERNAL);
+      }
+    }, ORIGIN_EXTERNAL);
+    for (const { sec, docEl } of addedDocEls) {
+      this.projections.set(sec, readShardFragment(docEl));
+      this.identities.set(sec.blockId, liveIdentity(docEl));
+    }
 
     let hadConflict = false;
     for (const step of plan.steps) {
       const docEl = this.findSectionDocElement(step.blockId);
       if (!docEl) continue;
-      const merged = step.mode === "direct" ? { text: step.incomingBody, overlaps: 0 } : mergePageConverging(step.baseBody, step.liveBody, step.incomingBody);
+      const merged = step.mode === "direct"
+        ? { text: step.incomingBody, overlaps: 0 }
+        : mergePageConverging(`${step.baseBody}\n`, `${step.liveBody}\n`, `${step.incomingBody}\n`, "ours");
+      const mergedText = step.mode === "direct" ? merged.text : normalizeBlockBody(merged.text);
       if (merged.overlaps > 0) hadConflict = true;
-      writeShardFragment(docEl, merged.text, ORIGIN_EXTERNAL);
+      writeShardFragment(docEl, mergedText, ORIGIN_EXTERNAL);
       this.identities.set(step.blockId, liveIdentity(docEl));
     }
+    this.currentWindowScopeHash = nextScopeHash;
     this.editBases.clear();
     this.head = input.head;
     this.editableByBlockId = new Map(input.head.sections.map((s) => [s.blockId, s.editable]));
@@ -613,6 +819,7 @@ export class ChannelDocumentSession {
     this.preview?.destroy(); this.preview = null;
     this.awareness?.destroy(); this.doc?.destroy();
     this.awareness = null; this.doc = null; this.head = null;
-    this.clients.clear(); this.clientAwarenessIds.clear(); this.editBases.clear(); this.editableByBlockId.clear();
+    this.clients.clear(); this.clientAwarenessIds.clear(); this.editBases.clear();
+    this.editableByBlockId.clear(); this.pendingResyncCounts.clear();
   }
 }

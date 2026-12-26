@@ -7,9 +7,18 @@ import { utf8ByteLength as bytes } from "./hex.js";
  * channel, so a task is isolated from every other and from the Space.
  */
 export const MACHINE_TEXT_TASK_CAPABILITY = "machine_text_task_v1";
+/** Daemons advertising this capability also execute one-shot text tasks on Antigravity and Grok. */
+export const MACHINE_TEXT_TASK_EXTENDED_HARNESSES_CAPABILITY = "machine_text_task_extended_v1";
 
 /** The harnesses with a one-shot mode a daemon knows how to start. */
-export const TEXT_TASK_HARNESSES: readonly string[] = ["claude", "codex"];
+export const TEXT_TASK_HARNESSES: readonly string[] = ["claude", "codex", "antigravity", "grok"];
+
+/** The daemon capability required to execute a text task on `harness`. */
+export function textTaskRequiredCapability(harness: string): string {
+  return harness === "claude" || harness === "codex"
+    ? MACHINE_TEXT_TASK_CAPABILITY
+    : MACHINE_TEXT_TASK_EXTENDED_HARNESSES_CAPABILITY;
+}
 
 export const TEXT_TASK_INSTRUCTION_MAX_BYTES = 4 * 1024;
 export const TEXT_TASK_INPUT_MAX_BYTES = 256 * 1024;

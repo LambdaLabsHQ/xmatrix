@@ -178,6 +178,28 @@ export function renderLinkedPages(
   return out;
 }
 
+const FIRST_MESSAGE_SUMMON_PREFIX = "xmatrix-summon:";
+
+/**
+ * When a launch was triggered by an automatic first-message summon
+ * (`xmatrix-summon:<id>`), locate the Flow's actual content block (`<id>`) so
+ * its prose and attachments become the Agent's first turn instead of hiding in
+ * read-only history behind a bare `@harness` summon line.
+ */
+function summonedTargetOf(
+  startedFor: ChannelMessage | undefined,
+  channelId: string,
+  all: readonly ChannelMessage[],
+  document?: readonly ChannelMessage[],
+): ChannelMessage | undefined {
+  if (!startedFor?.messageId.startsWith(FIRST_MESSAGE_SUMMON_PREFIX)) return undefined;
+  const targetId = startedFor.messageId.slice(FIRST_MESSAGE_SUMMON_PREFIX.length);
+  if (!targetId) return undefined;
+  const target = all.find((message) => message.messageId === targetId) ??
+    document?.find((message) => message.channelId === channelId && message.messageId === targetId);
+  return target && !target.recalledAt && !target.deletedAt ? target : undefined;
+}
+
 /**
  * Renders what a launch reads. `messages` is the newest part of the Channel, any order; `complete`
  * says it reaches the Channel's first message. It states what the Channel holds and says nothing
@@ -242,9 +264,40 @@ export function renderLaunchContext(input: {
     ? all.find(message => message.messageId === input.startedForId) ??
       input.reader?.document?.find(message => message.channelId === input.channelId && message.messageId === input.startedForId)
     : undefined;
+  const summonedTarget = summonedTargetOf(startedFor, input.channelId, all, input.reader?.document);
   if (startedFor) {
-    result.startedFor = startedFor;
-    result.startedForPrompt = renderAgentTurnMessage(startedFor, input.reader ?? {}, input.readAt ?? startedFor.sentAt);
+    const backfilledAttachments = !startedFor.attachments?.length && summonedTarget?.attachments?.length
+      ? summonedTarget.attachments.map((attachment) => ({
+          ...attachment,
+          channelId: attachment.channelId || summonedTarget.channelId || input.channelId,
+          messageId: attachment.messageId || summonedTarget.messageId,
+        }))
+      : undefined;
+    result.startedFor = backfilledAttachments ? { ...startedFor, attachments: backfilledAttachments } : startedFor;
+    if (summonedTarget) {
+      const baseReader = input.reader ?? {};
+      const existingDoc = baseReader.document ?? [];
+      const docWithSummon = existingDoc.some((block) => block.messageId === startedFor.messageId)
+        ? existingDoc
+        : [
+            ...existingDoc,
+            ...(existingDoc.some((block) => block.messageId === summonedTarget.messageId) ? [] : [summonedTarget]),
+            startedFor,
+          ];
+      const launchTarget: ChannelMessage = {
+        ...summonedTarget,
+        entityVersion: 1,
+        editedAt: undefined,
+        editedBy: undefined,
+      };
+      result.startedForPrompt = renderAgentTurnMessage(
+        launchTarget,
+        { ...baseReader, document: docWithSummon },
+        input.readAt ?? startedFor.sentAt,
+      );
+    } else {
+      result.startedForPrompt = renderAgentTurnMessage(startedFor, input.reader ?? {}, input.readAt ?? startedFor.sentAt);
+    }
   }
   for (const message of all) {
     const coWrite = launchCoWrite(message);
@@ -256,7 +309,9 @@ export function renderLaunchContext(input: {
   // carries its intent. The full transcript remains available by its visible id.
   const voice = voiceHandoffOf(startedFor?.metadata);
   const shown = all.filter((message) =>
-    message.messageId !== input.startedForId && !isWorkActivity(message.metadata) &&
+    message.messageId !== input.startedForId &&
+    message.messageId !== summonedTarget?.messageId &&
+    !isWorkActivity(message.metadata) &&
     !voiceHandoffOf(message.metadata) && message.messageId !== voice?.voiceBlockId);
   // A new conversation's only message is the one the Run was started for: nothing goes in front of it.
   if (!shown.length) return result;

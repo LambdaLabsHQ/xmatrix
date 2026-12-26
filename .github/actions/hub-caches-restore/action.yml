@@ -36,8 +36,6 @@ outputs:
     value: ${{ steps.pg-seed-cache.outputs.cache-hit }}
   test-pass-cache-hit:
     value: ${{ steps.test-pass-cache.outputs.cache-hit }}
-  timing-history-cache-hit:
-    value: ${{ steps.timing-history-cache.outputs.cache-hit }}
   hub-typecheck-cache-hit:
     value: ${{ steps.hub-typecheck-cache.outputs.cache-hit }}
   hub-typecheck-matched-key:
@@ -53,9 +51,12 @@ outputs:
 runs:
   using: composite
   steps:
+    # Only `hub-typecheck` and unsplit `hub` invoke Turbo. `hub-files` and
+    # `hub-packages` pre-transpile workspace packages directly with esbuild in
+    # ~0.5s, so skipping `turbo-Linux-hub` avoids a ~3s serial Actions restore.
     - name: Restore the Turbo cache
       id: turbo-cache
-      if: runner.environment == 'github-hosted'
+      if: runner.environment == 'github-hosted' && (inputs.partition == 'hub-typecheck' || inputs.partition == 'hub')
       uses: ./.github/actions/scoped-turbo-cache-restore
       with:
         scope: hub
@@ -76,7 +77,7 @@ runs:
       uses: actions/cache/restore@v6
       with:
         path: ~/.cache/xmatrix-test-postgres-seeded
-        key: pg17-seeded-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/setup-test-postgres.sh', 'scripts/test-postgres-apt.conf', 'scripts/run-auto-routing-repro.mjs', 'packages/db/migrations/**', 'packages/db/scripts/**', 'pnpm-lock.yaml') }}
+        key: pg17-seeded-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/setup-test-postgres.sh', 'scripts/test-postgres-apt.conf', 'scripts/run-auto-routing-repro.mjs', 'packages/db/migrations/**', 'packages/db/scripts/migrate.mjs', 'packages/db/scripts/online-index-migration.mjs', 'packages/db/scripts/sql-source.mjs', 'packages/db/scripts/cli.mjs', 'pnpm-lock.yaml') }}
     - name: Restore content-addressed test pass cache
       id: test-pass-cache
       if: runner.environment == 'github-hosted' && inputs.postgres == 'true' && inputs.restore-test-pass-cache == 'true'
@@ -86,18 +87,6 @@ runs:
         key: test-pass-cache-${{ runner.os }}-${{ inputs.partition }}-${{ github.sha }}
         restore-keys: test-pass-cache-${{ runner.os }}-${{ inputs.partition }}-
         lookup-only: ${{ inputs.test-pass-lookup-only == 'true' }}
-    # The Hub suite writes a refreshed per-file timing history beside its run
-    # telemetry. Restoring the newest one lets scheduling weigh new or changed
-    # files by measured duration instead of falling back to a stale checked-in
-    # snapshot, so batch balance follows the current suite.
-    - name: Restore the measured Hub test timing history
-      id: timing-history-cache
-      if: runner.environment == 'github-hosted' && (inputs.partition == 'hub-files' || inputs.partition == 'hub')
-      uses: actions/cache/restore@v6
-      with:
-        path: artifacts/test-telemetry/hub-timing-history.json
-        key: hub-timing-history-${{ runner.os }}-${{ github.sha }}
-        restore-keys: hub-timing-history-${{ runner.os }}-
     - name: Restore Hub typecheck incremental cache
       id: hub-typecheck-cache
       if: runner.environment == 'github-hosted' && (inputs.partition == 'hub-typecheck' || inputs.partition == 'hub') && inputs.restore-hub-typecheck-cache == 'true'

@@ -4,6 +4,7 @@ import { isCachedHistoryStaleForChannel, type ChannelCatalogVersion } from "./ch
 type Preload<T> = {
   key: string;
   controller: AbortController;
+  createdAtWallMs: number;
   expiresAt: number;
   timer: ReturnType<typeof setTimeout>;
   promise: Promise<T | undefined>;
@@ -57,13 +58,13 @@ export class ChannelHistoryPreload<T extends {
     return this.reusableWarmup(key, now) !== undefined;
   }
 
-  start(key: string, read: (signal: AbortSignal, warmup?: Promise<T>) => Promise<T>, now = Date.now()): void {
-    if (this.pending?.key === key && this.pending.expiresAt > now) return;
-    if (this.opening?.key === key && this.opening.expiresAt > now) return;
+  start(key: string, read: (signal: AbortSignal, warmup?: Promise<T>) => Promise<T>, now = Date.now()): boolean {
+    if (this.pending?.key === key && this.pending.expiresAt > now) return false;
+    if (this.opening?.key === key && this.opening.expiresAt > now) return false;
     cancel(this.pending);
     const controller = new AbortController();
     const entry: Preload<T> = {
-      key, controller, expiresAt: now + PRELOAD_TTL_MS,
+      key, controller, createdAtWallMs: Date.now(), expiresAt: now + PRELOAD_TTL_MS,
       timer: setTimeout(() => {
         if (this.pending?.controller === controller) this.pending = undefined;
         if (this.opening?.controller === controller) this.opening = undefined;
@@ -84,6 +85,7 @@ export class ChannelHistoryPreload<T extends {
       },
     );
     this.pending = entry;
+    return true;
   }
 
   has(key: string, now = Date.now()): boolean {
@@ -93,6 +95,14 @@ export class ChannelHistoryPreload<T extends {
     );
   }
 
+  /** True while an unsettled preload for `key` is still within `client_bundle_grace`. */
+  hasPendingBundle(key: string): boolean {
+    const entry = this.opening?.key === key ? this.opening : this.pending;
+    if (entry?.key !== key || entry.settled || entry.controller.signal.aborted) return false;
+    const graceMs = CHANNEL_LOAD_PLAN_SPEC.stages.client_bundle_grace.baseUpperUs / 1000;
+    return Date.now() - entry.createdAtWallMs < graceMs;
+  }
+
   /** Observe only the request present at entry. A later hover cannot hold
    * a painted visit. Never expose its contents or consume the history claim.
    * A stalled bundle gets a bounded head start before independent reads race it. */
@@ -100,9 +110,11 @@ export class ChannelHistoryPreload<T extends {
     const entry = this.opening?.key === key ? this.opening : this.pending;
     if (entry?.key !== key || entry.settled || entry.controller.signal.aborted) return;
     const graceMs = CHANNEL_LOAD_PLAN_SPEC.stages.client_bundle_grace.baseUpperUs / 1000;
+    const remainingMs = Math.max(0, graceMs - Math.max(0, Date.now() - entry.createdAtWallMs));
+    if (remainingMs <= 0) return;
     const settled = new AbortController();
     void entry.promise.then(() => settled.abort());
-    const signal = AbortSignal.any([entry.controller.signal, settled.signal, AbortSignal.timeout(graceMs)]);
+    const signal = AbortSignal.any([entry.controller.signal, settled.signal, AbortSignal.timeout(remainingMs)]);
     return {
       pending: () => !signal.aborted,
       subscribe(notify: () => void) {

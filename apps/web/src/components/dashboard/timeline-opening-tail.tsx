@@ -358,6 +358,9 @@ export function TimelineOpeningTail({ scrollRoot, viewportHeightPx, includesHead
   const onSettledRef = useRef(onSettled);
   onSettledRef.current = onSettled;
   const [listAttachTick, setListAttachTick] = useState(0);
+  const guaranteedViewportFilledRef = useRef(guaranteedViewportFilled);
+  guaranteedViewportFilledRef.current = guaranteedViewportFilled;
+  const userInteractedRef = useRef(false);
   const initialViewportHeight = viewportHeightPx !== undefined && viewportHeightPx > 0
     ? viewportHeightPx
     : scrollRoot.clientHeight;
@@ -440,7 +443,7 @@ export function TimelineOpeningTail({ scrollRoot, viewportHeightPx, includesHead
       && !list
       && focusIndex === null
       && !deferCapGesture
-      && guaranteedViewportFilled
+      && guaranteedViewportFilledRef.current
       && initialViewportHeightRef.current > 0
       && !headerRef.current?.querySelector("[data-flow-layout-pending]")
       && !content.querySelector("[data-flow-layout-pending]");
@@ -464,7 +467,15 @@ export function TimelineOpeningTail({ scrollRoot, viewportHeightPx, includesHead
       syncViewportHeight();
       measureAgain();
     };
+    if (scrollRoot.hasAttribute("data-opening-user-scroll")) {
+      userInteractedRef.current = true;
+    }
     if (holdSettle || !list) {
+      const noteEarlyScrollGesture = () => {
+        if (!deferCapGesture) userInteractedRef.current = true;
+      };
+      scrollRoot.addEventListener("wheel", noteEarlyScrollGesture, { passive: true });
+      scrollRoot.addEventListener("touchmove", noteEarlyScrollGesture, { passive: true });
       let holdSizes: ResizeObserver | null = null;
       const attachHoldSizes = () => {
         if (holdSizes) return;
@@ -497,6 +508,8 @@ export function TimelineOpeningTail({ scrollRoot, viewportHeightPx, includesHead
           subtree: true, childList: true, attributes: true, attributeFilter: ["data-flow-layout-pending"],
         });
         return () => {
+          scrollRoot.removeEventListener("wheel", noteEarlyScrollGesture);
+          scrollRoot.removeEventListener("touchmove", noteEarlyScrollGesture);
           deferredMeasure?.cancel();
           dependencies.disconnect();
           measureNowRef.current = null;
@@ -517,6 +530,8 @@ export function TimelineOpeningTail({ scrollRoot, viewportHeightPx, includesHead
       });
       waitObserver.observe(scrollRoot, { childList: true, subtree: true });
       return () => {
+        scrollRoot.removeEventListener("wheel", noteEarlyScrollGesture);
+        scrollRoot.removeEventListener("touchmove", noteEarlyScrollGesture);
         deferredMeasure?.cancel();
         measureNowRef.current = null;
         holdSizes?.disconnect();
@@ -530,14 +545,13 @@ export function TimelineOpeningTail({ scrollRoot, viewportHeightPx, includesHead
        change that has not been observed yet still holds the handover back. */
     let landed = false;
     let settled = false;
-    let userInteracted = false;
     let pointerActive = false;
     let pendingFinish = false;
     let settleBy = 0;
     let quietFrame = 0;
     let finishTimer: number | null = null;
     const alignTail = () => {
-      if (userInteracted || focusIndex !== null) return;
+      if (userInteractedRef.current || focusIndex !== null) return;
       const end = scrollRoot.scrollHeight - scrollRoot.clientHeight;
       if (Math.abs(scrollRoot.scrollTop - end) >= 1) scrollRoot.scrollTop = end;
     };
@@ -551,7 +565,7 @@ export function TimelineOpeningTail({ scrollRoot, viewportHeightPx, includesHead
       // WebKit can apply another row-height correction after landing.
       // Transfer the preview's current position before exposing those rows.
       alignTail();
-      if (!userInteracted && focusIndex !== null) {
+      if (!userInteractedRef.current && focusIndex !== null) {
         const slot = list.querySelector<HTMLElement>(`[data-index="${focusIndex}"]`);
         const preview = edit && content.querySelector<HTMLElement>(`[data-opening-index="${focusIndex}"]`);
         if (slot && preview) {
@@ -572,7 +586,19 @@ export function TimelineOpeningTail({ scrollRoot, viewportHeightPx, includesHead
       }
       onSettledRef.current();
     };
-    const onPointerDown = () => {
+    const isScrollbarPointerTarget = (event: PointerEvent): boolean => {
+      if (event.target instanceof Element && event.target.closest(".overlay-scrollbar-thumb")) return true;
+      if (event.target === scrollRoot) {
+        const rect = scrollRoot.getBoundingClientRect();
+        return event.clientX >= rect.left + scrollRoot.clientWidth;
+      }
+      return false;
+    };
+    const onPointerDown = (event: PointerEvent) => {
+      if (isScrollbarPointerTarget(event)) {
+        onUserScrollGesture();
+        return;
+      }
       pointerActive = true;
       if (finishTimer !== null) {
         window.clearTimeout(finishTimer);
@@ -593,7 +619,7 @@ export function TimelineOpeningTail({ scrollRoot, viewportHeightPx, includesHead
       // An underfilled capped tail has no scroll travel. Its first gesture
       // requests a prepend after handover, so keep the end alignment intact.
       if (deferCapGesture) return;
-      userInteracted = true;
+      userInteractedRef.current = true;
       // Release immediately once the virtual list has rendered visible rows;
       // if it is still hidden while landing, let the landing observer hand over
       // without resetting scrollTop so we never flash a blank frame.
@@ -624,6 +650,13 @@ export function TimelineOpeningTail({ scrollRoot, viewportHeightPx, includesHead
         });
       });
     };
+    const onScroll = () => {
+      if (userInteractedRef.current && landed && !deferCapGesture) {
+        finish();
+        return;
+      }
+      awaitQuietFrame();
+    };
     const sizes = new ResizeObserver(() => {
       if (settled) return;
       // A row here that grew is a blank the list has to grow as well.
@@ -634,7 +667,7 @@ export function TimelineOpeningTail({ scrollRoot, viewportHeightPx, includesHead
     for (const element of [content, footerNode, list, list.parentElement]) {
       if (element) sizes.observe(element, { box: "border-box" });
     }
-    scrollRoot.addEventListener("scroll", awaitQuietFrame, { passive: true });
+    scrollRoot.addEventListener("scroll", onScroll, { passive: true });
     scrollRoot.addEventListener("wheel", onUserScrollGesture, { passive: true });
     scrollRoot.addEventListener("touchmove", onUserScrollGesture, { passive: true });
     window.addEventListener("pointerdown", onPointerDown, true);
@@ -644,9 +677,14 @@ export function TimelineOpeningTail({ scrollRoot, viewportHeightPx, includesHead
 
     // The list hides its rows until it has landed at the requested position.
     let hidden = list.style.visibility === "hidden";
+    let landingFallbackTimer: number | null = null;
     const markLanded = () => {
       if (landed || settled) return;
       landing.disconnect();
+      if (landingFallbackTimer !== null) {
+        window.clearTimeout(landingFallbackTimer);
+        landingFallbackTimer = null;
+      }
       landed = true;
       /* The tail draws the last screen, so the list takes over at its end.
          A scroll while the list was hidden (a reader who scrolled before it
@@ -656,7 +694,7 @@ export function TimelineOpeningTail({ scrollRoot, viewportHeightPx, includesHead
       alignTail();
       settleBy = performance.now() + SETTLE_WITHIN_MS;
       onListLandedRef.current();
-      if (userInteracted) {
+      if (userInteractedRef.current) {
         finish();
         return;
       }
@@ -674,7 +712,13 @@ export function TimelineOpeningTail({ scrollRoot, viewportHeightPx, includesHead
       if (!hidden || list.childElementCount === 0) return;
       markLanded();
     });
-    landing.observe(list, { attributes: true, attributeFilter: ["style"] });
+    landing.observe(list, { attributes: true, attributeFilter: ["style"], childList: true });
+    landingFallbackTimer = window.setTimeout(() => {
+      landingFallbackTimer = null;
+      if (!settled && !landed && list.style.visibility !== "hidden" && list.childElementCount > 0) {
+        markLanded();
+      }
+    }, SETTLE_WITHIN_MS);
     // If `<Virtuoso>` was already mounted and visible before this opening tail
     // mounted (e.g. transitioning from 0 -> N rows), its `visibility` will
     // never cycle through `"hidden"`; hand over after two animation frames once
@@ -711,11 +755,15 @@ export function TimelineOpeningTail({ scrollRoot, viewportHeightPx, includesHead
       cancelAnimationFrame(alreadyLandedFrame1);
       cancelAnimationFrame(alreadyLandedFrame2);
       cancelAnimationFrame(quietFrame);
+      if (landingFallbackTimer !== null) {
+        window.clearTimeout(landingFallbackTimer);
+        landingFallbackTimer = null;
+      }
       if (finishTimer !== null) {
         window.clearTimeout(finishTimer);
         finishTimer = null;
       }
-      scrollRoot.removeEventListener("scroll", awaitQuietFrame);
+      scrollRoot.removeEventListener("scroll", onScroll);
       scrollRoot.removeEventListener("wheel", onUserScrollGesture);
       scrollRoot.removeEventListener("touchmove", onUserScrollGesture);
       window.removeEventListener("pointerdown", onPointerDown, true);
@@ -726,7 +774,7 @@ export function TimelineOpeningTail({ scrollRoot, viewportHeightPx, includesHead
       sizes.disconnect();
       resize.disconnect();
     };
-  }, [deferCapGesture, edit, focusIndex, guaranteedViewportFilled, holdSettle, listAttachTick, scrollRoot]);
+  }, [deferCapGesture, edit, focusIndex, holdSettle, listAttachTick, scrollRoot]);
 
   useLayoutEffect(() => {
     if (measuredKeyRef.current === measureKey) return;

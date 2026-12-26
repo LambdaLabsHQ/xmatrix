@@ -59,7 +59,7 @@ Mencionar el nombre de un harness inicia una **nueva** instancia de ese agente e
 @auto averigua por qué los webhooks de facturación se reintentan dos veces
 ```
 
-- `@<harness>` solicita ese harness: `@claude`, `@codex`, `@cursor`, `@gemini`, etc. Consulta [harnesses compatibles](agents.md#supported-harnesses).
+- `@<harness>` solicita ese harness: `@claude`, `@codex`, `@cursor`, `@gemini`, etc. Consulta [harnesses compatibles](agents.md#harnesses-compatibles).
 - `@auto` deja que xMatrix elija. Lee la tarea y selecciona el harness más adecuado en la máquina con mayor capacidad disponible.
 
 El resto del mensaje es la tarea. El agente también recibe la conversación alrededor del mensaje, por lo que un mensaje breve como `@claude encárgate de esto` basta cuando la discusión anterior ya deja claro qué es «esto».

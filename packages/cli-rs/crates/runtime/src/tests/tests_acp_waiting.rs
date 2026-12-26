@@ -141,6 +141,7 @@ fn build_test_acp_run<'a>(
         pending_bg_message: None,
         reactive_wakeup: None,
         subagent_wakeup_grace_deadline: None,
+        signed_out_since_last_reply: false,
     }
 }
 
@@ -239,7 +240,7 @@ fn acp_waiting_tool_calls_background_tasks_subagents_and_pr_activity() {
         let mut rt = rs.begin_turn(Some("channel-1"), None);
         let turn = submit_acp_waiting_turn(&mut run.app, &agent, &relay, &rs).await;
         assert!(
-            !run.settle_turn(turn, Some("channel-1"), None, Some(&mut rt))
+            !run.settle_turn(turn, Some("channel-1"), None, Some(&mut rt), false)
                 .await
                 .unwrap()
         );
@@ -336,7 +337,7 @@ fn acp_waiting_tool_calls_background_tasks_subagents_and_pr_activity() {
                 let sturn = submit_acp_waiting_turn(&mut srun.app, &sa, &sr, &srs).await;
                 assert!(
                     !srun
-                        .settle_turn(sturn, Some("channel-1"), None, Some(&mut srt))
+                        .settle_turn(sturn, Some("channel-1"), None, Some(&mut srt), false)
                         .await
                         .unwrap()
                 );
@@ -1075,7 +1076,7 @@ async fn start_settled_acp_run<'a>(
     let mut runtime_turn = runtime_state.begin_turn(Some("channel-1"), None);
     let turn = submit_acp_waiting_turn(&mut run.app, agent, relay, runtime_state).await;
     let cancelled = run
-        .settle_turn(turn, Some("channel-1"), None, Some(&mut runtime_turn))
+        .settle_turn(turn, Some("channel-1"), None, Some(&mut runtime_turn), false)
         .await
         .expect("settle turn");
     assert!(!cancelled);

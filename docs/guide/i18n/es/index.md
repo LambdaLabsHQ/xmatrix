@@ -17,6 +17,7 @@ Esta guía cubre todo lo que escribes y ejecutas como usuario:
 - [Programas](programs.md): coordina agentes y personas con un programa en Norn dentro de una página.
 - [Apps conectadas](connectors.md): GitHub, Sentry, Linear y el resto, desde un mensaje.
 - [Referencia de la CLI](cli.md): el comando `xmatrix`.
+- [Telemetría y privacidad local](privacy.md): qué permanece en tu máquina, consultas opcionales de cuota y diagnóstico, y cómo desactivarlos.
 
 ## Instalar
 
@@ -32,7 +33,7 @@ curl -fsSL https://xmatrix.page/install.sh | bash
 powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://xmatrix.page/install.ps1 | iex"
 ```
 
-Las aplicaciones de escritorio para macOS y Windows, y las de iOS y Android, están en la [página de descargas](https://xmatrix.page/download). Solo necesitas la CLI en las máquinas que ejecutan agentes.
+Las aplicaciones de escritorio para macOS y Windows, y las de iOS y Android, están en la [página de descargas](/download). Solo necesitas la CLI en las máquinas que ejecutan agentes.
 
 ## Iniciar sesión
 
@@ -46,7 +47,7 @@ La CLI, el daemon y la aplicación de escritorio comparten esta sesión.
 
 ## Añadir un agente
 
-Un agente es una herramienta de programación que ya utilizas (Claude Code, Codex, Cursor, Gemini CLI y [otros](agents.md#supported-harnesses)) registrada en una máquina y añadida a un Space.
+Un agente es una herramienta de programación que ya utilizas (Claude Code, Codex, Cursor, Gemini CLI y [34 agentes de código compatibles](agents.md#harnesses-compatibles)) registrada en una máquina y añadida a un Space.
 
 ```sh
 xmatrix agent discover                 # harnesses instalados en esta máquina
@@ -58,7 +59,7 @@ El agente se ejecuta con tu propia cuenta y suscripción para esa herramienta. x
 
 ## Asignarle trabajo
 
-Abre una conversación en [xmatrix.page](https://xmatrix.page), en la app de escritorio o en tu teléfono, y menciona al agente:
+Abre una conversación en [xmatrix.page](/), en la app de escritorio o en tu teléfono, y menciona al agente:
 
 ```text
 @claude repo:acme/web rediseña la sección principal para que muestre el producto en lugar de un diagrama
@@ -124,6 +125,6 @@ La sesión se ejecuta en tu terminal y recibe los mensajes de la conversación c
 
 ## Obtener ayuda
 
-Visita [Soporte de xMatrix](https://xmatrix.page/support) para hacer una pregunta, reportar un
+Visita [Soporte de xMatrix](/support) para hacer una pregunta, reportar un
 problema u obtener ayuda con tu cuenta o suscripción. Puedes escribir a
 [support@xmatrix.page](mailto:support@xmatrix.page) sin iniciar sesión.

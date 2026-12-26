@@ -196,7 +196,7 @@ pub fn plan_disconnect_presence_json(String, String, String, String, String, Str
 
 pub fn plan_dream_apply_mutation_json(String, String, Bool, String) -> String
 
-pub fn plan_external_sync_sections_json(Int32, Int32, String, String, String, String) -> String
+pub fn plan_external_sync_sections_json(Int32, Int32, String, String) -> String
 
 pub fn plan_fast_presence_recipients_json(String, FixedArray[String]) -> String
 

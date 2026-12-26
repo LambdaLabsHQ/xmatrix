@@ -295,8 +295,11 @@ test("space setup, first-task workspace validation, launch targets, permissions,
   assert.equal(spacePlansAbsent(new XMatrixApiError({ message: "Not Found", status: 404 })), true);
   assert.equal(spacePlansAbsent(new XMatrixApiError({ message: "Err", status: 503 })), false);
   assert.deepEqual(spaceAllowanceNotice({ plan: "free",
-    freeUsage: { acceptedMessages: 400, limit: 500, remaining: 100 } }),
-    { kind: "free-low", remaining: 100, limit: 500 });
+    freeUsage: { acceptedMessages: 400, limit: 500, remaining: 100, resetsOn: "2027-01-01" } }),
+    { kind: "free-low", remaining: 100, limit: 500, resetsOn: "2027-01-01" });
+  assert.deepEqual(spaceAllowanceNotice({ plan: "free",
+    freeUsage: { acceptedMessages: 500, limit: 500, remaining: 0, resetsOn: "2027-01-01" } }),
+    { kind: "free-used", limit: 500, resetsOn: "2027-01-01" });
   assert.deepEqual(spaceAllowanceNotice({ plan: "pro", credits: { paused: true, resetsOn: "2026-11-01" } }),
     { kind: "credits-paused", resetsOn: "2026-11-01" });
 

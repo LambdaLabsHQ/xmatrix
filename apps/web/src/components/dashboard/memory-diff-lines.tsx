@@ -3,6 +3,7 @@
 import { useMemo, useState } from "react";
 import { ChevronRight } from "lucide-react";
 import type { PageDiffJsonNode, PageRichDiffEntry } from "@xmatrix/protocol";
+import { useReaderLocale } from "@/lib/onboarding-locale";
 import { cn } from "@/lib/utils";
 import { RICH_MESSAGE_CLASS_NAME } from "./row-frames";
 import { NonOperationalMentions } from "./mention-read-chip";
@@ -105,6 +106,7 @@ function RichDiffDocContent({
   readonly wholeRemoved?: boolean;
   readonly onExpandElided?: () => void;
 }) {
+  const zh = useReaderLocale() === "zh";
   const hast = useMemo(() => {
     const target = wholeRemoved ? markWholeRemovedDoc(doc) : doc;
     return pageJsonToReadonlyHast(target);
@@ -116,21 +118,24 @@ function RichDiffDocContent({
         diffMode: true,
         allowExternalMedia: false,
         wholeRemoved,
-        renderDiffElided: (chars) => (
-          <button
-            type="button"
-            data-testid="memory-diff-elided-toggle"
-            title={`展开省略的 ${chars} 字原文`}
-            aria-label={`Expand ${chars} unchanged characters`}
-            onClick={(event) => {
-              event.stopPropagation();
-              onExpandElided?.();
-            }}
-            className="mx-0.5 inline-flex cursor-pointer items-center rounded-[4px] bg-foreground/[0.07] px-1.5 py-0 align-baseline text-[11.5px] leading-[1.3] text-muted-foreground transition-colors hover:bg-foreground/[0.13] hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
-          >
-            …
-          </button>
-        ),
+        renderDiffElided: (chars) => {
+          const expandLabel = zh ? `展开省略的 ${chars} 字原文` : `Expand ${chars} unchanged characters`;
+          return (
+            <button
+              type="button"
+              data-testid="memory-diff-elided-toggle"
+              title={expandLabel}
+              aria-label={expandLabel}
+              onClick={(event) => {
+                event.stopPropagation();
+                onExpandElided?.();
+              }}
+              className="mx-0.5 inline-flex cursor-pointer items-center rounded-[4px] bg-foreground/[0.07] px-1.5 py-0 align-baseline text-[11.5px] leading-[1.3] text-muted-foreground transition-colors hover:bg-foreground/[0.13] hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+            >
+              …
+            </button>
+          );
+        },
       })}
     </NonOperationalMentions>
   );
@@ -199,6 +204,7 @@ export function MemoryRichDiffBlock({
   readonly editable?: boolean;
   readonly compact?: boolean;
 }) {
+  const zh = useReaderLocale() === "zh";
   const [expandedContext, setExpandedContext] = useState(false);
   const [showPrevious, setShowPrevious] = useState(false);
   const [showRemoved, setShowRemoved] = useState(false);
@@ -252,7 +258,11 @@ export function MemoryRichDiffBlock({
               aria-hidden="true"
               className={cn("size-3 shrink-0 transition-transform duration-150", showPrevious && "rotate-90")}
             />
-            <span>{showPrevious ? "收起原段" : `替换原段（${oldLength} 字）`}</span>
+            <span>
+              {showPrevious
+                ? (zh ? "收起原段" : "Hide original")
+                : (zh ? `替换原段（${oldLength} 字）` : `Replaced original (${oldLength} chars)`)}
+            </span>
           </button>
           {showPrevious && (
             <div
@@ -292,7 +302,7 @@ export function MemoryRichDiffBlock({
               {formatFoldedTextPreview(entry.plainText, 44)}
             </span>
             <span className="ml-auto shrink-0 text-[11px] no-underline opacity-75">
-              已删 {charCount} 字
+              {zh ? `已删 ${charCount} 字` : `Removed ${charCount} chars`}
             </span>
           </button>
         </div>
@@ -318,7 +328,7 @@ export function MemoryRichDiffBlock({
             className="inline-flex cursor-pointer items-center gap-1 py-0.5 text-[11.5px] text-muted-foreground transition-colors hover:text-foreground"
           >
             <ChevronRight aria-hidden="true" className="size-3 rotate-90" />
-            <span>收起已删原段</span>
+            <span>{zh ? "收起已删原段" : "Hide removed block"}</span>
           </button>
         </div>
       </div>
@@ -358,7 +368,7 @@ export function MemoryRichDiffBlock({
             }}
             className="inline-flex cursor-pointer items-center rounded-[4px] bg-foreground/[0.06] px-1.5 py-0 text-[11px] text-muted-foreground transition-colors hover:bg-foreground/[0.12] hover:text-foreground"
           >
-            收起未改
+            {zh ? "收起未改" : "Collapse unchanged"}
           </button>
         </div>
       )}

@@ -42,11 +42,11 @@ Donde un comando acepta un id de conversación, también acepta la dirección de
 | Comando | Qué hace |
 | --- | --- |
 | `xmatrix agent discover` | Encuentra harnesses instalados en esta máquina |
-| `xmatrix agent add <harness> --space <id>` | Añade un agente a un Space. Consulta [Añadir un agente](agents.md#add-an-agent). |
+| `xmatrix agent add <harness> --space <id>` | Añade un agente a un Space. Consulta [Añadir un agente](agents.md#añadir-un-agente). |
 | `xmatrix agent list --space <id>` | Lista los agentes de un Space |
 | `xmatrix agent show <harness> --space <id>` | Configuración y permisos de un agente |
-| `xmatrix agent describe <harness> ["<text>"] --space <id>` | Indica para qué sirve un harness en un Space con tus palabras; sin texto, la imprime. Consulta [Indica para qué sirve un agente](agents.md#say-what-an-agent-is-for). |
-| `xmatrix agent model <harness> [<model>\|--clear] --space <id>` | Muestra o fija el modelo que usa un agente en un Space cuando el lanzamiento no indica ninguno; `--clear` vuelve al valor por defecto del harness. Un agente puede fijarlo para los agentes de su propietario. Consulta [Configura el modelo de un agente](agents.md#set-an-agents-model). |
+| `xmatrix agent describe <harness> ["<text>"] --space <id>` | Indica para qué sirve un harness en un Space con tus palabras; sin texto, la imprime. Consulta [Indica para qué sirve un agente](agents.md#indica-para-qué-sirve-un-agente). |
+| `xmatrix agent model <harness> [<model>\|--clear] --space <id>` | Muestra o fija el modelo que usa un agente en un Space cuando el lanzamiento no indica ninguno; `--clear` vuelve al valor por defecto del harness. Un agente puede fijarlo para los agentes de su propietario. Consulta [Configura el modelo de un agente](agents.md#configura-el-modelo-de-un-agente) y el [ranking de modelos de código](/models/). |
 | `xmatrix agent disable\|enable <harness> --space <id>` | Retira un agente del servicio o vuelve a habilitarlo |
 | `xmatrix agent remove <harness> --space <id>` | Lo elimina del Space |
 | `xmatrix list` | Instancias de agentes activas |

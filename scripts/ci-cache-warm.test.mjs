@@ -36,6 +36,8 @@ test("cacheWarmTargets selects only the fast-tier cache scopes affected by a mai
     [["packages/protocol/src/channel-document.ts"], ["node", "web", "hubTypecheck", "hubPackages", "hubFiles"]],
     [["pnpm-lock.yaml"], ["node", "web", "hubTypecheck", "hubPackages", "hubFiles"]],
     [["scripts/ci-budget.mjs"], ["node"]],
+    [["knip.jsonc"], ["node"]],
+    [[".jscpd.json"], ["node"]],
     [["scripts/check-hub-db-write-ports.mjs"], ["node", "hubTypecheck"]],
     [["scripts/generated/scripts_bundle.js"], ["node", "web", "hubTypecheck"]],
     [["packages/db/src/message-control.ts"], ["node", "hubTypecheck", "hubPackages", "hubFiles"]],
@@ -135,6 +137,20 @@ test("ci-cache-warm.yml shares cache actions and exact keys with ci.yml, stays r
   assert.match(restore.if, /inputs\.ref == ''/u);
   assert.match(restore.if, /tier == 'fast'/u);
   assert.match(ciNodeRun.env.XMATRIX_JSCPD_CACHE_READ_ONLY, /matrix\.partitions == 'duplicates' && '1'/u);
+  assert.equal(ciNodeRun.env.XMATRIX_STATIC_CACHE_DIR, ciNodeRun.env.XMATRIX_JSCPD_CACHE_DIR);
+  assert.match(ciNodeRun.env.XMATRIX_STATIC_CACHE_READ_ONLY, /matrix\.partitions == 'duplicates' && '1'/u);
+  const warmStatic = findStep(warm.jobs["warm-node"].steps, "name", "Warm duplicate scan tokens and static check caches");
+  assert.equal(warmStatic.env.XMATRIX_STATIC_CACHE_DIR, warmStatic.env.XMATRIX_JSCPD_CACHE_DIR);
+  for (const script of [
+    "scripts/check-duplicates.mjs",
+    "scripts/check-reachability.mjs",
+    "scripts/check-unused-imports.mjs",
+    "scripts/check-problem-surface.mjs",
+    "scripts/check-module-boundaries.mjs",
+    "scripts/check-db-sql-schema.mjs",
+  ]) {
+    assert.ok(warmStatic.run.includes(script), `warm-node warms ${script}`);
+  }
 
   const turbo = JSON.parse(readRepoFile("turbo.json"));
   for (const [taskName, envVars] of [
@@ -247,16 +263,27 @@ test("ci-cache-warm.yml shares cache actions and exact keys with ci.yml, stays r
   const rustToolchainRestore = findStep(setupRustKache.runs.steps, "id", "rust-toolchain-cache");
   assert.equal(rustToolchainRestore.uses, "actions/cache/restore@v6");
   assert.equal(rustToolchainRestore.if, "runner.environment == 'github-hosted' && runner.os == 'Linux'");
-  assert.equal(rustToolchainRestore.with.path, "~/.rustup/toolchains/1.96.0-*");
+  const rustBootstrapPaths = rustToolchainRestore.with.path.trim().split(/\r?\n/u);
+  assert.deepEqual(rustBootstrapPaths, [
+    "~/.rustup/toolchains/1.96.0-*",
+    "~/.local/accelerator-ci/kache/v2.5.1",
+  ]);
   assert.match(
     rustToolchainRestore.with.key,
     /hashFiles\('\.github\/actions\/setup-unix-rust-toolchain\/action\.yml', '\.github\/actions\/setup-rust-kache\/action\.yml'\)/u,
   );
+  const kacheBinRestore = findStep(setupRustKache.runs.steps, "uses", "./.github/actions/cache-kache-bin");
+  assert.match(kacheBinRestore.if, /steps\.rust-toolchain-cache\.outputs\.cache-hit != 'true'/u);
   assert.equal(setupRustKache.outputs["rust-toolchain-cache-hit"].value, "${{ steps.rust-toolchain-cache.outputs.cache-hit }}");
   assert.equal(setupRustKache.outputs["rust-toolchain-cache-key"].value, "${{ steps.rust-toolchain-cache.outputs.cache-primary-key }}");
+  const setupUnixRust = readYaml(".github/actions/setup-unix-rust-toolchain/action.yml");
+  const installUnixRust = findStep(setupUnixRust.runs.steps, "name", "Install pinned Unix Rust toolchain");
+  assert.equal(installUnixRust.if, "inputs.cached-toolchain != 'true'");
+  assert.equal(findStep(setupRustKache.runs.steps, "uses", "./.github/actions/setup-unix-rust-toolchain").with["cached-toolchain"], "${{ steps.rust-toolchain-cache.outputs.cache-hit }}");
+  assert.match(findStep(setupUnixRust.runs.steps, "name", "Add Cargo to PATH on Unix").run, /rustup default 1\.96\.0 --force-non-host/u);
   const rustToolchainSave = findStep(warm.jobs["warm-rust"].steps, "name", "Save hosted Linux Rust toolchain cache");
   assert.equal(rustToolchainSave.uses, "actions/cache/save@v6");
-  assert.equal(rustToolchainSave.with.path, rustToolchainRestore.with.path);
+  assert.equal(rustToolchainSave.with.path.trim(), rustToolchainRestore.with.path.trim());
   assert.equal(rustToolchainSave.with.key, "${{ steps.rust-kache.outputs.rust-toolchain-cache-key }}");
   assert.match(rustToolchainSave.if, /steps\.rust-kache\.outputs\.rust-toolchain-cache-hit != 'true'/u);
   assert.equal(findStep(ci.jobs["rust-cli"].steps, "uses", "./.github/actions/setup-rust-kache").id, undefined);
@@ -283,6 +310,21 @@ test("ci-cache-warm.yml shares cache actions and exact keys with ci.yml, stays r
   );
   assert.equal(findStep(hubRestore, "id", "turbo-cache").uses, "./.github/actions/scoped-turbo-cache-restore");
   assert.equal(findStep(hubRestore, "id", "turbo-cache").with.scope, "hub");
+  assert.match(
+    findStep(hubRestore, "id", "turbo-cache").if,
+    /inputs\.partition == 'hub-typecheck' \|\| inputs\.partition == 'hub'/u,
+    "hub-files and hub-packages pretranspile workspace packages via esbuild and must skip turbo-Linux-hub restore",
+  );
+  assert.equal(
+    hubRestore.some((step) => step.id === "timing-history-cache"),
+    false,
+    "hub-timing-history rides inside test-pass-cache instead of a separate Actions cache round-trip",
+  );
+  assert.equal(
+    hubSave.some((step) => step.name === "Save the measured Hub test timing history"),
+    false,
+    "hub-timing-history rides inside test-pass-cache instead of a separate Actions cache save",
+  );
   assert.equal(findStep(hubRestore, "id", "test-pass-cache").with["lookup-only"], "${{ inputs.test-pass-lookup-only == 'true' }}");
   assert.equal(findStep(hubRestore, "id", "hub-typecheck-cache").with["lookup-only"], "${{ inputs.hub-typecheck-lookup-only == 'true' }}");
   assert.match(findStep(hubSave, "name", "Save Hub content-addressed test pass cache").if, /inputs\.test-pass-cache-hit != 'true'/u);
@@ -298,7 +340,19 @@ test("ci-cache-warm.yml shares cache actions and exact keys with ci.yml, stays r
   const saveSeed = findStep(hubSave, "name", "Save pre-migrated PostgreSQL 17 template cluster").with;
   assert.equal(saveSeed.key, restoreSeed.key);
   assert.equal(restoreSeed["restore-keys"], undefined, "a previous schema must never seed a different migration tree");
-  for (const input of ["packages/db/scripts/**", "packages/db/migrations/**", "scripts/run-auto-routing-repro.mjs", "pnpm-lock.yaml"]) {
+  const migrationScripts = new Set();
+  const migrationStack = [path.join(rootDir, "packages/db/scripts/migrate.mjs")];
+  while (migrationStack.length > 0) {
+    const current = migrationStack.pop();
+    const rel = path.relative(rootDir, current).replaceAll("\\", "/");
+    if (migrationScripts.has(rel)) continue;
+    migrationScripts.add(rel);
+    const source = fs.readFileSync(current, "utf8");
+    for (const match of source.matchAll(/\bfrom\s+["'](\.[^"']+)["']/gu)) {
+      migrationStack.push(path.resolve(path.dirname(current), match[1]));
+    }
+  }
+  for (const input of [...migrationScripts, "packages/db/migrations/**", "scripts/run-auto-routing-repro.mjs", "pnpm-lock.yaml"]) {
     assert.ok(restoreSeed.key.includes(`'${input}'`), `PostgreSQL seed must invalidate on ${input}`);
   }
   assert.match(findStep(hubSave, "name", "Save pre-migrated PostgreSQL 17 template cluster").if, /inputs\.pg-seed-cache-hit != 'true'/u);

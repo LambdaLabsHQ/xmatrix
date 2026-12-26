@@ -14,6 +14,7 @@ import { ChevronDown, ChevronUp } from "lucide-react";
 import { Face } from "./face";
 import { LiveAgentCursorStatus, PageCollaborativeCursor } from "../pages/collaborative-cursor";
 import { statusInkClass } from "@/components/ui/status-tone";
+import { useReaderLocale } from "@/lib/onboarding-locale";
 import { cn } from "@/lib/utils";
 import {
   formatWorkingCursorAction,
@@ -46,7 +47,8 @@ function WorkingCursorInlineText({
   secondaryLabel?: string;
   className?: string;
 }) {
-  const action = formatWorkingCursorAction(record, currentUserId);
+  const locale = useReaderLocale();
+  const action = formatWorkingCursorAction(record, currentUserId, locale);
   const elapsed = formatWorkingCursorElapsed(record.since, now);
   const waitingOnMe = isWorkingCursorWaitingOnViewer(record, currentUserId);
   return (
@@ -103,7 +105,9 @@ export function WorkingCursorRow({
   trailing?: ReactNode;
   className?: string;
 }) {
+  const locale = useReaderLocale();
   const displayName = label ?? resolveWorkingActorDisplayName(record);
+  const actionLabel = formatWorkingCursorAction(record, currentUserId, locale);
   const waitingOnMe = isWorkingCursorWaitingOnViewer(record, currentUserId);
   const canJump = Boolean(record.blockId && onJump);
   const clickable = canJump || Boolean(onFallbackClick);
@@ -140,7 +144,9 @@ export function WorkingCursorRow({
           "flex min-w-0 flex-1 items-center gap-1.5 text-left focus-visible:outline-2 focus-visible:outline-primary",
           clickable ? "cursor-pointer" : "cursor-default",
         )}
-        title={canJump ? `${displayName} · ${formatWorkingCursorAction(record, currentUserId)}（点击定位到对应块）` : `${displayName} · ${formatWorkingCursorAction(record, currentUserId)}`}
+        title={canJump
+          ? (locale === "zh" ? `${displayName} · ${actionLabel}（点击定位到对应块）` : `${displayName} · ${actionLabel} (click to jump to block)`)
+          : `${displayName} · ${actionLabel}`}
       >
         {!leading && (face ? (
           <Face of={face} size="xs" shape="circle" glass={false} className="shrink-0 rounded-full" />
@@ -196,6 +202,7 @@ function OffscreenEdgeActorPill({
   anchorX?: number;
   onJump: (blockId: string, sequence?: number, actorKey?: string) => void;
 }) {
+  const locale = useReaderLocale();
   const mousePressHandled = useRef(false);
   const Icon = direction === "above" ? ChevronUp : ChevronDown;
   const solidBg = item.waitingOnViewer ? "#b45309" : item.color;
@@ -233,7 +240,7 @@ function OffscreenEdgeActorPill({
         if (!handledMousePress) onJump(item.blockId, undefined, item.actorKey);
       }}
       aria-label={`${fullLabel} (${direction === "above" ? "above viewport" : "below viewport"}, click to jump)`}
-      title={`${fullLabel}（点击跳转）`}
+      title={locale === "zh" ? `${fullLabel}（点击跳转）` : `${fullLabel} (click to jump)`}
       className="group/edge-pill inline-flex max-w-full shrink-0 cursor-pointer items-center py-0.5 text-left focus-visible:outline-none"
     >
       <span
@@ -324,6 +331,7 @@ export const WorkingCursorEdgeCounter = memo(function WorkingCursorEdgeCounter({
   /** `"track"` spans the viewport edge aligned to each cursor's in-document X; `"compact"` fits narrow margins. */
   layout?: "track" | "compact";
 }) {
+  const locale = useReaderLocale();
   const trackRef = useRef<HTMLDivElement | null>(null);
   const itemNodesRef = useRef<Map<string, HTMLButtonElement>>(new Map());
   const overflowRef = useRef<HTMLButtonElement | null>(null);
@@ -371,9 +379,9 @@ export const WorkingCursorEdgeCounter = memo(function WorkingCursorEdgeCounter({
 
   if (!hasItems) {
     const Icon = direction === "above" ? ChevronUp : ChevronDown;
-    const text = direction === "above"
-      ? `上面 ${blockIds.length} 块在变`
-      : `下面 ${blockIds.length} 块在变`;
+    const text = locale === "zh"
+      ? (direction === "above" ? `上面 ${blockIds.length} 块在变` : `下面 ${blockIds.length} 块在变`)
+      : `${blockIds.length} ${blockIds.length === 1 ? "block" : "blocks"} changing ${direction === "above" ? "above" : "below"}`;
 
     return (
       <button

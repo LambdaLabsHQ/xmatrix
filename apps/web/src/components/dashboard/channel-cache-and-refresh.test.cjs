@@ -15,6 +15,8 @@ const { pageReferenceSummaryQueryKey } = require("../../lib/pages/page-document-
 const { privateConnectorResultQueryKey } = require("../../lib/private-connector-result.ts");
 const { pageApi } = require("../../lib/pages/page-client.ts");
 const { createHistoryBook } = require("./channel-history-book.ts");
+const { openingTailRowTarget } = require("./mobile-dock-policy.ts");
+const { resolveCachedFocusHistoryWatermark } = require("./send-human-channel-focus.ts");
 const { rebuild } = require("./history-input-fixtures.cjs");
 const {
   advanceOpeningFrameVisit,
@@ -29,6 +31,7 @@ const {
   hydrateMissingWindowLayoutDeps,
   invalidateChannelOpenBundleSidecars,
   needsMoreOpeningRows,
+  prefetchMissingLinkedPageDocuments,
   prefetchMissingPageEditSnapshots,
   purgeProvisionalChannelSidecars,
   purgeStaleChannelPageEdits,
@@ -41,7 +44,13 @@ const {
   snapshotPersistedOpenBundleFromCaches,
   verifiedOpeningPageEdits,
 } = require("./channel-open-bundle-cache.ts");
-const { hasOpeningContext, hasOpeningMemory, openingEditIds } = require("./channel-opening-context.ts");
+const {
+  hasOpeningContext,
+  hasOpeningMemory,
+  openingContextStatus,
+  openingEditIds,
+  openingInlineLinkedPageIds,
+} = require("./channel-opening-context.ts");
 const { pageReferenceSnapshot } = require("./page-reference-snapshot.ts");
 const {
   createRecentFlowEditSyncPool,
@@ -829,4 +838,221 @@ test("foreground-refresh debounces resume bursts and start-after-paint releases 
     global.requestAnimationFrame = prevRaf;
     global.performance = prevPerf;
   }
+});
+
+test("mobile 20-row warmup aligns needsMoreOpeningRows and WS focus watermark without weakening desktop 25-row or fold checks", () => {
+  const prevWin = global.window;
+  const plainRows = (count) => Array.from({ length: count }, (_, idx) => ({
+    messageId: `mob-m-${idx + 1}`,
+    channelId: "ch-mob",
+    sequence: 81 + idx,
+    body: `Mobile readable update ${idx + 1}`,
+    from: { kind: "user", label: "Alice" },
+    sentAt: "2026-12-25T01:00:00Z",
+  }));
+  const { connectorReceiptBody } = require("@xmatrix/protocol");
+  const foldedRows = () => Array.from({ length: 20 }, (_, idx) => (idx % 2 === 0
+    ? {
+        messageId: `mob-fold-${idx + 1}`,
+        channelId: "ch-mob",
+        sequence: 81 + idx,
+        body: "@github:list_issues:org/repo",
+        from: { kind: "agent", identityId: "agent:antigravity", instanceId: "ins-1", label: "antigravity:1" },
+        sentAt: "2026-12-25T01:00:00Z",
+      }
+    : {
+        messageId: `mob-fold-${idx + 1}`,
+        channelId: "ch-mob",
+        sequence: 81 + idx,
+        replyToMessageId: `mob-fold-${idx}`,
+        body: connectorReceiptBody(["@github:list_issues:org/repo: completed — ok"]),
+        metadata: { xmatrixProvenance: "system_fact" },
+        from: { kind: "app", identityId: "app:github", label: "GitHub" },
+        sentAt: "2026-12-25T01:00:01Z",
+      }));
+
+  const book = createHistoryBook({ maxMessages: 100, maxChannels: 10, maxAgeMs: 60_000 });
+  const rows20 = plainRows(20);
+  rebuild(book, "ch-mob", rows20, true, { contentRevision: 9, historyHeadSequence: 100 });
+
+  try {
+    // Desktop (25-row target): 20 rows with older history stays underfilled and drops the WS watermark.
+    global.window = {};
+    assert.equal(openingTailRowTarget(), 25);
+    assert.equal(needsMoreOpeningRows(rows20), true);
+    assert.equal(
+      resolveCachedFocusHistoryWatermark({
+        channelId: "ch-mob",
+        historyBook: book,
+        getAuthoritativeHistoryHead: () => 100,
+      }),
+      undefined,
+    );
+
+    // Mobile shell (20-row warmup budget): 20 visible rows satisfies the opening target and preserves the WS watermark.
+    global.window = { xmatrixDesktop: { client: "ios", platform: "ios" } };
+    assert.equal(openingTailRowTarget(), 20);
+    assert.equal(needsMoreOpeningRows(rows20), false);
+    assert.deepEqual(
+      resolveCachedFocusHistoryWatermark({
+        channelId: "ch-mob",
+        historyBook: book,
+        getAuthoritativeHistoryHead: () => 100,
+      }),
+      { knownContentRevision: 9, knownHeadSequence: 100 },
+    );
+
+    // Folded connector call/receipt pairs still count by visible blocks (<20) and expand via /open on mobile.
+    assert.equal(needsMoreOpeningRows(foldedRows()), true);
+  } finally {
+    if (prevWin === undefined) delete global.window;
+    else global.window = prevWin;
+  }
+});
+
+test("openBundle with pure connector invocations and mixed-case Page refs satisfies openingEditIds, launches, and layout deps", () => {
+  const userId = "user-conn-parity";
+  const spaceId = "space-conn-parity";
+  const channelId = "ch-conn-parity";
+  const pageId = "11111111-1111-4111-8111-111111111111";
+  const messages = [
+    {
+      messageId: "m-user-conn",
+      channelId,
+      sequence: 1,
+      body: "@github:subscribe:LambdaLabsHQ/xmatrix",
+      from: { kind: "user", identityId: "user:u1", label: "Daniel" },
+      sentAt: "2026-12-25T19:34:00Z",
+    },
+    {
+      messageId: "m-agent-conn",
+      channelId,
+      sequence: 2,
+      body: "@cloudflare:query_database:acct/db SELECT 1",
+      from: { kind: "agent", identityId: "agent:codex", label: "codex" },
+      sentAt: "2026-12-25T19:34:01Z",
+    },
+    {
+      messageId: "m-agent-prose",
+      channelId,
+      sequence: 3,
+      body: `Checked Page:${pageId}#status`,
+      from: { kind: "agent", identityId: "agent:codex", label: "codex" },
+      sentAt: "2026-12-25T19:34:02Z",
+    },
+  ];
+  const held = { messages, contentRevision: 12, historyHeadSequence: 3, hasOlderMessages: false };
+  assert.deepEqual(openingEditIds(held), ["m-agent-conn", "m-agent-prose"]);
+
+  // Counterexample: omitting pure connector invocations from bundle scopes causes a full cache miss.
+  const qcLegacy = new QueryClient();
+  applyChannelOpenBundleToCaches(qcLegacy, userId, {
+    channelId,
+    spaceId,
+    linkedPages: [],
+    memoryCursorTrail: [],
+    pageEdits: { spaceId, messageIds: ["m-agent-prose"], edits: [] },
+    agentLaunches: { sourceMessageIds: ["m-agent-prose"], page: { launches: [], nextCursor: null } },
+    pageSummaries: { [pageId]: { pageId, title: "Status", headRevision: 1, sections: { status: "Status" } } },
+  }, 12);
+  assert.equal(readBundledPageEdits(qcLegacy, userId, channelId, openingEditIds(held), 12), undefined);
+  assert.equal(hasOpeningContext(qcLegacy, userId, spaceId, channelId, held), false);
+  assert.equal(readBundledAgentLaunches(qcLegacy, userId, channelId, ["m-user-conn"]), undefined);
+
+  // With Hub parity: pure connector calls are covered in pageEdits & agentLaunches, and mixed-case Page: refs resolve.
+  const qcFixed = new QueryClient();
+  applyChannelOpenBundleToCaches(qcFixed, userId, {
+    channelId,
+    spaceId,
+    linkedPages: [],
+    memoryCursorTrail: [],
+    pageEdits: { spaceId, messageIds: ["m-agent-conn", "m-agent-prose"], edits: [] },
+    agentLaunches: { sourceMessageIds: ["m-user-conn", "m-agent-conn", "m-agent-prose"], page: { launches: [], nextCursor: null } },
+    pageSummaries: { [pageId]: { pageId, title: "Status", headRevision: 1, sections: { status: "Status" } } },
+  }, 12);
+  assert.deepEqual(readBundledPageEdits(qcFixed, userId, channelId, openingEditIds(held), 12), { edits: [], contentRevision: 12 });
+  assert.equal(hasOpeningContext(qcFixed, userId, spaceId, channelId, held), true);
+  assert.deepEqual(readBundledAgentLaunches(qcFixed, userId, channelId, ["m-user-conn"]), { launches: [], nextCursor: null });
+  assert.equal(hasMissingWindowLayoutDeps({ queryClient: qcFixed, userId, spaceId, channelId, messages }), false);
+
+  // Mixed-case Page:<id>#<sec> without summary/doc must be detected as a missing embed layout dep.
+  const qcNoSummary = new QueryClient();
+  assert.equal(hasMissingWindowLayoutDeps({ queryClient: qcNoSummary, userId, spaceId, channelId, messages }), true);
+});
+
+test("openingContextStatus requires current page-document for edit/manual/quote links but not read-only links", async () => {
+  const userId = "user-linked-doc-ctx";
+  const spaceId = "space-linked-doc-ctx";
+  const channelId = "ch-linked-doc-ctx";
+  const editPageId = "22222222-2222-4222-8222-222222222222";
+  const readPageId = "33333333-3333-4333-8333-333333333333";
+  const nowIso = "2026-12-26T08:50:45Z";
+  const messages = [{
+    messageId: "m-linked-1",
+    channelId,
+    sequence: 1,
+    body: `Reviewed page:${readPageId}#status`,
+    from: { kind: "user", identityId: "user:u1", label: "Daniel" },
+    sentAt: nowIso,
+  }];
+  const held = { messages, contentRevision: 7, historyHeadSequence: 1, hasOlderMessages: false };
+  const docV1 = { pageId: editPageId, title: "Spec", body: "# Spec\n\n## Status\nv1", headRevision: 1 };
+  const docV2 = { pageId: editPageId, title: "Spec", body: "# Spec\n\n## Status\nv2", headRevision: 2 };
+
+  const qc = new QueryClient();
+  applyChannelOpenBundleToCaches(qc, userId, {
+    channelId,
+    spaceId,
+    memoryCursorTrail: [],
+    linkedPages: [
+      { linkId: "l-edit", conversationId: channelId, pageId: editPageId, blockId: "status", source: "edit", createdAt: nowIso, lastSeenAt: nowIso },
+      { linkId: "l-read", conversationId: channelId, pageId: readPageId, blockId: "status", source: "read", createdAt: nowIso, lastSeenAt: nowIso },
+    ],
+    pageSummaries: {
+      [editPageId]: { pageId: editPageId, title: "Spec", headRevision: 1, sections: { status: "Status" } },
+      [readPageId]: { pageId: readPageId, title: "Ref", headRevision: 1, sections: { status: "Status" } },
+    },
+    pageDocuments: { [editPageId]: docV1 },
+    pageEdits: { spaceId, messageIds: [], edits: [] },
+  }, 7);
+
+  // Ready when the edit-linked page document matches the summary head; read-only link needs no full document.
+  assert.equal(openingContextStatus(qc, userId, spaceId, channelId, held), "ready");
+
+  // Counterexample 1: another channel's summary advances headRevision to 2, invalidating docV1.
+  // useConversationPages will block Frame 0 on GET /pages/:id, so openingContextStatus must NOT claim "ready".
+  seedBundledPageSummaries(qc, userId, spaceId, {
+    [editPageId]: { pageId: editPageId, title: "Spec", headRevision: 2, sections: { status: "Status" } },
+  });
+  assert.equal(openingContextStatus(qc, userId, spaceId, channelId, held), "missing");
+  assert.equal(hasOpeningContext(qc, userId, spaceId, channelId, held), false);
+
+  // Counterexample 2: evicted page-document for an edit/manual/quote link must also report "missing".
+  const docKey = ["xmatrix", "u", userId, "page-document", spaceId, editPageId];
+  qc.removeQueries({ queryKey: docKey, exact: true });
+  assert.equal(openingContextStatus(qc, userId, spaceId, channelId, held), "missing");
+
+  // While prefetchMissingLinkedPageDocuments is in flight, openingContextStatus reports "pending"
+  // and refreshes only the edit-linked page without ever requesting readPageId.
+  const fetchedIds = [];
+  let resolveRead;
+  const origRead = pageApi.read;
+  pageApi.read = (_spaceId, requestedPageId) => {
+    fetchedIds.push(requestedPageId);
+    return new Promise((resolve) => { resolveRead = resolve; });
+  };
+  try {
+    const linkedIds = openingInlineLinkedPageIds(qc, userId, spaceId, channelId, held);
+    assert.deepEqual(linkedIds, [editPageId]);
+    const pendingFetch = prefetchMissingLinkedPageDocuments(qc, userId, spaceId, "tok", linkedIds);
+    assert.equal(openingContextStatus(qc, userId, spaceId, channelId, held), "pending");
+    resolveRead({ page: docV2 });
+    await pendingFetch;
+  } finally {
+    pageApi.read = origRead;
+  }
+
+  // Once the fresh headRevision=2 document arrives, context is "ready" again without fetching readPageId.
+  assert.deepEqual(fetchedIds, [editPageId]);
+  assert.equal(openingContextStatus(qc, userId, spaceId, channelId, held), "ready");
 });

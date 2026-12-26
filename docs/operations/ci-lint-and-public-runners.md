@@ -17,9 +17,10 @@ ambient default is not a build input. It currently selects the reviewed Rust
 the complete native suite and change CI and release together. The shared action
 only selects the compiler and requested target; signing, artifact handoff and
 release authorization retain their existing owners. Hosted Linux PR Clippy jobs
-restore the pinned compiler directory from Actions cache through
-`setup-rust-kache`, while only hosted `warm-rust` saves it; a cache miss still
-falls back to the verified rustup install.
+restore the pinned compiler and kache binary together from Actions cache through
+`setup-rust-kache`, while only hosted `warm-rust` saves it; a hit selects the
+cached compiler without a rustup network sync, and a miss still falls back to
+the verified rustup install and the pinned kache binary cache.
 
 This replaces the Unix release's floating runner default, which let a green
 1.96 PR fail only when a release used new 1.99 diagnostics. Existing artifacts

@@ -41,7 +41,7 @@ export function agentSpaceStatus(value: unknown): Record<string, unknown> {
     subscription: billing.subscription === null ? null : pick(billing.subscription,
       ["status", "seatQuantity", "currentPeriodEnd", "cancelAtPeriodEnd", "graceUntil", "access"]),
     seats: pick(billing.seats, ["used", "limit"]),
-    freeUsage: pick(billing.freeUsage, ["acceptedMessages", "limit", "remaining"]),
+    freeUsage: pick(billing.freeUsage, ["acceptedMessages", "used", "limit", "remaining", "periodStart", "resetsOn", "scope"]),
     ...(billing.credits ? { credits: pick(billing.credits, ["periodStart", "resetsOn", "included", "includedUsed",
       "packBalance", "packUsed", "grace", "graceUsed", "paused"]) } : {}),
     canManage: false,

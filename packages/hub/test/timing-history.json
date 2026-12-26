@@ -268,6 +268,14 @@
       "failures": 0,
       "timeouts": 0
     },
+    "test/channel-switch-alert.test.mjs": {
+      "durationMs": 150,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
+      "failures": 0,
+      "timeouts": 0
+    },
     "test/cli-release-notice.test.mjs": {
       "durationMs": 84,
       "peakRssBytes": null,
@@ -524,11 +532,51 @@
       "failures": 0,
       "timeouts": 0
     },
+    "test/consistency-wave2.test.mjs": {
+      "durationMs": 200,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
+      "failures": 0,
+      "timeouts": 0
+    },
+    "test/consistency-wave4.test.mjs": {
+      "durationMs": 200,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
+      "failures": 0,
+      "timeouts": 0
+    },
+    "test/consistency-wave6.test.mjs": {
+      "durationMs": 200,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
+      "failures": 0,
+      "timeouts": 0
+    },
     "test/device-login-setup-intent.test.mjs": {
       "durationMs": 86,
       "peakRssBytes": null,
       "peakFdCount": null,
       "samples": 5,
+      "failures": 0,
+      "timeouts": 0
+    },
+    "test/doc-ai-orchestrator.test.mjs": {
+      "durationMs": 150,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
+      "failures": 0,
+      "timeouts": 0
+    },
+    "test/document-comment-delivery-postgres.test.mjs": {
+      "durationMs": 2500,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
       "failures": 0,
       "timeouts": 0
     },
@@ -548,8 +596,32 @@
       "failures": 0,
       "timeouts": 0
     },
+    "test/document-live-edits.test.mjs": {
+      "durationMs": 500,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
+      "failures": 0,
+      "timeouts": 0
+    },
+    "test/document-patch-batch-postgres.test.mjs": {
+      "durationMs": 2500,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
+      "failures": 0,
+      "timeouts": 0
+    },
     "test/document-storage-cutover-postgres.test.mjs": {
       "durationMs": 4000,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
+      "failures": 0,
+      "timeouts": 0
+    },
+    "test/document-transaction-recovery.test.mjs": {
+      "durationMs": 300,
       "peakRssBytes": null,
       "peakFdCount": null,
       "samples": 1,
@@ -566,6 +638,14 @@
     },
     "test/document-window-comments-postgres.test.mjs": {
       "durationMs": 6500,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
+      "failures": 0,
+      "timeouts": 0
+    },
+    "test/document-work-dispatch.test.mjs": {
+      "durationMs": 200,
       "peakRssBytes": null,
       "peakFdCount": null,
       "samples": 1,
@@ -652,6 +732,14 @@
       "failures": 0,
       "timeouts": 0
     },
+    "test/inline-channel-media-attachments.test.mjs": {
+      "durationMs": 200,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
+      "failures": 0,
+      "timeouts": 0
+    },
     "test/instance-idle-sleep-handover-postgres.test.mjs": {
       "durationMs": 2056,
       "peakRssBytes": null,
@@ -732,6 +820,14 @@
       "failures": 0,
       "timeouts": 0
     },
+    "test/mbt-json.test.mjs": {
+      "durationMs": 100,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
+      "failures": 0,
+      "timeouts": 0
+    },
     "test/mcp-oauth-postgres.test.mjs": {
       "durationMs": 2504,
       "peakRssBytes": null,
@@ -753,6 +849,14 @@
       "peakRssBytes": 92202827,
       "peakFdCount": 20,
       "samples": 7,
+      "failures": 0,
+      "timeouts": 0
+    },
+    "test/message-summon-reconcile.test.mjs": {
+      "durationMs": 200,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
       "failures": 0,
       "timeouts": 0
     },

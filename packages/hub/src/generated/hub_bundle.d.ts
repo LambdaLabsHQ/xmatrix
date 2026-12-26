@@ -4027,7 +4027,7 @@ export function buildSessionNoticeJson(channel_id: string, window_scope_hash: st
 
 export function buildFailureNoticeJson(has_op_id: boolean, op_id: string, outcome: string, code: string, message: string): string;
 
-export function planExternalSyncSectionsJson(head_rev: number, incoming_rev: number, current_hash: string, incoming_hash: string, prev_json: string, incoming_json: string): string;
+export function planExternalSyncSectionsJson(head_rev: number, incoming_rev: number, prev_json: string, incoming_json: string): string;
 
 export function canReanchorStaleAppendMbt(mode: string, has_op_id: boolean, stale_window: boolean, expected_rev: number, fresh_rev: number, head_ids: readonly string[], fresh_ids: readonly string[]): boolean;
 

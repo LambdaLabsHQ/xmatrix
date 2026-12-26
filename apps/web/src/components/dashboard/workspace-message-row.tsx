@@ -90,6 +90,7 @@ import { directMediaLink } from "./attachment-media-type";
 import { hasAttributedQuoteForHref } from "@/components/document/attributed-quote-model";
 import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { openWebPageLink } from "@/lib/extension-embed";
+import { useReaderLocale } from "@/lib/onboarding-locale";
 import { useMountScope,useScopedEffect } from "@/lib/lifecycle/use-scope";
 import { isSupportableFailureNotice,supportHandoffCardOf,useSupportAccessNoteRefresh } from "@/lib/support-handoff";
 import { cn } from "@/lib/utils";
@@ -281,7 +282,7 @@ type PrReviewState
 import {
 attachmentCopyLabel,messageCopyText
 } from "./timeline-view-model";
-import { isUpstreamTurnProblem,stalledTurnNoticeInfoOf,turnFailureEvidenceOf } from "./turn-failure";
+import { isUpstreamTurnProblem,stalledTurnNoticeInfoOf,turnFailureEvidenceOf,type UsageLimitHandoffLiveState } from "./turn-failure";
 import { StalledTurnNotice } from "./stalled-turn-notice";
 import { ProblemDismissContext } from "./problem-card";
 import { ProblemHistory } from "./problem-history";
@@ -640,6 +641,7 @@ type FullMessageRowProps = {
     readonly canStop: boolean;
     readonly resolvedAddress?: string;
   };
+  handoffLiveState?: UsageLimitHandoffLiveState;
   prReviewStates?: ReadonlyMap<string, PrReviewState>;
   renderConnectorGroup?: (group: TimelineItem) => ReactNode;
   blockFoldExpanded?: boolean;
@@ -1306,6 +1308,7 @@ function FullMessageRow({
   onHandleApprovalInSidePanel,
   turnContinued = false,
   stalledNoticeState,
+  handoffLiveState,
   prReviewStates,
   renderConnectorGroup,
   blockFoldExpanded,
@@ -1407,6 +1410,7 @@ function FullMessageRow({
   const [rebornToolbarPosition, setRebornToolbarPosition] = useState<CSSProperties>({ left: 0, top: 0 });
   const blockStreamStore = useContext(ChannelBlockStreamContext);
   const flowSync = useContext(FlowSyncContext);
+  const readerLocale = useReaderLocale();
 
   const imageAttachments = useMemo(
     () => (message.attachments ?? []).filter((a) => presentationAttachmentKind(a) === "image"),
@@ -2024,13 +2028,41 @@ function FullMessageRow({
     [onCursorFlagClick],
   );
   const cursorBlockId = message.messageId ?? message.id;
+  const problemLatest = message.problem?.latest ?? message;
+  const problemHandoff = problemLatest.problemUpdate?.handoff ?? message.problemUpdate?.handoff;
+  const problemSourceInstanceId = problemLatest.senderInstanceId ?? message.senderInstanceId;
+  const problemSourceHarness = (problemLatest.face.kind === "agent" ? problemLatest.face.harness : (message.face.kind === "agent" ? message.face.harness : undefined)) ?? undefined;
+  const problemSourceMachineId = problemLatest.senderMachineId ?? message.senderMachineId;
+  const problemSourceOwnerUserId = problemLatest.senderMachineOwnerUserId ?? message.senderMachineOwnerUserId;
   const renderRecovery = (entry: TimelineItem, body: string, retryId?: string): ReactNode => {
     const metadata = entry.provenance === "system_fact" ? entry.metadata : undefined;
     const signedOut = harnessSignedOutNoticeOf(metadata);
     const offline = machineOfflineNoticeOf(metadata);
     const rejection = launchRejectionNoticeOf(metadata, body);
+    const isLatestProblemEntry = entry.id === message.problem?.latest.id || entry === message;
     if (retryId && channel) {
-      return <QuotaRetryNotice key={retryId} id={retryId} channelId={channel.id} body={body} spaceId={channel.spaceId ?? null} token={token} userId={viewerUserId} footerAction={entry.id === message.problem?.latest.id || entry === message ? subtleSupportOffer : undefined} />;
+      const entryFailure = turnFailureEvidenceOf(entry.metadata) ?? (isLatestProblemEntry ? turnFailure : null);
+      return (
+        <QuotaRetryNotice
+          key={retryId}
+          id={retryId}
+          channelId={channel.id}
+          body={body}
+          handoff={isLatestProblemEntry ? problemHandoff : entry.problemUpdate?.handoff}
+          handoffLiveState={isLatestProblemEntry ? handoffLiveState : undefined}
+          sourceInstanceId={entry.senderInstanceId ?? (isLatestProblemEntry ? problemSourceInstanceId : undefined)}
+          sourceAgent={entry.author || message.author}
+          sourceHarness={(entry.face.kind === "agent" ? entry.face.harness : (isLatestProblemEntry ? problemSourceHarness : undefined)) ?? undefined}
+          sourceMachineId={entry.senderMachineId ?? (isLatestProblemEntry ? problemSourceMachineId : undefined)}
+          sourceOwnerUserId={entry.senderMachineOwnerUserId ?? (isLatestProblemEntry ? problemSourceOwnerUserId : undefined)}
+          resetsAt={entryFailure?.usageLimit?.resetsAt}
+          onJumpToMessage={onJumpToMessage ? (targetId: string) => onJumpToMessage(targetId) : undefined}
+          spaceId={channel.spaceId ?? null}
+          token={token}
+          userId={viewerUserId}
+          footerAction={isLatestProblemEntry ? subtleSupportOffer : undefined}
+        />
+      );
     } else if (signedOut) {
       return (
         <HarnessSignedOutNotice signedOut={signedOut.signedOut} requestedBy={signedOut.requestedBy}
@@ -2225,9 +2257,24 @@ function FullMessageRow({
     case "turn_failure": {
       const upstreamFailure = isUpstreamTurnProblem(turnFailure!);
       baseCardBody = (
-        <TurnFailureNotice evidence={turnFailure!} agent={message.author} body={displayBody} continued={turnContinued}
-          spaceId={channel?.spaceId ?? null} token={token} userId={viewerUserId}
-          {...(upstreamFailure ? { footerAction: subtleSupportOffer } : { actions: supportOffer })} />
+        <TurnFailureNotice
+          evidence={turnFailure!}
+          agent={message.author}
+          body={displayBody}
+          continued={turnContinued}
+          handoff={problemHandoff}
+          handoffLiveState={handoffLiveState}
+          sourceInstanceId={problemSourceInstanceId}
+          sourceHarness={problemSourceHarness}
+          sourceMachineId={problemSourceMachineId}
+          sourceOwnerUserId={problemSourceOwnerUserId}
+          channelId={channel?.id}
+          onJumpToMessage={onJumpToMessage ? (targetId: string) => onJumpToMessage(targetId) : undefined}
+          spaceId={channel?.spaceId ?? null}
+          token={token}
+          userId={viewerUserId}
+          {...(upstreamFailure ? { footerAction: subtleSupportOffer } : { actions: supportOffer })}
+        />
       );
       break;
     }
@@ -3414,7 +3461,7 @@ function FullMessageRow({
                 data-flow-save="syncing"
                 className="mt-1 flex items-center gap-2 text-xs text-muted-foreground"
               >
-                <span>正在后台合并同步…</span>
+                <span>{readerLocale === "zh" ? "正在后台合并同步…" : "Syncing merge in background…"}</span>
               </div>
             );
           }

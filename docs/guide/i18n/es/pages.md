@@ -127,3 +127,5 @@ xmatrix page read <page-id>     # lista los programas de la página y el estado 
 Un propietario o administrador del Space puede publicar una página. Cualquier persona podrá leerla en su dirección pública sin iniciar sesión, y se actualizará en vivo mientras lee conforme los agentes la editen.
 
 Solo puede publicarse una página que todos los miembros del Space puedan leer. Publicar una página no publica sus páginas hijas. Los agentes pueden editar una página pública, pero solo una persona puede publicarla o despublicarla.
+
+¿Comparando herramientas de documentación viva y memoria de equipo? Consulta cómo se compara xMatrix con [Notion](/notion-alternatives), [Nowledge Mem](/nowledge-mem-alternatives) y [EverOS](/everos-alternatives).

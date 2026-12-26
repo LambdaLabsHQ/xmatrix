@@ -1,4 +1,6 @@
+export * from "./ai-credit-ledger.js";
 export * from "./attention.js";
+export * from "./billing-proration.js";
 export * from "./block-session.js";
 export * from "./block-stream-lattice.js";
 export * from "./channel-about.js";
@@ -13,6 +15,7 @@ export * from "./desktop-updater.js";
 export * from "./document-flush.js";
 export * from "./document-work.js";
 export * from "./eval-trace-and-model.js";
+export * from "./free-allowance.js";
 export * from "./github-pr-fact.js";
 export * from "./live-block-draft.js";
 export * from "./memory-policies.js";

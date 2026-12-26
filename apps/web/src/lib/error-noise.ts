@@ -172,13 +172,53 @@ export function rejectionEventFacts(reason: unknown): Record<string, string | nu
   return facts;
 }
 
+const COMPONENT_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/u;
+const TRIVIAL_HTML_TAGS = new Set([
+  "a", "article", "aside", "button", "div", "footer", "form", "header",
+  "li", "main", "nav", "ol", "p", "section", "span", "table", "tbody", "td", "tr", "ul",
+]);
+
+/**
+ * Extracts a bounded, slash-delimited trail of React component names from an
+ * ErrorBoundary `componentStack` without URLs, paths, props, or user text.
+ */
+export function extractComponentTrail(componentStack?: string): string | undefined {
+  if (typeof componentStack !== "string" || !componentStack.trim()) return undefined;
+  const all: string[] = [];
+  const components: string[] = [];
+  for (const rawLine of componentStack.split("\n")) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const match = /^(?:at|in)\s+([A-Za-z0-9_.-]+)(?:\s|\(|$)/u.exec(line)
+      ?? /^([A-Za-z0-9_.-]+)@/u.exec(line);
+    const name = match?.[1];
+    if (!name || !COMPONENT_NAME.test(name)) continue;
+    all.push(name);
+    if (!TRIVIAL_HTML_TAGS.has(name)) components.push(name);
+  }
+  const source = components.length > 0 ? components : all;
+  if (source.length === 0) return undefined;
+  const kept: string[] = [];
+  let len = 0;
+  for (const name of source) {
+    if (kept.length >= 10) break;
+    const nextLen = len + (kept.length > 0 ? 1 : 0) + name.length;
+    if (nextLen > 192) break;
+    kept.push(name);
+    len = nextLen;
+  }
+  const trail = kept.join("/");
+  return trail && isDiagnosticId(trail) ? trail : undefined;
+}
+
 /**
  * Bounded facts for a React error boundary crash. Carries only boundary kind, digest presence/id, error
- * class, stack shape and redacted script location — never the error message.
+ * class, stack shape, sanitized component trail and redacted script location — never the error message.
  */
 export function screenFailureEventFacts(
   error: Error & { digest?: string },
   boundary: "route" | "global",
+  componentStack?: string,
 ): Record<string, string | number | boolean> {
   const facts = onErrorEventFacts({ error }, error);
   facts.boundary = boundary;
@@ -186,6 +226,8 @@ export function screenFailureEventFacts(
   if (typeof error.digest === "string" && isDiagnosticId(error.digest)) {
     facts.digest = error.digest;
   }
+  const componentTrail = extractComponentTrail(componentStack);
+  if (componentTrail) facts.componentTrail = componentTrail;
   attachErrorStackFacts(facts, error);
   return facts;
 }

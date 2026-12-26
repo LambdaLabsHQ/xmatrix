@@ -22,7 +22,7 @@ import {
   subjectMatchesRun,
   unzipSingleFile,
 } from "./ci-ledger.mjs";
-import { stampVersionText, versionedPaths } from "./version.mjs";
+import { fixtureRepository } from "./release-commit-test-fixture.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -92,32 +92,12 @@ test("the recorder reads every job page before a matrix can vouch", () => {
 });
 
 test("the key is the content tree, and a release commit reuses its source's", () => {
-  const root = mkdtempSync(path.join(os.tmpdir(), "xmatrix-ledger-key-"));
-  const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+  const { root, git, commit, stamp } = fixtureRepository();
   try {
-    git("init", "--quiet", "--initial-branch=main");
-    git("config", "user.email", "test@example.com");
-    git("config", "user.name", "Test");
-    git("config", "commit.gpgsign", "false");
-    for (const file of versionedPaths) {
-      mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
-      writeFileSync(path.join(root, file), readFileSync(path.join(repoRoot, file), "utf8"));
-    }
     writeFileSync(path.join(root, "a.ts"), "a\n");
     git("add", "--all");
     git("commit", "--quiet", "--message", "source");
     const source = git("rev-parse", "HEAD");
-    const commit = (message, edit) => {
-      edit();
-      git("commit", "--quiet", "--all", "--message", message);
-      return git("rev-parse", "HEAD");
-    };
-    const stamp = (version) => () => {
-      for (const file of versionedPaths) {
-        const target = path.join(root, file);
-        writeFileSync(target, stampVersionText(file, readFileSync(target, "utf8"), version));
-      }
-    };
     assert.equal(currentLedgerKey(source, root), git("rev-parse", `${source}^{tree}`));
     const release = commit("Release 99.0.0", stamp("99.0.0"));
     assert.equal(currentLedgerKey(release, root), currentLedgerKey(source, root));
@@ -322,8 +302,17 @@ test("CI selects a release ref only after verifying its stamp with triggering-re
 
 test("the recorder runs for every workflow whose runs it accepts", () => {
   const recorder = readFileSync(new URL("../.github/workflows/ci-ledger.yml", import.meta.url), "utf8");
-  const names = [...RECORDED_WORKFLOWS].map((file) =>
-    readFileSync(new URL(`../${file}`, import.meta.url), "utf8").match(/^name: (.+)$/mu)[1]);
+  const expectedWorkflows = [
+    ".github/workflows/ci.yml",
+    ".github/workflows/public-ci.yml",
+    ".github/workflows/production-release-request.yml",
+  ];
+  assert.deepEqual([...RECORDED_WORKFLOWS], expectedWorkflows);
+  const names = [
+    readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8"),
+    readFileSync(new URL("../.github/workflows/public-ci.yml", import.meta.url), "utf8"),
+    readFileSync(new URL("../.github/workflows/production-release-request.yml", import.meta.url), "utf8"),
+  ].map((text) => text.match(/^name: (.+)$/mu)[1]);
   assert.deepEqual(names, ["CI", "Public Snapshot CI", "Production Release Request"]);
   // The write-token workflow must not admit events its proof verifier rejects.
   assert.match(recorder, /github\.event\.workflow_run\.event == 'push' \|\| github\.event\.workflow_run\.event == 'pull_request'/u);

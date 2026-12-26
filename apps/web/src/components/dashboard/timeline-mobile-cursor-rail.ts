@@ -38,6 +38,7 @@ export function buildTimelineMobileCaretSignature(input: TimelineMobileCaretSign
 
 export interface TimelineMobileCursorRailInput extends TimelineMobileCaretSignatureInput {
   readonly viewerUserId?: string | null;
+  readonly locale?: "en" | "zh";
   readonly aboveOffscreenItems: readonly OffscreenActivityItem[];
   readonly belowOffscreenItems: readonly OffscreenActivityItem[];
   readonly mobileCaretPositions: ReadonlyMap<string, MeasuredMobileCaretPosition>;
@@ -62,6 +63,7 @@ export function buildTimelineMobileCursorRailItems(
   if (!input.enabled) return [];
   const {
     viewerUserId,
+    locale = "zh",
     aboveOffscreenItems,
     belowOffscreenItems,
     agentCursorsByBlock,
@@ -143,7 +145,7 @@ export function buildTimelineMobileCursorRailItems(
       color: placed.descriptor.color,
       active,
       waitingOnViewer,
-      statusText: placed.descriptor.verbText || formatWorkingCursorAction(placed.record, viewerUserId),
+      statusText: placed.descriptor.verbText || formatWorkingCursorAction(placed.record, viewerUserId, locale),
       blockId: placed.blockId ?? placed.record.blockId,
       direction: measured.direction,
       targetY: measured.targetY,
@@ -184,7 +186,7 @@ export function buildTimelineMobileCursorRailItems(
         face: entry.descriptor.face ?? resolveOffscreenActor(entry.record.actor).face,
         color: entry.descriptor.color,
         active,
-        statusText: entry.descriptor.verbText || formatWorkingCursorAction(entry.record, viewerUserId),
+        statusText: entry.descriptor.verbText || formatWorkingCursorAction(entry.record, viewerUserId, locale),
         blockId: entry.entryId ?? entry.threadId,
         direction: measured.direction,
         targetY: measured.targetY,
@@ -215,7 +217,7 @@ export function buildTimelineMobileCursorRailItems(
         face: resolved.face,
         color,
         active,
-        statusText: formatWorkingCursorAction(rec, viewerUserId),
+        statusText: formatWorkingCursorAction(rec, viewerUserId, locale),
         blockId: rec.blockId,
         direction: measured.direction,
         targetY: measured.targetY,
@@ -243,7 +245,9 @@ export function buildTimelineMobileCursorRailItems(
       face: presented.face,
       color: presented.color,
       active: true,
-      statusText: draft.mode === "edit" ? "正在改" : "正在写",
+      statusText: locale === "en"
+        ? (draft.mode === "edit" ? "Editing" : "Writing")
+        : (draft.mode === "edit" ? "正在改" : "正在写"),
       blockId: draft.blockId ?? draft.afterBlockId ?? draft.underBlockId ?? draft.draftId,
       direction: measured.direction,
       targetY: measured.targetY,
@@ -266,7 +270,7 @@ export function buildTimelineMobileCursorRailItems(
         face: selfFace,
         color: localCrdtUserColor,
         active: true,
-        statusText: "正在改",
+        statusText: locale === "en" ? "Editing" : "正在改",
         direction: selfMeasured.direction,
         targetY: selfMeasured.targetY,
         priority: 3,

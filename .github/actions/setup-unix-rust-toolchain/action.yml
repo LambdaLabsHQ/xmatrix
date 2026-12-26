@@ -9,10 +9,15 @@ inputs:
     description: Additional Rust target triples required by this job.
     required: false
     default: ""
+  cached-toolchain:
+    description: Pinned toolchain was restored from cache; skip rustup network sync and select it directly.
+    required: false
+    default: "false"
 runs:
   using: composite
   steps:
     - name: Install pinned Unix Rust toolchain
+      if: inputs.cached-toolchain != 'true'
       env:
         # rustup 1.29 downloads and unpacks concurrently by default. Keep
         # self-hosted Linux runners inside rustup's low-memory floor while
@@ -36,6 +41,9 @@ runs:
             export PATH="$candidate:$PATH"
           fi
         done
+        if [[ '${{ inputs.cached-toolchain }}' == 'true' ]]; then
+          rustup default 1.96.0 --force-non-host
+        fi
         rustc --version
         cargo --version
         rustc_verbose_version="$(rustc -vV)"

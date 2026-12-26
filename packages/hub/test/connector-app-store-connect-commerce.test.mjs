@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import * as db from "@xmatrix/db";
+import {
+  linkDatabaseFailures,
+} from "@xmatrix/db";
+const db = {
+  linkDatabaseFailures,
+};
 import { appStoreConnectEventCard } from "@xmatrix/protocol";
 import { sendErrorReports } from "@xmatrix/protocol/error-reporting";
 

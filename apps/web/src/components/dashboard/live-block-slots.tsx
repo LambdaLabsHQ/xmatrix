@@ -2,6 +2,7 @@
 
 import { memo } from "react";
 import type { FaceOf, LiveBlockDraftRecord } from "@xmatrix/protocol";
+import { useReaderLocale } from "@/lib/onboarding-locale";
 import { cn } from "@/lib/utils";
 import { DOCUMENT_BLOCK_ROW_PADDING_CLASS_NAME, MESSAGE_COLUMN_CLASS_NAME, MESSAGE_ROW_CLASS_NAME } from "./row-frames";
 import { RichMessageContent } from "./workspace-shell-rich-message";
@@ -24,6 +25,7 @@ export const RemoteLiveInsertBlock = memo(function RemoteLiveInsertBlock({
   readonly face: FaceOf;
   readonly compactLayout?: boolean;
 }) {
+  const locale = useReaderLocale();
   const hasSelection = typeof draft.selectionStart === "number"
     && typeof draft.selectionEnd === "number"
     && draft.selectionStart < draft.selectionEnd;
@@ -45,7 +47,7 @@ export const RemoteLiveInsertBlock = memo(function RemoteLiveInsertBlock({
             color,
             actorKind: "user",
             label,
-            statusText: "正在写",
+            statusText: locale === "zh" ? "正在写" : "Writing",
             face,
             live: true,
             typing: draft.body.length > 0,

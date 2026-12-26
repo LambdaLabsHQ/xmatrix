@@ -451,6 +451,40 @@ test("ChannelBlockYjsSession buffers IME updates, defers inbound AI sync, guards
     }
   }
 
+  // 3b) Offline + IME edits before reconnect must sync via SyncStep2 with zero premature update frames and zero pendingStructs
+  {
+    const sDoc = makeServerDoc("有病啊，从来都不需要");
+    const { session, sockets } = makeReconnectSession("ep-gap-free", 1);
+    try {
+      session.start();
+      await flushMicrotasks();
+      sockets[0].open();
+      sendNotice(sockets[0], { type: "session", channelId: "ch-1", blockId: "ep-gap-free", canEdit: true, entityVersion: 1, crdtEpoch: "ep-gap" });
+      exchangeSync(sockets[0], sDoc);
+      // Disconnect and type twice: first outside IME, second during IME composition.
+      sockets[0].close(1013);
+      editText(session, (t) => t.insert(t.length, "s"));
+      session.setComposing(true);
+      editText(session, (t) => t.insert(t.length, "ho"));
+      session.setComposing(false);
+      await flushMicrotasks(650);
+      sockets[1].open();
+      sendNotice(sockets[1], { type: "session", channelId: "ch-1", blockId: "ep-gap-free", canEdit: true, entityVersion: 1, crdtEpoch: "ep-gap" });
+      // Before SyncStep1/SyncStep2 exchange, client must NOT send raw incremental messageYjsUpdate frames.
+      const prematureUpdates = sockets[1].sent.filter((frame) => {
+        const d = decoding.createDecoder(frame);
+        return decoding.readVarUint(d) === CHANNEL_BLOCK_YJS_MSG_SYNC && decoding.readVarUint(d) === syncProtocol.messageYjsUpdate;
+      });
+      assert.equal(prematureUpdates.length, 0);
+      exchangeSync(sockets[1], sDoc);
+      assert.equal(Boolean(sDoc.store.pendingStructs || sDoc.store.pendingDs), false);
+      assert.equal(fragMd(sDoc.getXmlFragment(CHANNEL_BLOCK_YJS_FRAGMENT)), "有病啊，从来都不需要sho");
+    } finally {
+      session.destroy({ drainFlush: false });
+      sDoc.destroy();
+    }
+  }
+
   // 4) flushDelete (closed/error/drop) + persistent listener survival across park()
   for (const mode of ["closed", "error", "drop"]) {
     const { serverDoc, socket, session } = await openSyncedBlock(`del-${mode}`, "Body");
@@ -1085,17 +1119,24 @@ test("slow-network background CRDT auto-merge preserves window across appends, r
   let ticketCalls = 0;
   const sock1 = createFakeWebSocket();
   const sock2 = createFakeWebSocket();
+  const sock3 = createFakeWebSocket();
   const server = makeWindowDoc(["a"]);
-  const acquire = documentViewFactory(async () => (++ticketCalls === 1
-    ? baseTicket
-    : makeDocTicket("ch-slow", [...baseBlocks, { blockId: "b-new", entityVersion: 1, editable: true }], 11)));
+  const acquire = documentViewFactory(async () => {
+    ticketCalls += 1;
+    if (ticketCalls === 1) return baseTicket;
+    if (ticketCalls === 2) return makeDocTicket("ch-slow", [...baseBlocks, { blockId: "b-new", entityVersion: 1, editable: true }], 11);
+    return makeDocTicket("ch-slow", baseBlocks, 16);
+  });
   let socketIndex = 0;
   const view = acquire({
     channelId: "ch-slow",
     blockId: "a",
     token: "tok",
     user: ALICE,
-    createSocket: () => (++socketIndex === 1 ? sock1 : sock2),
+    createSocket: () => {
+      socketIndex += 1;
+      return socketIndex === 1 ? sock1 : socketIndex === 2 ? sock2 : sock3;
+    },
   });
   const evs = [];
   view.onPersistent((e) => evs.push(e));
@@ -1134,6 +1175,69 @@ test("slow-network background CRDT auto-merge preserves window across appends, r
     assert.equal(evs.some((e) => e.type === "error"), false);
     sendNotice(sock2, docCommit("ed-1", baseBlocks, [{ blockId: "a", body: "a", entityVersion: 2 }], 13, { channelId: "ch-slow" }));
     assert.equal(evs.some((e) => e.type === "flush_confirmed"), true);
+
+    // 2b) Incremental external_sync adding an Agent block and removing another keeps active editor synced without fallback.
+    const fragBefore = view.fragment;
+    const svBefore = Y.encodeStateVector(server);
+    server.transact(() => {
+      const root = server.getXmlFragment("prosemirror");
+      const added = new Y.XmlElement("section");
+      added.setAttribute("blockId", "agent-reply");
+      root.insert(root.length, [added]);
+      const addedDoc = new Y.XmlElement("doc");
+      added.insert(0, [addedDoc]);
+      prosemirrorToYXmlFragment(markdownToPageDoc("Agent reply"), addedDoc);
+    });
+    sock2.receiveBinary(encodePageSync((enc) => syncProtocol.writeUpdate(enc, Y.encodeStateAsUpdate(server, svBefore))));
+    sendNotice(sock2, {
+      type: "external_sync",
+      channelId: "ch-slow",
+      contentRevision: 14,
+      blocks: [...baseBlocks, { blockId: "agent-reply", entityVersion: 1, editable: true }],
+      authorLabel: "antigravity:2",
+      hadConflict: false,
+    });
+    assert.equal(view.synced, true);
+    assert.equal(view.fragment, fragBefore);
+    assert.equal(evs.some((e) => e.type === "fallback" || e.type === "closed"), false);
+    // Newly synced section is immediately acquirable on the same window socket without reconnecting.
+    const addedView = acquire({
+      channelId: "ch-slow",
+      blockId: "agent-reply",
+      token: "tok",
+      user: ALICE,
+      createSocket: () => { throw new Error("should reuse live window socket"); },
+    });
+    const addedEvents = [];
+    addedView.onPersistent((e) => addedEvents.push(e));
+    addedView.start();
+    assert.equal(addedView.synced, true);
+    assert.equal(fragMd(addedView.fragment), "Agent reply");
+    const addedFragBefore = addedView.fragment;
+    // Reordering blocks via external_sync preserves both active sections' Yjs identities with zero fallback.
+    sendNotice(sock2, {
+      type: "external_sync",
+      channelId: "ch-slow",
+      contentRevision: 15,
+      blocks: [{ blockId: "agent-reply", entityVersion: 1, editable: true }, ...baseBlocks],
+      authorLabel: "antigravity:2",
+      hadConflict: false,
+    });
+    assert.equal(view.synced, true);
+    assert.equal(addedView.synced, true);
+    assert.equal(view.fragment, fragBefore);
+    assert.equal(addedView.fragment, addedFragBefore);
+    // Reconnecting when agent-reply disappears invalidates only addedView and keeps sibling view live.
+    sock2.close(1013);
+    await flushMicrotasks(700);
+    assert.equal(addedEvents.some((e) => e.type === "fallback"), true);
+    assert.equal(evs.some((e) => e.type === "fallback" || e.type === "closed"), false);
+    sock3.open();
+    sendNotice(sock3, { ...baseTicket, contentRevision: 16, type: "session", crdtEpoch: "e1" });
+    exchangeSync(sock3, server);
+    assert.equal(view.synced, true);
+    assert.equal(view.fragment, fragBefore);
+    addedView.destroy();
   } finally {
     view.destroy();
     server.destroy();
@@ -1173,4 +1277,50 @@ test("slow-network background CRDT auto-merge preserves window across appends, r
     steps.slice(1).map((s) => [s.action, s.change.messageId]),
     [["acknowledge", "m-same"], ["acknowledge", "m-recalled"]],
   );
+
+  // 4) Reconnect SYNC frame arriving before session notice is buffered & replayed after epoch check,
+  // and IME-deferred SyncStep1 reply sends minimal delta against server state vector on settle.
+  {
+    const ticket = makeDocTicket("ch-epoch-buf", [{ blockId: "a", entityVersion: 1, editable: true }], 20);
+    const sock1 = createFakeWebSocket();
+    const sock2 = createFakeWebSocket();
+    const server = makeWindowDoc(["a"]);
+    let sockIdx = 0;
+    const acquire = documentViewFactory(async () => ticket);
+    const view = acquire({
+      channelId: "ch-epoch-buf",
+      blockId: "a",
+      token: "tok",
+      user: ALICE,
+      createSocket: () => (++sockIdx === 1 ? sock1 : sock2),
+    });
+    try {
+      view.start();
+      await flushMicrotasks();
+      sock1.open();
+      sendNotice(sock1, { ...ticket, type: "session", crdtEpoch: "ep-1" });
+      exchangeSync(sock1, server);
+      assert.equal(view.synced, true);
+
+      // Disconnect, edit locally while composing, then reconnect where SyncStep1 arrives BEFORE session notice.
+      sock1.close(1013);
+      await flushMicrotasks(700);
+      view.bindComposingGate(() => true);
+      prosemirrorToYXmlFragment(markdownToPageDoc("半截输入"), view.fragment);
+      sock2.open();
+      const serverStep1 = encodePageSync((enc) => syncProtocol.writeSyncStep1(enc, server));
+      sock2.receiveBinary(serverStep1);
+      sendNotice(sock2, { ...ticket, type: "session", crdtEpoch: "ep-1" });
+      exchangeSync(sock2, server);
+      assert.equal(view.synced, true);
+      // While composing, local update is still deferred; releasing composition flushes minimal diff and merges into server.
+      view.bindComposingGate(null);
+      exchangeSync(sock2, server);
+      const serverSecA = server.getXmlFragment("prosemirror").get(0).get(0);
+      assert.equal(fragMd(serverSecA), "半截输入");
+    } finally {
+      view.destroy();
+      server.destroy();
+    }
+  }
 });

@@ -3,7 +3,18 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
-import * as db from "@xmatrix/db";
+import {
+  DatabaseCircuitOpenError,
+  capacityRejectedAtStart,
+  databaseReplayExhausted,
+  lostBeforeCommit,
+} from "@xmatrix/db";
+const db = {
+  DatabaseCircuitOpenError,
+  capacityRejectedAtStart,
+  databaseReplayExhausted,
+  lostBeforeCommit,
+};
 import { genericConnectorEventCard, lowercaseHex, parseGmailWatchConfig, sha256Hex } from "@xmatrix/protocol";
 import { sendErrorReports } from "@xmatrix/protocol/error-reporting";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";

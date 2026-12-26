@@ -52,7 +52,7 @@ The words after the target select which kinds of event to post. Without them the
 
 GitHub's kinds are `issues`, `pulls`, `comments`, `reviews`, `commits`, `checks`, `status`, `releases` and `code-scanning`. `except:LOGIN` leaves out one GitHub account's activity: issues and pull requests it opened, and other events it caused. `@github:subscribe:acme/web issues pulls except:octocat` posts everyone else's issues and pull requests; `@github:unsubscribe:acme/web except:octocat` takes the exception back. A pull request an agent opens is subscribed to the agent's conversation automatically, so its CI result, reviews and merge arrive where the work was asked for.
 
-An event can also start an agent: a [program](programs.md#events-from-connected-apps) on a page waits on it.
+An event can also start an agent: an [event-driven Norn program](programs.md#events-from-connected-apps) on a page waits on it.
 
 ## GitHub
 
@@ -95,7 +95,7 @@ Each app's actions are listed in its panel under **Apps** and in the composer. T
 | Stripe | `stripe` | Failed payments, disputes, and subscription changes. Connect with Stripe, or every event of an object from a webhook you create | `accounts`, `api_schema`, `api_read` (read only) |
 | Google Docs, Drive & Sheets | `google` | | `read_doc`, `create_doc`, `append_doc`, `read_sheet`, `update_sheet`, `create_sheet`, `list_files`, `mcp_tools`, `mcp_read`, `mcp_write` |
 | Google Search Console | `googlesearchconsole` | | `api_schema`, `list_sites`, `query`, `inspect_url`, `submit_sitemap`, `api_read`, `api_plan`, `api_write` |
-| Google Calendar | `googlecalendar` | | `list_calendars`, `list_events`, `get_event`, `freebusy`, `create_event`, `update_event`, `delete_event`, `mcp_tools`, `mcp_read`, `mcp_write` (writes ask by default; [guide](https://github.com/LambdaLabsHQ/xmatrix/blob/HEAD/docs/connectors/google-calendar.md)) |
+| Google Calendar | `googlecalendar` | | `list_calendars`, `list_events`, `get_event`, `freebusy`, `create_event`, `update_event`, `delete_event`, `mcp_tools`, `mcp_read`, `mcp_write` (writes ask by default; [Google Calendar connector guide](https://github.com/LambdaLabsHQ/xmatrix/blob/HEAD/docs/connectors/google-calendar.md)) |
 | Google Analytics | `googleanalytics` | | `list_properties`, `report`, `api_schema`, `api_read` |
 | Google Ads | `googleads` | | `list_accounts`, `read_account`, `query`, `validate_mutations`; `mutate`, `set_campaign_status` (ask by default) |
 | Google Play Console | `googleplay` | | `list_apps`, `tracks`, `release`, `base_plans`, `base_plan`, `one_time_product`, `vitals`, `error_issues`, `anomalies`, `reviews`, `voided_purchases`, `store_reports`, `api_operations`, `api_schema`, `api_read`, `api_plan`, `api_write`, `api_upload` |
@@ -188,7 +188,7 @@ With App Store Connect connected, an agent can take a build from upload to the s
 @appstoreconnect:release:com.example.app 1.2.0
 ```
 
-- `subscribe` registers the app's webhook at Apple for you. The conversation then hears when a build finishes processing and each time the version changes state: waiting for review, in review, rejected, approved, live. A [program](programs.md#events-from-connected-apps) can wait on these events to have an agent pick up a rejection.
+- `subscribe` registers the app's webhook at Apple for you. The conversation then hears when a build finishes processing and each time the version changes state: waiting for review, in review, rejected, approved, live. A [Norn event program](programs.md#events-from-connected-apps) can wait on these events to have an agent pick up a rejection.
 - `create_version` creates the next version with manual release; add `release=after_approval` to let Apple publish it as soon as it is approved. App Review contact and sign-in details carry over from the previous version without appearing in the conversation.
 - `set_build` takes the build number you uploaded, once Apple has processed it. The agent that built the app can upload it without any Apple key on its machine: see [Uploading files](#uploading-files) below.
 - `submit` sends the version to App Review. If Apple refuses because the listing is incomplete, the receipt says what is missing.
@@ -337,3 +337,5 @@ conversation: reads are available in all three modes, Ask stages each change,
 and Read and write runs changes directly. There are no Channel rules or
 per-action settings. Calendar defaults to Read and write; Gmail, Google Ads,
 X and Linear default to Ask first. GitHub supports Read only or Read and write.
+
+Comparing issue-tracker and chat-bridge agent setups? See how xMatrix compares to [Linear Agents](/linear-alternatives) and [Slack Code](/slack-code-alternatives).

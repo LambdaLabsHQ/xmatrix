@@ -9,6 +9,7 @@ import {
   type MobileDockShellKind,
 } from "@xmatrix/core-mbt";
 import { getDesktopBridge, type DesktopBridge } from "@/lib/desktop/bridge";
+import { MOBILE_WARMUP_TAIL_HISTORY_LIMIT, WARMUP_TAIL_HISTORY_LIMIT } from "./workspace-shell-constants";
 
 /**
  * Classifies the host shell for mobile tab dock ownership:
@@ -120,10 +121,18 @@ export function resolveChannelWarmupBudget(limits: ChannelWarmupBudget): Channel
     return {
       maxChannels: Math.min(16, limits.maxChannels),
       batchSize: Math.min(16, limits.batchSize),
-      limit: Math.min(20, limits.limit),
+      limit: Math.min(MOBILE_WARMUP_TAIL_HISTORY_LIMIT, limits.limit),
     };
   }
   return { ...limits, batchSize: Math.min(8, limits.batchSize) };
+}
+
+/**
+ * Single authoritative fold-aware visible-row target matching the active
+ * device's `/tails` warmup row budget (20 on mobile, 25 on desktop).
+ */
+export function openingTailRowTarget(): number {
+  return isMobilePowerClient() ? MOBILE_WARMUP_TAIL_HISTORY_LIMIT : WARMUP_TAIL_HISTORY_LIMIT;
 }
 
 /**

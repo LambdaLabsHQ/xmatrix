@@ -10,7 +10,8 @@ import {
   renderLaunchContext,
   renderLinkedPages,
 } from "../src/agent-launch-context.ts";
-import { recordRepeatedAgentProblem, updateAgentProblem } from "../src/agent-problem-notice.ts";
+import { recordProblemHandoffForInstance, recordRepeatedAgentProblem, updateAgentProblem } from "../src/agent-problem-notice.ts";
+import { classifyUsageLimitHandoffOutcome } from "../src/runtime-transport/postgres-agent-instance-port.ts";
 import { signedOutTurn } from "../src/agent-signed-out-turn.ts";
 import { machineRunFailureNoticeCommand, signedOutStartNoticeCommand } from "../src/machine-run-failure-notice.ts";
 import { appendNoticeWithReplyFallback, stalledTurnNotice } from "../src/runtime-transport/agent-stalled-turn-notice.ts";
@@ -77,6 +78,25 @@ test("launch context rendering, pagination, linked pages, peer hints, watermarks
 
   const wmCtx = await readLaunchContext({ channelId: "c1", readAt: READ_AT, startedForId: "xmatrix-summon:m1", history: async () => ({ messages: [msg("m1", 1, "D", "draft", { entityVersion: 1 }), msg("m2", 2, "D", "rev", { entityVersion: 3, editedAt: READ_AT }), msg("xmatrix-summon:m1", 3, "x", "@ag", { from: { kind: "system", label: "x" } })], hasMore: false, contentRevision: 5 }), about: async () => null });
   assert.deepEqual([wmCtx.throughSequence, wmCtx.contentRevision, wmCtx.snapshotFromSequence, wmCtx.editedVersions], [3, 5, 1, { m2: 3 }]);
+  assert.match(wmCtx.startedForPrompt, /from D \[user\]:draft[\s\S]*under:xmatrix-summon:m1/);
+  assert.ok(!wmCtx.text.includes("[messageId=m1]"));
+
+  // First-message auto-summon carries the Flow's actual body & attachments directly into turn 1 (without edit-diff wording or duplicate history).
+  const firstWithShot = msg("m1", 1, "Daniel", "summary missing", {
+    entityVersion: 2, editedAt: READ_AT,
+    attachments: [{ id: "att-1", kind: "image", name: "shot.png", mimeType: "image/png", size: 123 }],
+  });
+  const firstSummon = msg("xmatrix-summon:m1", 2, "Daniel", "@opencode machine:test-box", { afterMessageId: "m1" });
+  const summonCtx = renderLaunchContext({ channelId: "c1", complete: true, readAt: READ_AT, startedForId: "xmatrix-summon:m1", messages: [firstWithShot, firstSummon] });
+  assert.equal(summonCtx.text, undefined);
+  assert.deepEqual(summonCtx.editedVersions, { m1: 2 });
+  assert.equal(summonCtx.startedFor.body, "@opencode machine:test-box");
+  assert.deepEqual(summonCtx.startedFor.attachments, [{ id: "att-1", kind: "image", name: "shot.png", mimeType: "image/png", size: 123, channelId: "c1", messageId: "m1" }]);
+  assert.match(summonCtx.startedForPrompt, /from Daniel \[user\]:summary missing[\s\S]*Attachments:\n- image shot\.png[\s\S]*under:xmatrix-summon:m1/);
+  assert.doesNotMatch(summonCtx.startedForPrompt, /changed v2/);
+  const recalledSummonCtx = renderLaunchContext({ channelId: "c1", complete: true, readAt: READ_AT, startedForId: "xmatrix-summon:m1", messages: [{ ...firstWithShot, recalledAt: READ_AT }, firstSummon] });
+  assert.equal(recalledSummonCtx.startedFor.attachments, undefined);
+  assert.match(recalledSummonCtx.startedForPrompt, /@opencode machine:test-box/);
 
   const early = msg("early", 1, "Ana", "Changed", { entityVersion: 3, parentMessageId: "root" });
   const restartCtx = await readLaunchContext({ channelId: "c1", startedForId: "early", readAt: READ_AT, history: async () => ({ messages: [msg("later", 320, "Bob", "X".repeat(200_000))], hasMore: true }), about: async () => null, documentWindow: async () => [early, msg("adj", 2, "Bo", "Existing")] });
@@ -122,6 +142,54 @@ test("repeated problem notices, turn-failure notices, signed-out turns, and stal
   assert.deepEqual([await pf.attach("a".repeat(64)), await pf.attach("b".repeat(64))], [true, false]);
   assert.deepEqual(mergeCommandResults(pf.pushes.at(-1), pf.pushes[0]), pf.anchor.commandResult);
   assert.equal(await pf.repeat(turnCmd("four", { detail: "Different" })), false);
+
+  // Problem handoff transitions: handing_off -> idempotent -> handed_off, non-regressing, and manual instance lookup.
+  const usageCmd = agentTurnFailureAppendCommand({
+    ...fBase,
+    detail: "Individual quota reached",
+    reason: "usage_limited",
+    resetsAt: "2026-12-27T00:00:00Z",
+    noticeId: "quota-1",
+  }).payload;
+  const hf = mkProbFixture(usageCmd);
+  const hSrc = { channelId: "channel", messageId: usageCmd.messageId };
+  const handing = { status: "handing_off", mode: "auto", source: "@antigravity:1", at: "2026-12-24T16:00:00Z" };
+  const handed = {
+    status: "handed_off",
+    mode: "auto",
+    source: "@antigravity:1",
+    successorName: "Codex",
+    successorHarness: "codex",
+    successorInstanceId: "channel:2",
+    successorMachine: "Workstation",
+    at: "2026-12-24T16:00:04Z",
+  };
+  assert.equal(await updateAgentProblem({}, hSrc, { handoff: handing }, hf.deps), true);
+  assert.equal(await updateAgentProblem({}, hSrc, { handoff: handing }, hf.deps), true);
+  assert.equal(hf.pushes.length, 1);
+  assert.equal(await updateAgentProblem({}, hSrc, { handoff: handed }, hf.deps), true);
+  assert.equal(hf.anchor.commandResult.problem.handoff.successorName, "Codex");
+  // Stale handing_off or replay failed never downgrades handed_off.
+  assert.equal(await updateAgentProblem({}, hSrc, { handoff: handing }, hf.deps), true);
+  assert.equal(await updateAgentProblem({}, hSrc, { handoff: { status: "failed", mode: "auto", source: "@antigravity:1", reasonCode: "lifecycle_source_not_found", at: "2026-12-24T16:00:09Z" } }, hf.deps), true);
+  assert.equal(hf.anchor.commandResult.problem.handoff.status, "handed_off");
+  // Outcome classifier: 200 ok without handoff entry is noop; expected refusal codes warn instead of error.
+  assert.equal(classifyUsageLimitHandoffOutcome({ status: 200, body: { ok: true, applied: [{ kind: "handoff", target: "antigravity:160", status: "queued", detail: "Codex" }] } }).kind, "handed_off");
+  assert.equal(classifyUsageLimitHandoffOutcome({ status: 200, body: { ok: true, applied: [] } }).kind, "noop");
+  assert.deepEqual(classifyUsageLimitHandoffOutcome({ status: 200, body: { ok: false, applied: [{ kind: "handoff", target: "antigravity:160", status: "error", code: "handoff_source_stop_unavailable" }] } }), { kind: "failed", code: "handoff_source_stop_unavailable", expectedRefusal: true });
+  assert.deepEqual(classifyUsageLimitHandoffOutcome({ status: 200, body: { ok: false, applied: [{ kind: "handoff", target: "antigravity:160", status: "error", code: "lifecycle_source_not_found" }] } }), { kind: "failed", code: "lifecycle_source_not_found", expectedRefusal: true });
+  assert.deepEqual(classifyUsageLimitHandoffOutcome({ status: 200, body: { ok: false, applied: [{ kind: "handoff", target: "antigravity:160", status: "error", code: "registration_machine_unavailable" }] } }), { kind: "failed", code: "registration_machine_unavailable", expectedRefusal: true });
+  assert.deepEqual(classifyUsageLimitHandoffOutcome({ status: 403, body: { ok: false, applied: [], code: "channel_write_forbidden" } }), { kind: "failed", code: "channel_write_forbidden", expectedRefusal: false });
+  // Manual handoff via recordProblemHandoffForInstance updates open usage_limited card in place.
+  const hfManual = mkProbFixture(usageCmd);
+  assert.equal(await recordProblemHandoffForInstance({}, {
+    channelId: "channel",
+    actorUserId: "owner",
+    sourceInstanceId: "instance-1",
+    handoff: { ...handed, mode: "manual" },
+  }, hfManual.deps), true);
+  assert.equal(hfManual.anchor.commandResult.problem.handoff.mode, "manual");
+  assert.equal(hfManual.anchor.commandResult.problem.handoff.successorInstanceId, "channel:2");
 
   const startCmd = (runId) => machineRunFailureNoticeCommand({ ...fBase, runId, detail: "wrapper_startup_failed" });
   const mf = mkProbFixture(await startCmd("instance-1#1"));

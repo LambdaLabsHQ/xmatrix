@@ -2,7 +2,8 @@
 import { evaluateHubSuiteGuardrails, loadCiBudgets } from "../../../scripts/ci-budget.mjs";
 import { positiveIntegerFlag as sharedPositiveIntegerFlag } from "../../../scripts/test-telemetry/cli-flags.mjs";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
@@ -168,9 +169,18 @@ if (!includeCampaign && HUB_SUITE_DEFAULT_EXCLUDES.length > 0) {
 }
 const artifactDirectory = path.join(repositoryDir, "artifacts", "test-telemetry");
 const generatedHistoryFile = path.join(artifactDirectory, "hub-timing-history.json");
+const rawContentCacheDir = process.env.XMATRIX_TEST_CONTENT_CACHE_DIR?.trim() || "";
+const resolvedContentCacheDir = rawContentCacheDir.startsWith("~/")
+  ? path.join(os.homedir(), rawContentCacheDir.slice(2))
+  : rawContentCacheDir;
+const cachedHistoryFile = resolvedContentCacheDir
+  ? path.join(resolvedContentCacheDir, "hub-timing-history.json")
+  : "";
 const historyFile = existsSync(generatedHistoryFile)
   ? generatedHistoryFile
-  : path.join(testDir, "timing-history.json");
+  : cachedHistoryFile && existsSync(cachedHistoryFile)
+    ? cachedHistoryFile
+    : path.join(testDir, "timing-history.json");
 const requestedFileArgs = process.argv
   .slice(2)
   .filter((argument) => argument !== "--" && !argument.startsWith("--"));
@@ -238,7 +248,13 @@ const prebundle = needsWorkerdPrebundle || needsInprocPrebundle || needsSourcePr
       includeInproc: needsInprocPrebundle,
     })
   : null;
-const prebundleEnv = prebundle?.env ?? {};
+const ownedCompileCacheDir = !process.env.NODE_COMPILE_CACHE?.trim() && !process.env.NODE_V8_COVERAGE
+  ? mkdtempSync(path.join(os.tmpdir(), "xmatrix-hub-compile-cache-"))
+  : "";
+const prebundleEnv = {
+  ...(ownedCompileCacheDir ? { NODE_COMPILE_CACHE: ownedCompileCacheDir } : {}),
+  ...prebundle?.env,
+};
 const hasPretranspiledSources = Boolean(
   prebundleEnv.XMATRIX_HUB_PRETRANSPILED_SRC || process.env.XMATRIX_HUB_PRETRANSPILED_SRC,
 );
@@ -497,11 +513,14 @@ function buildHubPoolTasks(files, workerFloor, history) {
   }
   const pgBatches = [];
   if (pgBatched.length > 0) {
-    // Finer PG batching (up to 5 batches for 16+ files, 4 otherwise) keeps each
-    // PG batch around ~10-12s instead of ~21s so no coarse PG batch sits alone
-    // at workers=1..2 at the end of the suite.
-    const batchCount = Math.max(1, Math.min(pgBatched.length, pgBatched.length >= 16 ? 5 : 4));
-    const bins = packBatchesByWeight(pgBatched, batchCount, (file) => knownDuration(file, 1_800));
+    // Balance PG batch count against cold Node+ESM+PG-pool boot cost (~8-10s
+    // per worker on 4-vCPU runners): keep light subsets in 2 lanes and full
+    // runs in 4 lanes (+ pg-error-batch) so we avoid redundant cold boots while
+    // keeping every PG batch shorter than the 30s http-inproc/e2e-shared lanes.
+    const totalPgWeightMs = pgBatched.reduce((sum, file) => sum + knownDuration(file, 1_800), 0);
+    const maxPgBatches = totalPgWeightMs <= 20_000 ? 2 : 4;
+    const batchCount = Math.max(1, Math.min(pgBatched.length, maxPgBatches));
+    const bins = packBatchesByWeight(pgBatched, batchCount, (file) => 400 + knownDuration(file, 1_800));
     bins.forEach((bin, index) => {
       pgBatches.push({
         kind: "pg-batch",
@@ -519,30 +538,53 @@ function buildHubPoolTasks(files, workerFloor, history) {
       kind: "pg-batch",
       label: `pg-error-batch (${pgErrorBatched.length} files)`,
       files: pgErrorBatched,
-      estimatedMs: 3_000 + pgErrorBatched.reduce((sum, file) => sum + knownDuration(file, 3_000), 0),
+      // Match `pg-batch` boot cost (Node + pretranspiled ESM graph + PG pool)
+      // so `pg-error-batch` (~14-16s) launches in Wave 2 instead of tailing
+      // alone at workers=1..2.
+      estimatedMs: 8_000 + pgErrorBatched.reduce((sum, file) => sum + knownDuration(file, 3_000), 0),
     });
   }
   const errorReportingBatches = [];
   if (errorReportingBatched.length > 0) {
-    errorReportingBatches.push({
-      kind: "pure-batch",
-      label: `error-reporting-batch (${errorReportingBatched.length} files)`,
-      files: errorReportingBatched,
-      estimatedMs: 5_000 + errorReportingBatched.reduce((sum, file) => sum + knownDuration(file, 500), 0),
+    // Only split captureErrorReports files into 2 batches when enough real test
+    // weight exists to beat an extra ~11s cold Hub ESM graph boot (13 files take
+    // ~2.5s of actual tests, so splitting them paid two ~12.5s lanes on CI).
+    const totalErrorWeightMs = errorReportingBatched.reduce((sum, file) => sum + knownDuration(file, 500), 0);
+    const maxErrorBatches = errorReportingBatched.length >= 16 && totalErrorWeightMs >= 20_000 ? 2 : 1;
+    const batchCount = Math.max(1, Math.min(errorReportingBatched.length, maxErrorBatches));
+    const bins = packBatchesByWeight(errorReportingBatched, batchCount, (file) => knownDuration(file, 500));
+    bins.forEach((bin, index) => {
+      errorReportingBatches.push({
+        kind: "pure-batch",
+        label: batchCount > 1
+          ? `error-reporting-batch#${index + 1} (${bin.files.length} files)`
+          : `error-reporting-batch (${bin.files.length} files)`,
+        files: bin.files,
+        estimatedMs: 11_000 + bin.weight,
+      });
     });
   }
   const pureBatches = [];
   if (pure.length > 0) {
-    // Consolidate 400 pure files into 3 balanced in-process lanes to avoid
-    // repeating 4+ full ESM module graph loads on CPU-saturated 4-vCPU VMs.
-    const batchCount = Math.max(1, Math.min(pure.length, 3));
-    const bins = packBatchesByWeight(pure, batchCount, (file) => knownDuration(file, 150));
+    // Avoid paying 3x ~12-14s cold Hub ESM graph boots on 4-vCPU VMs: small
+    // cache-miss subsets run in 1 lane, standard (~98-file) runs pack into 2
+    // balanced Wave-1 lanes even when contended CI timing history inflates
+    // per-file weights above 55s (freeing a Wave-2 slot so `pg-error-batch`
+    // does not spill into Wave 3), and only much larger suites fan out to 3.
+    const totalPureWeightMs = pure.reduce((sum, file) => sum + knownDuration(file, 150), 0);
+    const maxPureBatches = pure.length <= 15 && totalPureWeightMs <= 12_000
+      ? 1
+      : pure.length <= 115 && totalPureWeightMs <= 110_000
+        ? 2
+        : 3;
+    const batchCount = Math.max(1, Math.min(pure.length, maxPureBatches));
+    const bins = packBatchesByWeight(pure, batchCount, (file) => 200 + knownDuration(file, 150));
     bins.forEach((bin, index) => {
       pureBatches.push({
         kind: "pure-batch",
         label: `pure-batch#${index + 1} (${bin.files.length} files)`,
         files: bin.files,
-        // Account for 140-file ESM graph import cost on 4-vCPU runners so
+        // Account for Hub/DB/Protocol ESM graph import cost on 4-vCPU runners so
         // pure batches start at t=0 alongside http-inproc#1 and e2e-shared#1.
         estimatedMs: 14_000 + bin.weight,
       });
@@ -582,6 +624,7 @@ function buildHubPoolTasks(files, workerFloor, history) {
     pgBatchFileCount: pgBatched.length + pgErrorBatched.length,
     pgBatchCount: pgBatches.length,
     errorReportingFileCount: errorReportingBatched.length,
+    errorReportingBatchCount: errorReportingBatches.length,
     processBatchFileCount: processBatched.length,
     processBatchCount: processBatches.length,
     pureCount: pure.length,
@@ -623,6 +666,16 @@ function finish(results) {
   const evidence = telemetry.finish();
   console.log(`[hub-tests] telemetry: ${path.relative(repositoryDir, evidence.artifactFile)} sha256=${evidence.artifactSha256}`);
   console.log(`[hub-tests] next timing history: ${path.relative(repositoryDir, evidence.historyFile)} sha256=${evidence.historySha256}`);
+  if (cachedHistoryFile && !shard && existsSync(evidence.historyFile)) {
+    try {
+      mkdirSync(path.dirname(cachedHistoryFile), { recursive: true });
+      const tmpHistory = `${cachedHistoryFile}.${process.pid}.tmp`;
+      copyFileSync(evidence.historyFile, tmpHistory);
+      renameSync(tmpHistory, cachedHistoryFile);
+    } catch {
+      // Best-effort mirror into test-pass-cache; never fail a passing run.
+    }
+  }
   try {
     const budgets = loadCiBudgets();
     const guardrails = evaluateHubSuiteGuardrails(
@@ -657,7 +710,7 @@ const scheduledFiles = telemetry.orderFiles(filesToRun);
 const poolPlan = buildHubPoolTasks(scheduledFiles, resourcePlan.concurrency, timingHistory);
 console.log(
   `[hub-tests] schedule: longest-first adaptive pool, workers=${resourcePlan.concurrency}..${resourcePlan.maxConcurrency}, `
-  + `files=${scheduledFiles.length} (${poolPlan.isolatedCount} isolated + ${poolPlan.inProcessE2eFileCount} http-inproc in ${poolPlan.inProcessE2eBatchCount} batches + ${poolPlan.e2eSharedFileCount} shared-e2e in ${poolPlan.e2eSharedBatchCount} batches + ${poolPlan.pgBatchFileCount} pg-batched in ${poolPlan.pgBatchCount} batches + ${poolPlan.errorReportingFileCount} error-batched + ${poolPlan.processBatchFileCount} unit-batched in ${poolPlan.processBatchCount} batches + ${poolPlan.pureCount} pure in ${poolPlan.pureBatchCount} batches)`,
+  + `files=${scheduledFiles.length} (${poolPlan.isolatedCount} isolated + ${poolPlan.inProcessE2eFileCount} http-inproc in ${poolPlan.inProcessE2eBatchCount} batches + ${poolPlan.e2eSharedFileCount} shared-e2e in ${poolPlan.e2eSharedBatchCount} batches + ${poolPlan.pgBatchFileCount} pg-batched in ${poolPlan.pgBatchCount} batches + ${poolPlan.errorReportingFileCount} error-batched in ${poolPlan.errorReportingBatchCount} batches + ${poolPlan.processBatchFileCount} unit-batched in ${poolPlan.processBatchCount} batches + ${poolPlan.pureCount} pure in ${poolPlan.pureBatchCount} batches)`,
 );
 const slotDirectory = process.env.XMATRIX_HUB_TEST_SLOT_DIR || HUB_TEST_SLOT_DIRECTORY;
 const acquireSlot = hostSlotsEnabled
@@ -686,5 +739,6 @@ try {
   });
 } finally {
   await prebundle?.cleanup();
+  if (ownedCompileCacheDir) rmSync(ownedCompileCacheDir, { recursive: true, force: true });
 }
 finish(poolResults);

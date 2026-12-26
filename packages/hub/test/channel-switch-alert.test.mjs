@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { planAppendPreflightJson } from "#mbt/message_authority";
 import {
   CHANNEL_SWITCH_ESCALATION_COOLDOWN_MS,
   CHANNEL_SWITCH_RECOVERY_EARLY_QUIET_MS,
@@ -10,6 +11,7 @@ import {
   recordChannelSwitchAlertSample,
 } from "../src/channel-switch-alert-policy.ts";
 import { dispatchChannelSwitchAlert } from "../src/channel-switch-alert-do.ts";
+import { checkNornProgram, isNornStream, nornStartLedger, nornStep } from "../src/norn-host.ts";
 
 const baseSample = (overrides = {}) => ({
   nowMs: 1_000_000,
@@ -150,7 +152,7 @@ test("dispatchChannelSwitchAlert enforces space-scoped Norn emission and optiona
   const baseEnv = { DIAGNOSTICS_AE: { writeDataPoint: (pt) => aePoints.push(pt) } };
   const deps = {
     occurEvent: async (_env, input) => { events.push(input); return 1; },
-    appendMessage: async (_env, channelId, cmd) => { messages.push({ channelId, cmd }); return {}; },
+    appendMessage: async (_env, channelId, cmd) => { messages.push({ channelId, cmd }); return new Response(null, { status: 200 }); },
   };
 
   // Without operator env vars, writes only Analytics Engine telemetry and never leaks across Spaces.
@@ -177,7 +179,57 @@ test("dispatchChannelSwitchAlert enforces space-scoped Norn emission and optiona
   assert.equal(events[0].cloudEvent.kind, "performance.channel_switch_alert");
   assert.equal(messages.length, 1);
   assert.equal(messages[0].channelId, "ch-perf");
+  assert.equal(messages[0].cmd.channelId, "ch-perf");
+  assert.deepEqual(messages[0].cmd.principal, { kind: "user", id: "user-ops" });
+  assert.equal(messages[0].cmd.xmatrixAuthor, true);
   assert.match(messages[0].cmd.body, /^@codex \[实时性能告警 · 新异常\]/u);
+
+  // Verify the posted system-fact command passes the real PostgreSQL append preflight validator.
+  const preflight = planAppendPreflightJson(
+    "ch-perf",
+    JSON.stringify(messages[0].cmd),
+    JSON.stringify({ activityMessageKind: messages[0].cmd.messageKind, isSentAtValid: true }),
+  );
+  assert.equal(preflight.ok, true);
+  const preflightData = JSON.parse(preflight.payloadJson);
+  assert.equal(preflightData.isSystemFactNotice, true);
+  assert.equal(preflightData.senderKind, "system");
+
+  // Verify a real Norn program subscribing to xmatrix performance.channel_switch_alert compiles,
+  // matches across all (device:cache) sources, validates against the manifest, and wakes @auto.
+  const programSource = [
+    `type switchAlert = {alertKind: string, incidentId: string, device: string, cache: string, reason: string, slowCount: int, worstMs: int, recentP50Ms: int, baselineMedianMs: int, affectedUsers: int, appVersions: string, hubVersions: string, recoveryVerified: bool, recoverySampleCount: int, recoveryP50Ms: int, summary: string}`,
+    `let alerts: Events.kind<switchAlert> = Events.kind("xmatrix", "performance.channel_switch_alert")`,
+    `Events.events(alerts)`,
+    `  ->filterMap(e => if e.data.alertKind == "opened" || e.data.alertKind == "worsened" { Some(e.data.summary) } else { None })`,
+    `  ->forEach(~each=Queue, summary => ignore(run(@auto(~repo="LambdaLabsHQ/xmatrix"), summary, ~by=2h)->wait))`,
+  ].join("\n");
+  const checked = checkNornProgram(programSource);
+  assert.equal("refusal" in checked, false, "refusal" in checked ? checked.refusal : "");
+
+  const baseState = {
+    programId: "prog-perf-alert",
+    channelId: "ch-perf",
+    source: programSource,
+    stopReason: null,
+    requests: [],
+  };
+  const initial = nornStep()({ ...baseState, nowMs: 1_000, ledger: nornStartLedger(1_000) });
+  assert.ok(initial.write);
+  const waitingStreams = initial.write.waits.filter(isNornStream);
+  const matchedStreams = waitingStreams.filter(events[0].matches);
+  assert.equal(matchedStreams.length, 1);
+
+  const delivered = nornStep(undefined, {
+    id: events[0].id,
+    streams: matchedStreams,
+    what: events[0].what,
+    cloudEvent: events[0].cloudEvent,
+  })({ ...baseState, nowMs: 2_000, ledger: initial.write.ledger });
+  assert.ok(delivered.write);
+  assert.equal(delivered.write.ledger.eventErrors?.length ?? 0, 0);
+  assert.equal(delivered.write.requests.length, 1);
+  assert.equal(delivered.write.requests[0].holder, "@auto");
 });
 
 test("coalesces waiting+visible slow reports from one switch, blocks fast-sample opens, and verifies high-baseline recovery", () => {
@@ -222,4 +274,84 @@ test("coalesces waiting+visible slow reports from one switch, blocks fast-sample
   assert.equal(recStep.alert?.recoveryVerified, true);
   assert.equal(recStep.alert?.recoverySampleCount, 5);
   assert.equal(recStep.state.incident, null);
+});
+
+test("coalesces out-of-order waiting arriving after visible from one switch without suppressing a real third stall", () => {
+  // Reproduces the 2026-12-25 05:41 UTC phone/miss false stall_burst:
+  // Switch #1 delivered waiting(1238) -> visible(1581) in order;
+  // Switch #2 fired waiting(1003, keepalive) 2 ms before visible(1005),
+  // so visible(1005) reached Hub first and waiting(1003) arrived 1 s later.
+  let state = createChannelSwitchAlertState("phone", "miss");
+  const observe = (nowMs, elapsedMs, waiting) => {
+    const step = recordChannelSwitchAlertSample(state, baseSample({
+      device: "phone", cache: "miss", appVersion: "5.1.58-beta.2",
+      nowMs, elapsedMs, waiting, userHash: "u-phone",
+    }));
+    state = step.state;
+    return step;
+  };
+
+  // Switch #1: in-order waiting -> visible.
+  assert.equal(observe(10_000, 1_238, true).alert, undefined);
+  assert.equal(observe(10_343, 1_581, false).alert, undefined);
+
+  // Switch #2: visible arrives first, late keepalive waiting arrives 1 s later.
+  assert.equal(observe(37_000, 1_005, false).alert, undefined);
+  const lateWaiting = observe(38_000, 1_003, true);
+  assert.equal(lateWaiting.alert, undefined);
+  assert.equal(lateWaiting.state.incident, null);
+  assert.equal(lateWaiting.state.samples.length, 2);
+
+  // A genuinely distinct third slow switch arriving 2 s later must NOT coalesce
+  // into Switch #2 (which already paired its waiting checkpoint) and MUST open.
+  const thirdOpen = observe(40_000, 1_002, true);
+  assert.equal(thirdOpen.alert?.kind, "opened");
+  assert.equal(thirdOpen.alert?.reason, "stall_burst");
+  assert.equal(thirdOpen.alert?.slowCount, 3);
+  assert.equal(observe(40_500, 1_500, false).state.incident?.slowCount, 3);
+
+  // During an open incident, an out-of-order waiting for a fourth slow switch
+  // must NOT double-increment slowCount or reset fastSinceLastSlow.
+  assert.equal(observe(60_000, 1_400, false).state.incident?.slowCount, 4);
+  const lateDuringIncident = observe(61_000, 1_010, true);
+  assert.equal(lateDuringIncident.alert, undefined);
+  assert.equal(lateDuringIncident.state.incident?.slowCount, 4);
+});
+
+test("coalesces out-of-order waiting stamped earlier than visible across Workers and skewed in-order visible", () => {
+  // Reproduces the 2026-12-26 08:50:47 + 08:55:33 desktop_app/preload false stall_burst:
+  // Switch #1 stamped waiting(1002) at Worker A (T) and visible(1864) at Worker B (T+862),
+  // but visible(1864) won the RPC race to the DO before waiting(1002) arrived (nowMs - prev.atMs = -862).
+  let state = createChannelSwitchAlertState("desktop_app", "preload");
+  const observe = (nowMs, elapsedMs, waiting) => {
+    const step = recordChannelSwitchAlertSample(state, baseSample({
+      device: "desktop_app", cache: "preload", appVersion: "5.1.61-beta.2", hubVersion: "5.1.61-beta.3",
+      nowMs, elapsedMs, waiting, userHash: "u-desktop",
+    }));
+    state = step.state;
+    return step;
+  };
+
+  assert.equal(observe(100_862, 1_864, false).alert, undefined);
+  const earlierStampedWaiting = observe(100_000, 1_002, true);
+  assert.equal(earlierStampedWaiting.alert, undefined);
+  assert.equal(earlierStampedWaiting.state.samples.length, 1);
+
+  // Switch #2 arrives 4m46s later: only 2 distinct slow switches in 15m -> must NOT open stall_burst.
+  const secondWaiting = observe(386_000, 1_001, true);
+  assert.equal(secondWaiting.alert, undefined);
+  assert.equal(secondWaiting.state.incident, null);
+  assert.equal(secondWaiting.state.samples.length, 2);
+
+  // Cross-isolate clock skew where in-order visible arrives with a slightly earlier Worker clock than waiting.
+  const skewedVisible = observe(385_950, 1_592, false);
+  assert.equal(skewedVisible.alert, undefined);
+  assert.equal(skewedVisible.state.incident, null);
+  assert.equal(skewedVisible.state.samples.length, 2);
+
+  // A genuine third distinct slow switch in the same 15m window MUST still open stall_burst.
+  const thirdSlow = observe(400_000, 1_650, false);
+  assert.equal(thirdSlow.alert?.kind, "opened");
+  assert.equal(thirdSlow.alert?.reason, "stall_burst");
+  assert.equal(thirdSlow.alert?.slowCount, 3);
 });
