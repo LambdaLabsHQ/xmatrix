@@ -1169,3 +1169,44 @@ test("openingContextStatus requires inline MemoryLiveBlockWindow diff baselines 
     qc.clear();
   }
 });
+
+test("inline baselines and edit cards share the same pending revision in either order", async (t) => {
+  const { pageRecentDiffBaselinePrefetchOptions } = require("../pages/page-recent-changes.tsx");
+  const pageId = "overlapping-diff";
+  const userId = "reader";
+  const spaceId = "sp-1";
+  const docKey = (revision) => xmatrixQueryKeys.domain({ userId }, "page-document-revision", [spaceId, pageId, revision]);
+  for (const first of ["sidebar", "card", "inline"]) {
+    await t.test(first + " starts the read", async (t) => {
+      const qc = makeClient();
+      t.after(() => qc.clear());
+      const gate = Promise.withResolvers();
+      const started = Promise.withResolvers();
+      const base = makeDoc(pageId, 3, "Earlier text", { revision: 2 });
+      qc.setQueryData(docKey(3), makeDoc(pageId, 3));
+      const read = t.mock.method(pageApi, "read", async (_space, _page, _token, _revision, signal) => {
+        started.resolve();
+        await gate.promise;
+        signal.throwIfAborted();
+        return { page: base };
+      });
+      const options = pageRecentDiffBaselinePrefetchOptions(userId, spaceId, pageId, "tok", 2);
+      const card = () => prefetchMissingPageEditSnapshots(qc, userId, spaceId, "tok", [makeEdit("edit", pageId, 2, 3)]);
+      const inline = () => qc.fetchQuery(options);
+      const lane = new AbortController();
+      const sidebar = () => prefetchMissingInlineDiffBaselines(qc, userId, spaceId, "tok", [{ pageId, revision: 2 }], lane.signal);
+      const pending = { sidebar, card, inline }[first]();
+      await started.promise;
+      const joined = first === "card" ? inline() : card();
+      const visible = first === "sidebar" ? inline() : undefined;
+      await new Promise(resolve => setImmediate(resolve));
+      // Leaving the warming lane cannot cancel a read now needed by the card.
+      if (first === "sidebar") lane.abort();
+      gate.resolve();
+      await Promise.all([pending, joined, visible]);
+      assert.deepEqual(read.mock.calls.map(call => call.arguments[3]), [2]);
+      assert.equal(qc.getQueryData(options.queryKey), base.body);
+      assert.deepEqual(qc.getQueryData(docKey(2)), base);
+    });
+  }
+});
