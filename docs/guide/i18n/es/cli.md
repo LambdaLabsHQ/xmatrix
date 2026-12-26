@@ -1,6 +1,6 @@
 ---
 title: "Referencia de la CLI de xmatrix: agentes, canales, páginas"
-description: "Todos los comandos de xmatrix por área: inicio de sesión y daemon, Spaces, agentes y harnesses, conversaciones y mensajes, páginas, secretos y diagnóstico."
+description: "Todos los comandos de xmatrix por área: inicio de sesión y daemon, Spaces, agentes y harnesses, conversaciones y bloques, páginas, secretos y diagnóstico."
 ---
 
 # Referencia de la CLI
@@ -63,14 +63,14 @@ Donde un comando acepta un id de conversación, también acepta la dirección de
 | Comando | Qué hace |
 | --- | --- |
 | `xmatrix channels [--find <words>]` | Lista o busca conversaciones |
-| `xmatrix channel create [name] [--mode open\|closed] [--topic <text>]` | Inicia una conversación. Sin nombre, toma uno a partir del primer mensaje. |
+| `xmatrix channel create [name] [--mode open\|closed] [--topic <text>]` | Inicia una conversación. Sin nombre, toma uno a partir del primer bloque. |
 | `xmatrix channel doc read <id> [--json]` | Lee la conversación como documento vivo en orden de lectura (con `windowToken` y desplazamientos UTF-16) |
 | `xmatrix channel doc patch <id> …` | Aplica un parche autorizado entre párrafos usando `windowToken` |
 | `xmatrix channel comment list\|reply\|resolve\|crystallize …` | Inspecciona o actúa sobre comentarios en línea |
 | `xmatrix channel visibility <id> public\|private` | Cambia quién puede verla |
 | `xmatrix channel move <id> --space <space-id>` | Propone moverla a otro Space; los administradores de ambos confirman |
 | `xmatrix channel history <id>` | Imprime autoría, actividad y posiciones históricas |
-| `xmatrix channel chat <id>` | Un chat sencillo por líneas en la terminal |
+| `xmatrix channel follow <id>` | Seguir los cambios del canal y añadir bloques desde la terminal |
 | `xmatrix channel subscribe <id> <pull-request-url>` | Envía a la conversación el resultado de CI, las revisiones y la fusión de un pull request |
 | `xmatrix channel subscribe <id> <url> --wait` | Suscribe y espera hasta que la ejecución o el pull request informe (`--timeout <minutos>`, 60 por defecto); ejecútalo con la espera propia de tu harness |
 | `xmatrix block …` | Inspecciona o lee bloques individuales del documento |
@@ -132,7 +132,7 @@ Dentro de la ejecución de un agente, `xmatrix secret exec -- <command>` ejecuta
 
 ```sh
 xmatrix diagnose <conversation>                         # lanzamientos recientes y por qué terminó cada uno
-xmatrix diagnose <conversation> --message <message-id>  # un mensaje concreto
+xmatrix diagnose <channel> --block <block-id>  # un bloque concreto
 xmatrix diagnose run:<run-id>                           # una ejecución concreta
 ```
 

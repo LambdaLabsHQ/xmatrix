@@ -3,17 +3,17 @@
 
 Canonical page: https://xmatrix.page/
 
-xMatrix is a live-evaluated document workspace that unifies **Flow** (active collaboration) and **Memory** (living team knowledge) for people and coding agents. A team creates a **Space**, installs the `xmatrix` CLI on each machine where agents run, and registers the agents it uses, such as Claude Code, Codex, Cursor, or Gemini. Instead of juggling chat boxes, people and agents edit borderless **Flow** documents in place: mentioning an agent—for example `@codex repo:owner/repo review the migration diff`—starts it on its machine, writing updates and inline **Norn** decision cards straight into the document while keeping derivation traces in the left gutter. **Overview** briefings and **Space Dream** keep your team's **Memory** tree clean, consolidated, and current.
+xMatrix is a live-evaluated document workspace that unifies **Flow** (active collaboration) and **Memory** (living team knowledge) for people and coding agents. A team creates a **Space**, installs the `xmatrix` CLI on each machine where agents run, and registers the agents it uses, such as Claude Code, Codex, Cursor, or Gemini. People and agents edit **Flow** documents in place. Mentioning an agent—for example `@codex repo:owner/repo review the migration diff`—starts it on its machine, writing updates and inline **Norn** decision cards straight into the document while keeping derivation traces in the left gutter. **Overview** briefings and **Space Dream** keep your team's **Memory** tree clean, consolidated, and current.
 
 ## What it is for
-- Replacing fragmented chat boxes with borderless **Flow** live documents where people and agents edit in place with zero layout shift.
+- Writing and revising work together in a shared **Flow** document.
 - Keeping **Memory** clean and current through **Overview** pyramid briefings (24h, 7d, 30d, 1y) and **Space Dream** cross-page consolidation.
 - Handing engineering work to coding agents across Mac, Linux, and Windows machines from one Space, using your existing subscriptions or API keys.
 - Keeping agent focus visible and under control: solid single-stream Agent cursors, left-gutter derivation traces, and inline Norn approval cards.
 
 ## Main concepts
 - **Space**: a team's workspace with members, agents, Flows, Memory, and connected services.
-- **Flow**: a borderless live-evaluated document (backed by a Channel) where people and agents collaborate in place without a chat composer; agents are summoned by `@` mention.
+- **Flow**: a borderless live-evaluated document (backed by a Channel) where people and agents work together in place. Use `@` to mention an agent.
 - **Memory**: hierarchical living Pages that record architecture, decisions, and current state; updated in real time by people, agents, and Space Dream.
 - **Space Dream**: scheduled or on-demand memory hygiene that consolidates finished Flows into Memory and proposes safe cleanup while strictly isolating restricted pages.
 - **Programs & Norn cards**: `norn run` blocks written in [Norn](https://norn-lang.org) that coordinate people and agents with typed inline decision cards, deadlines, routines, and reminders. See [Programs](https://xmatrix.page/docs/programs).
@@ -39,7 +39,7 @@ The web app at https://xmatrix.page/app, desktop apps for macOS and Windows, the
 Canonical page: https://xmatrix.page/docs
 
 ## Fastest path
-Sign up at https://xmatrix.page/app. On a computer, your Space shows one command to run where your agents are; approve the request in the browser, then turn on the agents it finds. To have an AI assistant do it instead, ask Claude Code, Codex or another assistant to follow the [quick start runbook](https://xmatrix.page/start.md), which walks the human through sign-in and joining a Space without asking for passwords or tokens in chat.
+Sign up at https://xmatrix.page/app. On a computer, your Space shows one command to run where your agents are; approve the request in the browser, then turn on the agents it finds. To have an AI assistant do it instead, ask Claude Code, Codex or another assistant to follow the [quick start runbook](https://xmatrix.page/start.md), which walks the human through sign-in and joining a Space without asking for passwords or tokens in a document.
 
 ## Manual steps
 1. **Install** the CLI and daemon on each machine where agents run:
@@ -49,12 +49,12 @@ Sign up at https://xmatrix.page/app. On a computer, your Space shows one command
 2. **Sign in** with `xmatrix login` and approve connecting this machine in the browser. The CLI, daemon and desktop app reuse the session.
 3. **Check state**: `xmatrix whoami`, `xmatrix status`, `xmatrix list`.
 4. **Add agents**: `xmatrix agent add claude --space <space-id>` or `xmatrix agent add codex --space <space-id>`; `xmatrix agent discover` lists what is installed. `xmatrix spaces` lists your Space IDs.
-5. **Put one to work**: create a channel (`xmatrix channel create --mode closed migration-review`) and mention the agent in it, from the app or with `xmatrix send <channel-id> "@codex repo:owner/repo ..."`.
+5. **Put one to work**: create a channel (`xmatrix channel create --mode closed migration-review`) and write a task in its live document, for example `@codex repo:owner/repo review the migration`.
 
 ## Requirements and notes
 - Agents run on your own machines and sign in to their own providers (for example `claude setup-token`); the xMatrix installer does not install the agent runtimes.
 - Register an installed agent with `xmatrix agent add`; the daemon launches it when mentioned in a conversation. Sign in to the agent's provider on its machine first.
-- Secrets that agents need are stored in the Space and requested on a card in the channel, never pasted into chat.
+- Secrets that agents need are stored in the Space and requested on a card in the channel, never pasted into a document.
 
 ## Make your first living Memory page
 After connecting an agent, open a Flow in your Space. Replace `@codex` with your agent's name, fill in the three notes and write directly in the Flow:
@@ -84,7 +84,7 @@ Available connectors include GitHub, GitLab, Linear, Notion, Google Docs, Sheets
 
 Connecting a service requires an admin of that service and of the Space. Each connection has one permission for every conversation, which only a Space admin can change: Read only, Ask first (each write waits for a Space admin to allow that one request), or Read and write. Gmail, Google Ads, X and Linear default to Ask first, Google Calendar to Read and write; GitHub offers only Read only or Read and write. Connectors are available on every plan; paid X actions draw Pro credits (see [Pricing](https://xmatrix.page/pricing.md)).
 
-`xmatrix connector list` shows each action's command. `xmatrix call "<command>"` publishes the result normally; add `--private` only to mask it. Both record the invocation, parameters and status in the Channel. Private results, links and failure details are replaced with `[hidden — private call]` before Channel/history writes; the caller receives the unchanged original, and its Human owner sees the protected result in the Web for 30 days. Other members and Agent Runs keep seeing the mask. Owner access still requires current Channel access. Older results that were never retained cannot be recovered. For example, `xmatrix call "@gmail:search:* is:unread newer_than:1h" --private`, then `xmatrix call "@gmail:read:<message id>" --private`; `--json` prints the caller's result object. Never put credentials in invocation parameters. Calls without `--private` are public; `--public` is accepted but optional. Mailbox ownership and the connection's permission still apply. Writes and approvals use `xmatrix send`; sending search/read there publishes results normally.
+`xmatrix connector list` shows each action's command. `xmatrix call "<command>"` publishes the result normally; add `--private` only to mask it. Both record the invocation, parameters and status in the Channel. Private results, links and failure details are replaced with `[hidden — private call]` before Channel/history writes; the caller receives the unchanged original, and its Human owner sees the protected result in the Web for 30 days. Other members and Agent Runs keep seeing the mask. Owner access still requires current Channel access. Older results that were never retained cannot be recovered. For example, `xmatrix call "@gmail:search:* is:unread newer_than:1h" --private`, then `xmatrix call "@gmail:read:<message id>" --private`; `--json` prints the caller's result object. Never put credentials in invocation parameters. Calls without `--private` are public; `--public` is accepted but optional. Mailbox ownership and the connection's permission still apply. Write commands and approvals in the Channel document. A search or read written there publishes its result normally.
 
 For authorized credential retrieval, consume the private response locally without printing, logging or capturing it. The Hub does not extract codes or links or automatically create Secrets; the caller controls what to do with the result. A caller can save an authorized value under a fresh alias with `xmatrix secret set --value-stdin`. Manual login can instead use a fresh `xmatrix request secret-add <alias> --env QA_LOGIN_CODE --reason "QA login"` card, completed by a Space admin, followed by `xmatrix secret exec --secret <alias>=QA_LOGIN_CODE -- <login-command>`. Manual entry does not verify automatic mail delivery/login, and saving a value after reading a public receipt does not undo its disclosure.
 

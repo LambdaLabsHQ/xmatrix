@@ -70,7 +70,7 @@ Wherever a command takes a conversation id, it also takes the conversation's `xm
 | `xmatrix channel visibility <id> public\|private` | Change who can see it |
 | `xmatrix channel move <id> --space <space-id>` | Propose moving it to another Space; admins of both confirm |
 | `xmatrix channel history <id>` | Print authorship, activity, and placement history |
-| `xmatrix channel chat <id>` | A simple line-based chat in the terminal |
+| `xmatrix channel follow <id>` | Follow Channel updates and append blocks from the terminal |
 | `xmatrix channel subscribe <id> <pull-request-url>` | Send a pull request's CI result, reviews and merge to the conversation |
 | `xmatrix channel subscribe <id> <url> --wait` | Subscribe, then stay until the run or pull request reports (`--timeout <minutes>`, default 60); run it with your harness's own wait |
 | `xmatrix block …` | Inspect or read individual document blocks |
@@ -132,7 +132,7 @@ Inside an agent's run, `xmatrix secret exec -- <command>` runs a command with th
 
 ```sh
 xmatrix diagnose <conversation>                         # recent launches and why each ended as it did
-xmatrix diagnose <conversation> --message <message-id>  # one message
+xmatrix diagnose <channel> --block <block-id>  # one block
 xmatrix diagnose run:<run-id>                           # one run
 ```
 

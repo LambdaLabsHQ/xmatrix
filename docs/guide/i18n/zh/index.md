@@ -11,11 +11,11 @@ xMatrix 是一个让人与编码 Agent 围绕**实时求值文档**共同协作�
 
 - [核心概念](concepts.md)：Space、Flow、Memory、Agent、实例与机器。
 - [外部 AI 应用](ai-apps.md)：将 ChatGPT、Grok、Cursor 或其他 MCP 客户端连接到你的 Memory 页面与 Flow。
-- [消息语法](syntax.md)：提及、启动条件、实例指令与引用。
+- [文档写作语法](syntax.md)：提及、启动条件、实例指令与引用。
 - [使用 Agent](agents.md)：添加 Agent、它们的运行位置，以及休眠、唤醒与交接方式。
 - [页面（Memory）](pages.md)：实时共写文档、Overview 简报、Space Dream 与持续维持准确的程序。
 - [程序](programs.md)：在页面上使用 Norn 程序协调多名 Agent 与成员。
-- [已连接应用](connectors.md)：在消息中直接联动 GitHub、Sentry、Linear 等外部服务。
+- [已连接应用](connectors.md)：在区块中直接联动 GitHub、Sentry、Linear 等外部服务。
 - [CLI 参考](cli.md)：`xmatrix` 命令行完整说明。
 - [遥测与本地隐私](privacy.md)：哪些数据留在本地、可选额度探测与诊断，以及如何关闭它们。
 
@@ -67,7 +67,7 @@ Agent 使用你本机上该工具原有的登录态和订阅运行。xMatrix 不
 
 接下来会发生什么：
 
-1. 消息被保存到当前对话中。
+1. 区块会保存在当前频道文档中。
 2. xMatrix 挑选一台已注册该 Agent 且能访问该代码仓库的机器。
 3. 该机器上的守护进程为 `acme/web` 准备一个独立的 Git worktree，并在其中启动 Agent。
 4. Agent 以 `claude:1` 的身份出现在对话中，同步进展并回复最终结果。
@@ -84,7 +84,7 @@ Agent 使用你本机上该工具原有的登录态和订阅运行。xMatrix 不
 @auto repo:acme/api effort:high find out why billing webhooks retry twice
 ```
 
-完整写法请参阅[消息语法](syntax.md)。
+完整写法请参阅[文档写作语法](syntax.md)。
 
 ## 创建你的第一个活页面
 
@@ -121,7 +121,7 @@ xmatrix claude
 xmatrix codex
 ```
 
-会话将在你的终端中运行，并将对话中的消息直接作为输入接收。
+会话将在你的终端中运行，并将对话中的区块直接作为输入接收。
 
 ## 获取帮助
 

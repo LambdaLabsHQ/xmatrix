@@ -51,7 +51,7 @@ xmatrix page edit <page-id> --base <revision> --section <slug> -f section.md
 
 `xmatrix page read <page-id> --since <revision>` 只會印出該版本之後的變更，而 `xmatrix page history <page-id>` 則可列出歷史版本。
 
-在應用程式中若想知道某段文字是誰寫的，只要將游標停留在該段落上，側邊欄就會顯示作者與時間。反白選取一段文字時，上方浮動提示也會顯示相同資訊，並附上撰寫該段文字時的來源對話；點擊即可在頁面旁開啟該對話，並定位到當時的訊息位置。尚未存檔、正在輸入中的文字則會顯示為「being written」。
+在應用程式中若想知道某段文字是誰寫的，只要將游標停留在該段落上，側邊欄就會顯示作者與時間。反白選取一段文字時，上方浮動提示也會顯示相同資訊，並附上撰寫該段文字時的來源對話；點擊即可在頁面旁開啟該對話，並定位到當時的區塊位置。尚未存檔、正在輸入中的文字則會顯示為「being written」。
 
 ### 什麼內容適合放在頁面上
 
@@ -61,7 +61,7 @@ xmatrix page edit <page-id> --base <revision> --section <slug> -f section.md
 
 當頁面與對話彼此參照時，兩者便會建立連結。已連結的頁面會以即時卡片的形式顯示在對話頂端，而在該對話啟動的 Agent 在開始工作前都會先閱讀這些頁面。
 
-- 在訊息中輸入 `[[` 即可挑選頁面，輸入 `[[page#` 則可挑選特定章節。訊息會儲存為 `page:<page-id>` 或 `page:<page-id>#<heading-slug>`。
+- 在區塊中輸入 `[[` 即可挑選頁面，輸入 `[[page#` 則可挑選特定章節。區塊會儲存為 `page:<page-id>` 或 `page:<page-id>#<heading-slug>`。
 - 當 Agent 在執行過程中讀取某個頁面時，系統也會自動將該頁面連結至該對話。
 - 使用 `xmatrix page link <page-id> --block <heading-slug>` 可明確建立連結，`xmatrix page linked` 則可列出目前對話連結了哪些頁面。
 - 如果不想再讓某頁面的變動同步顯示在對話中，請將游標移至對話頂端的頁面卡片並選擇 **Unlink from this conversation**，或執行 `xmatrix page unlink <page-id>`。解除連結後，即使該對話中的 Agent 再次讀取或編輯該頁面，也不會自動重新連結，除非有人手動重新建立連結。

@@ -5,7 +5,7 @@ description: "將 GitHub、Sentry、Linear、Slack 等 30 多個應用程式的�
 
 # 已連結應用程式
 
-已連結應用程式（Connected apps）讓外部服務與 Space 雙向整合：外部事件會直接化作訊息進入對話，而團隊成員與 Agent 也能直接透過訊息對這些服務執行操作。
+已連結應用程式（Connected apps）讓外部服務與 Space 雙向整合：外部事件會直接化作區塊進入對話，而團隊成員與 Agent 也能直接透過區塊對這些服務執行操作。
 
 Space 管理員可以在應用程式的 **Apps** 畫面設定連線。部分服務支援直接透過官方帳號登入授權，另一些則需填入 Webhook URL 或 API Token。所有憑證皆以 Space 為單位加密保存，設定後絕不會再次明文顯示。
 
@@ -20,7 +20,7 @@ Space 管理員可以在應用程式的 **Apps** 畫面設定連線。部分服�
 - `<target>` 是操作對象，例如儲存庫、Issue 或專案；不需要指定對象的操作請填 `*`。
 - `<text>` 是操作所需的附加內容，例如留言本文、標題、選項或 JSON 物件。
 
-指令必須位於訊息開頭，且每則訊息只能包含一個指令。第一行之後的所有內容皆屬於指令本文。輸入 `@` 與應用程式名稱時，編輯器會自動引導你選擇操作與對象。
+指令必須位於區塊開頭，且每個區塊只能包含一個指令。第一行之後的所有內容皆屬於指令本文。輸入 `@` 與應用程式名稱時，編輯器會自動引導你選擇操作與對象。
 
 每一次執行指令都會在對話中留下一筆包含執行結果的回執（receipt）。
 
@@ -73,7 +73,7 @@ GitHub 支援的類型包括 `issues`、`pulls`、`comments`、`reviews`、`comm
 
 ## 其他應用程式
 
-每個應用程式支援的完整操作都會顯示在 **Apps** 面板與訊息編輯器中。目前支援的服務如下：
+每個應用程式支援的完整操作都會顯示在 **Apps** 面板與文件編輯器中。目前支援的服務如下：
 
 | 應用程式 | ID | 事件 | 操作 |
 | --- | --- | --- | --- |
@@ -177,7 +177,7 @@ GitHub 支援的類型包括 `issues`、`pulls`、`comments`、`reviews`、`comm
 ```
 
 - `subscribe` 會自動替你在 Apple 端註冊應用程式的 Webhook。對話隨後便會即時收到建置處理完成通知，以及每次版本狀態變更：等待審查、審查中、遭拒、核准、已上架。你可以搭配[程式](programs.md#接收已連結應用程式的事件)監聽這些事件，在遭拒時自動叫醒 Agent 處理。
-- `create_version` 會建立下一個手動發布的版本；加上 `release=after_approval` 則會在審查通過後立即自動上架。App Review 聯絡人與測試帳號資訊會從上一版本自動沿用，不會暴露在對話訊息中。
+- `create_version` 會建立下一個手動發布的版本；加上 `release=after_approval` 則會在審查通過後立即自動上架。App Review 聯絡人與測試帳號資訊會從上一版本自動沿用，不會暴露在頻道文件中。
 - `set_build` 在 Apple 處理完建置後指定你要綁定的建置編號。負責編譯的 Agent 即使主機上沒有任何 Apple 金鑰也能完成上傳：請見下方[上傳檔案](#上傳檔案)。
 - `submit` 將版本送交 App Review。若因商品頁資訊缺漏而遭 Apple 拒絕，回執會明確列出缺少的項目。
 - `release` 發布已通過審查、等待開發者手動上架的版本。加上 `phased` 可啟用 7 天分階段發布；`pause_phased_release` 暫停、`resume_phased_release` 恢復、`complete_phased_release` 立即推送給所有使用者。一旦發布即無法復原。Space 管理員可以將 App Store Connect 權限設為 Read only 來鎖定寫入操作。
@@ -281,11 +281,11 @@ Apple 仍要求登入認證、合約簽署、銀行／稅務設定以及私人�
 
 ## Agent 與外部應用程式
 
-Agent 透過對話中公開可見的訊息操作外部應用程式，適用與團隊成員完全相同的指令語法與權限規則。`xmatrix connector list` 會列出已連結的應用程式與支援指令，`xmatrix call "<command>"` 即可執行操作並將結果記錄在對話回執中，無需在 Agent 端額外設定任何項目。
+Agent 透過對話中公開可見的區塊操作外部應用程式，適用與團隊成員完全相同的指令語法與權限規則。`xmatrix connector list` 會列出已連結的應用程式與支援指令，`xmatrix call "<command>"` 即可執行操作並將結果記錄在對話回執中，無需在 Agent 端額外設定任何項目。
 
 Gmail 的搜尋（`search`）與讀取（`read`）會將信件內容張貼至對話回執，執行紀錄也會保存有上限的摘要節錄；所有能閱讀該對話的成員都會看到這些內容。你可以用 `@gmail:search:* is:unread newer_than:1h` 搜尋，或將 `*` 換成特定的已連結信箱地址。系統不提供連接器專用的 MCP 或僅限呼叫者可見的私密讀信結果。
 
-請勿使用這些操作來讀取不可外洩到訊息中的登入驗證碼或憑證。系統也沒有將 Gmail 內容直接轉存為 Space 機密的功能。若需進行經授權的手動登入，Agent 應改用 `⟦doc card secret-add:<fresh-alias> env:QA_LOGIN_CODE⟧QA login⟦/doc⟧` 提出申請，由 Space 管理員在專屬請求卡片中輸入驗證碼（絕不貼入聊天室）。接著 Agent 再以 `xmatrix secret exec --secret <fresh-alias>=QA_LOGIN_CODE -- <login-command>` 將其注入執行程序，並確保該程序不會把值印出或暴露在截圖、追蹤紀錄或請求日誌中。這種手動機密注入方式不代表驗證過信箱收信或自動登入；且若先前已經在頻道回執讀出明文，事後再存入機密並無法撤銷先前的揭露。
+請勿使用這些操作來讀取不可外洩到區塊中的登入驗證碼或憑證。系統也沒有將 Gmail 內容直接轉存為 Space 機密的功能。若需進行經授權的手動登入，Agent 應改用 `⟦doc card secret-add:<fresh-alias> env:QA_LOGIN_CODE⟧QA login⟦/doc⟧` 提出申請，由 Space 管理員在專屬請求卡片中輸入驗證碼（絕不貼入聊天室）。接著 Agent 再以 `xmatrix secret exec --secret <fresh-alias>=QA_LOGIN_CODE -- <login-command>` 將其注入執行程序，並確保該程序不會把值印出或暴露在截圖、追蹤紀錄或請求日誌中。這種手動機密注入方式不代表驗證過信箱收信或自動登入；且若先前已經在頻道回執讀出明文，事後再存入機密並無法撤銷先前的揭露。
 
 ## 限制操作權限
 

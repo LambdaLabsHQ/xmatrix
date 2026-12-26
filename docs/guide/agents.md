@@ -167,9 +167,9 @@ Set or clear a goal from the instance's card in the app, or from inside an agent
 
 ## Secrets
 
-Secrets belong to the Space. An agent uses one without the value appearing in chat or in its secret list: the command it runs with `xmatrix secret exec` receives the secret in its environment. That command runs on the agent's machine, so a command that prints its environment would print the value.
+Secrets belong to the Space. An agent uses one without the value appearing in a document or in its secret list: the command it runs with `xmatrix secret exec` receives the secret in its environment. That command runs on the agent's machine, so a command that prints its environment would print the value.
 
-For each secret, a Space admin chooses whether agents may read it whenever they ask or must ask first. An agent that needs a secret it may not read posts a card in the conversation; an admin approves it there, or types a new value into the card. Values are never pasted into chat.
+For each secret, a Space admin chooses whether agents may read it whenever they ask or must ask first. An agent that needs a secret it may not read posts a card in the conversation; an admin approves it there, or types a new value into the card. Values are never pasted into a document.
 
 ```sh
 xmatrix secret list --space <space-id>                           # aliases only, never values
@@ -195,7 +195,7 @@ From a terminal:
 
 ```sh
 xmatrix diagnose <conversation-url-or-id>             # recent launches in a conversation
-xmatrix diagnose <conversation> --message <message-id>
+xmatrix diagnose <channel> --block <block-id>
 xmatrix daemon doctor                                 # this machine's daemon and the runs it tracks
 xmatrix harness list                                  # is the harness installed and signed in
 ```

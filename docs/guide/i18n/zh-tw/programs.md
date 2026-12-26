@@ -116,7 +116,7 @@ routine(~every=7d, ~from=2026-11-16T09:00Z, ~who=@auto(~repo="acme/app"),
 
 系統會從指定時間起每週執行一回合。若某回合未順利取得回覆，系統會改向 `~otherwise` 指定的備援 Agent 再試一次；若仍失敗則在程式對話中回報異常，而例行排程仍會照常繼續。修改任務描述只會套用到下一次執行，不會重跑先前的回合。
 
-定時提醒則由等待加上發送訊息組成：
+定時提醒則由等待加上寫入文件區塊組成：
 
 ````markdown
 ```norn run renew-domain
@@ -156,8 +156,8 @@ let post = (video, text, ~at) => spawn(~key=video, () => {
   X.publish(ready)->wait
 })
 ignore(all([
-  post("<message id>/<attachment id>", "Stop pasting API keys.", ~at=2026-11-24T01:00Z),
-  post("<message id>/<attachment id>", "One table for every agent.", ~at=2026-11-24T09:00Z),
+  post("<block id>/<attachment id>", "Stop pasting API keys.", ~at=2026-11-24T01:00Z),
+  post("<block id>/<attachment id>", "One table for every agent.", ~at=2026-11-24T09:00Z),
 ]))
 never()->wait
 ```
@@ -197,9 +197,9 @@ Actions.perform(ready)->wait
 
 `by:` 設定截止時間，`otherwise:` 設定逾時後的預設回覆。問題會在對話中呈現一次：對人會顯示為互動卡片，標明提問的 Agent 與最終結果；對 Agent 則作為待回覆請求送達。若 Agent 問錯內容或問錯對象，可透過 `⟦doc request cancel:<request>⟧⟦/doc⟧` 撤回，卡片隨即會顯示該問題已取消。
 
-## 在訊息中執行一次性程式
+## 在區塊中執行一次性程式
 
-在一般對話訊息中附帶單一個 `norn run` 區塊，即可針對當下任務啟動一支一次性程式。它的運作方式與頁面程式相同，差別在於送出後無法編輯，且每筆請求都會啟動新的 Agent。
+在頻道文件中加入一或多個 `norn run` 或 `norn 1 run` 程式碼區塊，每個區塊都會啟動一支一次性程式。程式會依啟動時的版本執行，每筆請求都會啟動新的 Agent。
 
 ## 限制
 

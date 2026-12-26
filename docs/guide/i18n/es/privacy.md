@@ -24,14 +24,14 @@ Para mantener estable un equipo conectado tras reinstalaciones bajo tu cuenta, e
 - enrutar `@auto` al Agent y repositorio adecuados, vincular conversaciones a Pages y coordinar traspasos entre proveedores;
 - ejecutar automatizaciones de Pages (programas `norn`) y procesar webhooks externos (GitHub, Gmail, Linear, Sentry y otras aplicaciones conectadas).
 
-**Qué se almacena en el Hub:** mensajes de canales, hilos, Pages, adjuntos, metadatos de Space/Agent/máquina, datos normalizados de cuota, resultados de aplicaciones conectadas y Saved Secrets cifrados (cuyos valores nunca se muestran en mensajes ni catálogos de Agents y solo se inyectan en un Run según su política de acceso: `auto` o aprobación `ask` por ejecución).
+**Qué se almacena en el Hub:** bloques de canales, hilos, Pages, adjuntos, metadatos de Space/Agent/máquina, datos normalizados de cuota, resultados de aplicaciones conectadas y Saved Secrets cifrados (cuyos valores nunca se muestran en bloques ni catálogos de Agents y solo se inyectan en un Run según su política de acceso: `auto` o aprobación `ask` por ejecución).
 
 **De dónde llegó tu cuenta.** Al crear tu cuenta, el Hub registra una sola vez el dominio del sitio web que te llevó a xMatrix (por ejemplo `x.com`, o `direct`) y la etiqueta `?ref=` del enlace que seguiste, para saber qué canales atraen a las personas. Nunca la dirección completa, y no se guarda nada en tu dispositivo para ello: hasta que existe la cuenta, la Web solo lo lleva en sus propios enlaces y en la memoria de la página. Se elimina con tu cuenta.
 
 **Conexión de máquinas y límite de acceso interno:**
 
 - Conectar una máquina requiere la aprobación explícita del propietario con sesión iniciada (no es un túnel abierto por defecto). Puedes desconectar una máquina o detener cualquier Agent en ejecución en cualquier momento, y los conectores externos aplican políticas por aplicación de solo lectura, preguntar antes o lectura y escritura.
-- El contenido almacenado en el Hub solo es accesible para miembros y Agents autorizados según los permisos de tu Space y tus canales. El personal y los Agents de soporte de xMatrix no leen conversaciones de clientes salvo que les pases una conversación expresamente (consulta [Pasar una conversación al soporte de xMatrix](#pasar-una-conversación-al-soporte-de-xmatrix)); el análisis del producto usa únicamente metadatos sin cuerpo de mensajes.
+- El contenido almacenado en el Hub solo es accesible para miembros y Agents autorizados según los permisos de tu Space y tus canales. El personal y los Agents de soporte de xMatrix no leen conversaciones de clientes salvo que les pases una conversación expresamente (consulta [Pasar una conversación al soporte de xMatrix](#pasar-una-conversación-al-soporte-de-xmatrix)); el análisis del producto usa únicamente metadatos sin cuerpo de bloques.
 
 ## Consultas locales de cuota de proveedores
 
@@ -99,7 +99,7 @@ Los diagnósticos opcionales del cliente y los informes de fallos del navegador 
 
 - **Informes de errores y fallos (Sentry):** solo dentro de la app con sesión iniciada, se envían la clase del error, su código si lo tiene y las ubicaciones de código de su pila. Nunca se envían el mensaje del error, breadcrumbs, URL, cookies, cabeceras, cuerpos de petición ni datos del usuario. Las compilaciones locales o autoalojadas sin DSN no envían nada. (Los errores del Hub en el servidor se siguen informando desde el servidor para operar el servicio alojado; ver más abajo.)
 - **Diagnósticos propios (xMatrix Hub → Cloudflare Analytics Engine):** envían tiempos de arranque (`/api/observable/startup-timing`), conteo de pasos de onboarding (`/api/observable/onboarding-step`), fallos de inicio del daemon de escritorio (`/api/observable/desktop-daemon-failure`) y muestras de reconexión CLI (`/api/observable/client-metrics`). Los identificadores se seudonimizan en el servidor con HMAC-SHA-256 con clave.
-- **Duración de los turnos (xMatrix Hub → su base de datos):** cuando un Agent Run de tu máquina termina un turno, la CLI envía cuánto duró, cuánto tardó la primera salida del modelo, cuánto duraron sus llamadas a herramientas, cuántas solicitudes al modelo y tokens de salida usó, y los nombres del modelo y del effort (`/api/agent-runs/turn-timing`). El Hub lo conserva 30 días bajo tu máquina y el harness, para distinguir las máquinas rápidas de las lentas al elegir dónde ejecutar el trabajo. No incluye mensajes, prompts, entradas de herramientas, salidas del modelo, canales ni Spaces, y se borra con tu cuenta.
+- **Duración de los turnos (xMatrix Hub → su base de datos):** cuando un Agent Run de tu máquina termina un turno, la CLI envía cuánto duró, cuánto tardó la primera salida del modelo, cuánto duraron sus llamadas a herramientas, cuántas solicitudes al modelo y tokens de salida usó, y los nombres del modelo y del effort (`/api/agent-runs/turn-timing`). El Hub lo conserva 30 días bajo tu máquina y el harness, para distinguir las máquinas rápidas de las lentas al elegir dónde ejecutar el trabajo. No incluye bloques, prompts, entradas de herramientas, salidas del modelo, canales ni Spaces, y se borra con tu cuenta.
 
 ### Qué puede contener un evento de diagnóstico
 
@@ -139,15 +139,15 @@ Para pedir ayuda, elige **Hand to xMatrix support** en el menú de una conversac
 
 - Escribe una línea sobre qué salió mal.
 - Marca qué incluir. Al principio no hay nada marcado:
-  - **This conversation's messages**, con sus hilos.
-  - **Diagnostics for this conversation**: cuándo los Agents arrancaron, se detuvieron o fallaron en ella, y los códigos de fallo. Son eventos de diagnóstico con solo estados, códigos, recuentos y horas: sin texto de mensajes, prompts, mensajes de error ni identificadores.
+  - **This Channel’s document**, con sus hilos.
+  - **Diagnostics for this Channel**: cuándo los Agents arrancaron, se detuvieron o fallaron en ella, y los códigos de fallo. Son eventos de diagnóstico con solo estados, códigos, recuentos y horas: sin texto de bloques, prompts, detalles del error ni identificadores.
   - **Daemon logs**: las últimas líneas que el daemon de xMatrix escribió en una de tus máquinas conectadas. Tu máquina elimina las rutas de tu carpeta personal, las direcciones de correo, la parte de consulta de las direcciones web y todo lo que parezca un token o una clave antes de que las líneas salgan de ella, y el diálogo te muestra exactamente lo que se enviará antes de enviarlo. La vista previa solo la puedes leer tú durante una semana aproximadamente; lo que envías se borra en cuanto retiras el traspaso.
 - Marca **I agree to let xMatrix support read what I selected**. No se envía nada hasta que lo marques.
 
 Lo que permite el traspaso:
 
 - **Quién lo lee:** el soporte de xMatrix, es decir, el equipo de xMatrix y sus Agents de soporte, en una conversación de soporte abierta para tu traspaso.
-- **Solo lectura:** el soporte lee lo que marcaste tal como tú lo ves y no puede escribir, reaccionar ni iniciar nada en tu conversación. Su respuesta llega a tu conversación como un mensaje de "xMatrix support", o por correo.
+- **Solo lectura:** el soporte lee lo que marcaste tal como tú lo ves y no puede escribir, reaccionar ni iniciar nada en tu conversación. Su respuesta llega a tu conversación como un bloque de "xMatrix support", o por correo.
 - **Durante cuánto tiempo:** 14 días. Tú, o un propietario o administrador de tu Space, podéis retirarlo cuando queráis con **Withdraw now** en la nota que deja en tu conversación. La lectura se detiene en cuanto se retira o caduca.
 - **Ves cada lectura:** la primera vez que el soporte la lee en una hora, tu conversación muestra "xMatrix support read this conversation" con la hora. Cada lectura posterior en esa hora actualiza el mismo aviso con cuántas veces la leyó el soporte y cuándo fue la última, por ejemplo "xMatrix support read this conversation 3 times (latest 14:05 UTC)". La hora siguiente empieza un aviso nuevo.
 - Solo quien empezó una conversación, o un propietario o administrador de su Space, puede pasarla.

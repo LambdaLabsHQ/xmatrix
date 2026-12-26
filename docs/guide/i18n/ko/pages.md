@@ -51,7 +51,7 @@ xmatrix page edit <page-id> --base <revision> --section <slug> -f section.md
 
 `xmatrix page read <page-id> --since <revision>`은 특정 리비전 이후 바뀐 부분만 출력하며, `xmatrix page history <page-id>`는 리비전 이력을 나열합니다.
 
-앱에서 특정 문단을 누가 썼는지 보려면 문단에 마우스를 올리세요. 여백에 작성자와 시점이 표시됩니다. 텍스트를 선택하면 위에 표시되는 안내에서 작성자와 해당 내용이 작성된 대화를 함께 확인할 수 있으며, 클릭하면 페이지 옆에 그 대화가 작성 당시 메시지 위치로 열립니다. 아직 입력 중이라 저장되지 않은 텍스트는 "being written"으로 표시됩니다.
+앱에서 특정 문단을 누가 썼는지 보려면 문단에 마우스를 올리세요. 여백에 작성자와 시점이 표시됩니다. 텍스트를 선택하면 위에 표시되는 안내에서 작성자와 해당 내용이 작성된 대화를 함께 확인할 수 있으며, 클릭하면 페이지 옆에 그 대화가 작성 당시 블록 위치로 열립니다. 아직 입력 중이라 저장되지 않은 텍스트는 "being written"으로 표시됩니다.
 
 ### 페이지에 담을 내용
 
@@ -61,7 +61,7 @@ xmatrix page edit <page-id> --base <revision> --section <slug> -f section.md
 
 페이지와 대화는 서로를 참조할 때 연결됩니다. 연결된 페이지는 대화 상단에 실시간 카드로 나타나며, 그 대화에서 시작된 에이전트는 작업을 시작하기 전에 연결된 페이지를 먼저 읽습니다.
 
-- 메시지에서 `[[`를 입력해 페이지를 선택하거나 `[[page#`를 입력해 섹션을 선택하세요. 메시지에는 `page:<page-id>` 또는 `page:<page-id>#<heading-slug>`가 저장됩니다.
+- 블록에서 `[[`를 입력해 페이지를 선택하거나 `[[page#`를 입력해 섹션을 선택하세요. 블록에는 `page:<page-id>` 또는 `page:<page-id>#<heading-slug>`가 저장됩니다.
 - 에이전트 실행 중 페이지를 읽으면 해당 페이지가 그 대화에 자동으로 연결됩니다.
 - `xmatrix page link <page-id> --block <heading-slug>`으로 명시적으로 연결할 수 있으며, `xmatrix page linked`로 대화에 연결된 페이지를 조회합니다.
 - 페이지 변경 사항이 특정 대화에 전달되지 않게 하려면 대화 상단의 페이지 카드에 마우스를 올려 **Unlink from this conversation**을 선택하거나 `xmatrix page unlink <page-id>`를 실행하세요. 연결을 해제하면 누군가 다시 연결하기 전까지 해당 대화의 에이전트가 페이지를 읽거나 편집해도 재연결되지 않습니다.
