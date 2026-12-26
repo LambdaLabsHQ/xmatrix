@@ -2982,6 +2982,7 @@ export interface MbtChannelSummarySyncInput {
   readonly hasCurrentLastMessage: boolean;
   readonly currentPreviewTimeMs: number;
   readonly lastMessageSameValue: boolean;
+  readonly currentLastMessageRemoved: boolean;
 }
 
 export interface MbtChannelSummarySyncPlan {
@@ -2989,6 +2990,7 @@ export interface MbtChannelSummarySyncPlan {
   readonly nextMessageCount: number;
   readonly useIncomingUpdatedAt: boolean;
   readonly useIncomingLastMessage: boolean;
+  readonly clearLastMessage: boolean;
 }
 
 export interface MbtChannelVisibilityGuardInput {

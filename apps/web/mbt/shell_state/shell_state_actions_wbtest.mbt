@@ -365,7 +365,8 @@ test "desktop_bridge_planner and payload_builders" {
   )
   assert_eq(proj.length(), 3)
   assert_eq(proj[0].replyBody, "hello")
-  assert_eq(proj[1].replyBody, "Message recalled")
+  assert_false(proj[1].hasReplyTarget)
+  assert_eq(proj[1].replyBody, "")
 
   let regJson = ss_build_agent_registration_command_json({
     commandId: "cmd1", spaceId: "sp1", ownerUserId: "u1", machineId: "m1", harness: "codex",

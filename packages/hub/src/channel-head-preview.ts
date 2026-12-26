@@ -41,7 +41,7 @@ export function channelHeadPreview(head: ChannelHeadMessage): ChannelReplyContex
     messageId: head.messageId,
     sequence: head.sequence,
     from,
-    bodyPreview: head.recalledAt ? "Message recalled" : bodyPreview ?? "",
+    bodyPreview: head.recalledAt ? "" : bodyPreview ?? "",
     sentAt: head.sentAt,
     ...(head.editedAt ? { editedAt: head.editedAt } : {}),
     ...(head.recalledAt ? { recalledAt: head.recalledAt } : {}),
@@ -50,17 +50,21 @@ export function channelHeadPreview(head: ChannelHeadMessage): ChannelReplyContex
 
 /**
  * Replace the stored head a catalog Channel carries with the preview clients
- * read (`SerializedChannel.lastMessage`).
+ * read (`SerializedChannel.lastMessage`). Removed blocks are omitted so lists
+ * never show chat-room recall tombstones.
  */
 export function withChannelHeadPreview(channel: Record<string, unknown>): Record<string, unknown> {
   const { headMessage, waitingMessage, ...rest } = channel;
   const attention = rest.attention;
+  const visibleHead = headMessage && typeof headMessage === "object" && !(headMessage as ChannelHeadMessage).recalledAt
+    ? headMessage as ChannelHeadMessage : undefined;
+  const visibleWaiting = waitingMessage && typeof waitingMessage === "object" && !(waitingMessage as ChannelHeadMessage).recalledAt
+    ? waitingMessage as ChannelHeadMessage : undefined;
   return {
     ...rest,
-    ...(headMessage && typeof headMessage === "object"
-      ? { lastMessage: channelHeadPreview(headMessage as ChannelHeadMessage) } : {}),
-    // The message that waits on the reader rides its attention summary, in the row preview's shape.
-    ...(waitingMessage && typeof waitingMessage === "object" && attention && typeof attention === "object"
-      ? { attention: { ...attention, lastMessage: channelHeadPreview(waitingMessage as ChannelHeadMessage) } } : {}),
+    ...(visibleHead ? { lastMessage: channelHeadPreview(visibleHead) } : {}),
+    // The block that waits on the reader rides its attention summary, in the row preview's shape.
+    ...(visibleWaiting && attention && typeof attention === "object"
+      ? { attention: { ...attention, lastMessage: channelHeadPreview(visibleWaiting) } } : {}),
   };
 }

@@ -25,6 +25,7 @@ export function threadReplyPreviews(
     if (!previous || revision(reply) >= revision(previous)) replies.set(reply.messageId, reply);
   }
   return [...replies.values()]
+    .filter((reply) => !reply.recalledAt && !reply.deletedAt)
     .sort((left, right) => left.sequence !== undefined && right.sequence !== undefined
       ? left.sequence - right.sequence
       : Date.parse(left.sentAt) - Date.parse(right.sentAt))
@@ -33,7 +34,7 @@ export function threadReplyPreviews(
       id: reply.messageId,
       author: reply.from.label,
       face: faceOfSender(reply.from),
-      body: reply.recalledAt ? "Message recalled" : reply.body ||
+      body: reply.body ||
         (reply.attachments?.length ? `${reply.attachments.length} attachment${reply.attachments.length === 1 ? "" : "s"}` : ""),
     }));
 }

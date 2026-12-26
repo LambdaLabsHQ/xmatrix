@@ -43,10 +43,12 @@ test("scanLiveDocumentBoundaries rejects reintroduced unanchored Hub notices and
     write("packages/hub/src/registration-launch-dispatch.ts", "withTargetedDeliveryFallback(x);");
     write("apps/web/src/components/dashboard/mention-directory.ts", "resolveMentionAddressPolicy(x);");
     write("apps/web/src/components/dashboard/mention-read-state.ts", "buildMentionDirectory(x); createMentionAddressResolver(y);");
+    write("packages/db/src/channel-catalog.ts", "const sql = 'head.recalled_at IS NULL';");
+    write("packages/db/src/page-conversations.ts", "const sql = 'm.recalled_at IS NULL';");
     assert.deepEqual(scanLiveDocumentBoundaries(tmp), []);
 
-    write("packages/hub/src/leak.ts", "async function appendHubNotice() { return 'xmatrix.questionnaire.withdrawn'; } const k = 'xmatrix.questionnaire_answer.v1';");
-    write("apps/web/src/components/dashboard/bad.ts", "function isSettledSystemTransitionLog(m) { return isNornAskProgramMessage(m.id); } const k = 'xmatrix.questionnaire_answer.v1';");
+    write("packages/hub/src/leak.ts", "async function appendHubNotice() { return 'xmatrix.questionnaire.withdrawn'; } const k = 'xmatrix.questionnaire_answer.v1'; const r = 'Message recalled';");
+    write("apps/web/src/components/dashboard/bad.ts", "function isSettledSystemTransitionLog(m) { return isNornAskProgramMessage(m.id); } const k = 'xmatrix.questionnaire_answer.v1'; const c = 'Confirm recall';");
 
     write("packages/hub/src/questionnaire-answer-inbox.ts", "deliverAgentInboxWake(x); dispatchProductMessageAppend(x);");
     write("packages/hub/src/channel-messages.ts", "mirrorAgentInboxWake(); isNonDocumentRuntimeRecord(x);");
@@ -56,6 +58,8 @@ test("scanLiveDocumentBoundaries rejects reintroduced unanchored Hub notices and
     assert.equal(violations.some((v) => v.includes("appendHubNotice")), true);
     assert.equal(violations.some((v) => v.includes("xmatrix.questionnaire.withdrawn")), true);
     assert.equal(violations.some((v) => v.includes("questionnaire-answer metadata literal")), true);
+    assert.equal(violations.some((v) => v.includes("Message recalled")), true);
+    assert.equal(violations.some((v) => v.includes("Confirm recall")), true);
     assert.equal(violations.some((v) => v.includes("isSettledSystemTransition")), true);
     assert.equal(violations.some((v) => v.includes("isNornAskProgramMessage")), true);
   } finally {
