@@ -715,8 +715,9 @@ function canRenderFastRestingProseRow(
 ): boolean {
   const m = props.message;
   const displayBody = normalizeMessageBodyForDisplay(m.body, m.senderKind);
+  const { hasPageEdits: _ignoredPageEdits, ...proseSharedFlags } = sharedFastRowFlags(props, blockStreamEntry, cursorAssignment);
   return wvm.wvmCanRenderFastRestingProseRow({
-    ...sharedFastRowFlags(props, blockStreamEntry, cursorAssignment),
+    ...proseSharedFlags,
     isJoined: Boolean(props.isJoined),
     liveEditActive: Boolean(props.liveEditActive),
     liveEditFocused: Boolean(props.liveEditFocused),
@@ -1142,6 +1143,9 @@ function FastRestingProseMessageRow({
                 </div>
             </div>
           </div>
+          {props.pageEdits?.length && props.channel ? (
+            <PageEditCards edits={props.pageEdits} channelId={props.channel.id} messageId={messageId} />
+          ) : null}
           {message.ownedConnectorGroups?.length && props.renderConnectorGroup ? (
             <FlowUnplacedEmbeddedCards
               connectorGroups={message.ownedConnectorGroups}
@@ -1567,7 +1571,7 @@ function FullMessageRow({
   ]);
   const connectorReceipt = useMemo(() => (message.senderKind !== "app" ? undefined
     : message.provenance === "system_fact" ? parseConnectorReceipt(message.body)
-    : privateEventOwner ? [{ subject: "New message", detail: "", private: true }] : undefined),
+    : privateEventOwner ? [{ subject: "New update", detail: "", private: true }] : undefined),
   [message.senderKind, message.provenance, message.body, privateEventOwner]);
 
   const questionnaire = questionnaireMetadata(message.metadata);
@@ -2480,7 +2484,6 @@ function FullMessageRow({
       onCancelLiveEdit?.(message.messageId);
     }
   }, [editing, isActivelyStreaming, liveEditActive, message.messageId, onCancelLiveEdit]);
-  const canEditMessage = rowCaps.canEditMessage;
   const canRecallMessage = rowCaps.canRecallMessage;
 
   const viewBodyRef = useRef<HTMLDivElement | null>(null);
@@ -3100,7 +3103,7 @@ function FullMessageRow({
             </span>
           )}
           {message.senderKind === "agent" && !message.reservedSystemAgent && senderStatus === "offline" && (
-            <span className={tagClass("app-sender-instance-stale-badge")} title="This message came from an agent instance that is no longer live in this channel.">
+            <span className={tagClass("app-sender-instance-stale-badge")} title="This block was written by an agent instance that is no longer live in this Flow.">
               instance offline
             </span>
           )}
@@ -3135,7 +3138,7 @@ function FullMessageRow({
           onCopy={() => void copyMessage()}
           onWriteAtBlock={onWriteAtBlock ? () => onWriteAtBlock(message) : undefined}
           onRerunCommand={onRerunCommand ? () => onRerunCommand(message) : undefined}
-          onReact={(emoji) => onReact(message, emoji)} onEdit={canEditMessage && (!editing || isAlwaysLiveSurface) ? requestEdit : undefined}
+          onReact={(emoji) => onReact(message, emoji)}
           blockFolded={isMetadataFoldedBlock}
           onToggleFold={canToggleDefaultBlockFold ? handleToggleDefaultBlockFold : undefined}
           onDismiss={canDismissProblemNotice ? handleDismissProblem : undefined}
@@ -3185,9 +3188,7 @@ function FullMessageRow({
             />
           )
         )}
-        {recalled ? (
-          !message.localSave && <p className="py-1 text-sm italic text-muted-foreground">This message was recalled.</p>
-        ) : editing && message.messageId ? (
+        {recalled ? null : editing && message.messageId ? (
           <div
             className="relative"
             data-coeditable-block={canCoEditBlock ? "true" : undefined}

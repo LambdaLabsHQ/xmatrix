@@ -71,7 +71,7 @@ test("append commits structured invocation intent, live routing, card waits, bil
     selections: [{ start: 0, end: 19, text: "@codex:new:org/repo", target: { kind: "capability", harness: "codex" } }],
   };
   const db = database((q) => placement(q) ?? (
-    q.name === "message_append_preflight_v5" ? [preflightRow()]
+    q.name === "message_append_preflight_launch_v1" ? [preflightRow()]
       : q.name === "registration_authority_active_v1" ? [{ mode: "composite" }]
       : q.name?.startsWith("channel_capability_runtime_") ? [OPEN_CH]
       : q.name === "message_invocation_selection_authorize_v1" ? [{ harness: "codex" }]

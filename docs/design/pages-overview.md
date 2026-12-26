@@ -85,7 +85,7 @@ were handled on this visit):
      the week, as one list with the newest first.
    - Each open Norn request they hold (`ask`, `choose`, `confirm`), answered
      where it stands: an option, their own words, or declined.
-   - Each conversation with a declared wait on them (`xmatrix send --wait`):
+   - Each conversation with a declared wait on them (`⟦doc append wait⟧`):
      answered in a line, or marked done.
 
    A row is one sentence out of a conversation, and "merge it as in the

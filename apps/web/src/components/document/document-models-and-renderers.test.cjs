@@ -61,9 +61,12 @@ const {
 } = require("./task-list-model.ts");
 const { codeLanguageLabel } = require("../dashboard/code-highlight.ts");
 const {
+  EDITABLE_LINK_CLASS,
+  isDirectOpenDocumentLink,
   isExternalDocumentLinkProtocol,
   isInternalDocumentLinkProtocol,
   isOpenableDocumentLinkProtocol,
+  resolveDocumentLinkHref,
 } = require("./document-link.ts");
 const {
   editableMarkdownOf,
@@ -87,6 +90,22 @@ test("document link protocols follow browser links or internal app schemes", () 
     assert.equal(isInternalDocumentLinkProtocol(protocol), false);
     assert.equal(isOpenableDocumentLinkProtocol(protocol), false);
   }
+  const fakeAnchor = (rawHref, protocol, resolvedHref = rawHref) => ({
+    protocol,
+    href: resolvedHref,
+    getAttribute: (name) => (name === "href" ? rawHref : null),
+  });
+  assert.equal(isDirectOpenDocumentLink(fakeAnchor("channel:11111111-1111-4111-8111-111111111111", "channel:")), true);
+  assert.equal(isDirectOpenDocumentLink(fakeAnchor("page:11111111-1111-4111-8111-111111111111", "page:")), true);
+  assert.equal(isDirectOpenDocumentLink(fakeAnchor("xmatrix:connector/bingwebmaster", "xmatrix:")), true);
+  assert.equal(isDirectOpenDocumentLink(fakeAnchor("https://example.test", "https:")), false);
+  assert.equal(isDirectOpenDocumentLink(fakeAnchor("#section:retry", "https:", "https://xmatrix.sh/app#section:retry")), false);
+  assert.equal(resolveDocumentLinkHref(fakeAnchor("#section:retry", "https:", "https://xmatrix.sh/app#section:retry")), "#section:retry");
+  assert.equal(resolveDocumentLinkHref(fakeAnchor("channel:abc", "channel:", "channel:abc")), "channel:abc");
+  assert.equal(resolveDocumentLinkHref(fakeAnchor("/app/space", "https:", "https://xmatrix.sh/app/space")), "https://xmatrix.sh/app/space");
+  assert.match(EDITABLE_LINK_CLASS, /\[href\^='channel:'\]/u);
+  assert.match(EDITABLE_LINK_CLASS, /\[href\^='page:'\]/u);
+  assert.match(EDITABLE_LINK_CLASS, /\[href\^='xmatrix:'\]/u);
 });
 
 test("attributed-quote-model and callout-model: parsing, href safety, classification, and HAST", () => {

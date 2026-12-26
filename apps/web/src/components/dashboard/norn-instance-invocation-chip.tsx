@@ -51,7 +51,7 @@ function deliveryView(name: string, now: number, target: SerializedAgentMessageT
     return status("Unconfirmed", "The original Run has ended. No execution was recorded for this request.", false);
   }
   if (target && now - Date.parse(target.createdAt) < STATUS_FRESH_MS) {
-    return status("Sent", "The request was published and is waiting for execution evidence.", false);
+    return status("Saved", "The request was published and is waiting for execution evidence.", false);
   }
   return status("Unconfirmed", "No execution was recorded for this request.", false);
 }

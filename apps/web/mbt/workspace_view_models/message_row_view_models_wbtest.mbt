@@ -357,7 +357,6 @@ fn base_fast_prose_input() -> WvmFastRestingProseInput {
     isJumpHighlighted: false,
     hasOpenReductionAnchors: false,
     hasReadingFocus: false,
-    hasPageEdits: false,
     hasMemoryEmbeds: false,
     hasLinkedMemory: false,
     hasInvocationActivity: false,
@@ -401,7 +400,7 @@ test "fast resting prose and github slip predicates" {
   assert_eq(wvm_can_render_fast_resting_prose_row({ ..b, isJoined: false }), false)
   assert_eq(wvm_can_render_fast_resting_prose_row({ ..b, liveEditActive: true }), false)
   assert_eq(wvm_can_render_fast_resting_prose_row({ ..b, waitsOnReader: true }), false)
-  assert_eq(wvm_can_render_fast_resting_prose_row({ ..b, hasPageEdits: true }), false)
+  assert_eq(wvm_can_render_fast_resting_prose_row({ ..b, hasMemoryEmbeds: true }), false)
   assert_eq(wvm_can_render_fast_resting_prose_row({ ..b, senderKind: "system" }), false)
   assert_eq(wvm_can_render_fast_resting_prose_row({ ..b, hasBlockingMessageFlags: true }), false)
 
@@ -659,7 +658,7 @@ test "capabilities, edit commit, save failure, context menu, attachments, and he
 
   // Local save failure banner
   assert_eq(wvm_build_local_save_failure_model(Some("unconfirmed"), true, false).conflictSummary, "Compare with last known saved text")
-  assert_eq(wvm_build_local_save_failure_model(Some("denied"), false, false).messageText, "Not saved. Check access to this message.")
+  assert_eq(wvm_build_local_save_failure_model(Some("denied"), false, false).messageText, "Not saved. Check access to this block.")
   assert_eq(wvm_build_local_save_failure_model(Some("merge"), false, false).messageText, "Original kept. Merge not confirmed.")
   assert_eq(wvm_build_local_save_failure_model(Some("files"), false, false).messageText, "Text recovered. Attach your files again before saving.")
   assert_eq(wvm_build_local_save_failure_model(Some("invalid"), false, false).messageText, "Not saved. Review your changes.")

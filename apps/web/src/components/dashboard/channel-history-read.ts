@@ -378,7 +378,7 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
           tailContiguity.forget(channelId);
         }
         const markFullTailRead = replacement?.mark ?? beginHistoryTailRead();
-        const releaseOpeningHold = !replacement && !authoritativeRebuild && hasPreload
+        const releaseOpeningHold = !replacement && !authoritativeRebuild
           ? historyPreloadRef.current.holdOpening?.(historyPreloadKey(accessToken, channelId))
           : undefined;
         try {
@@ -489,7 +489,7 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
       if ((changed !== channelId && changed !== null) || historyBook.has(channelId)) return;
       // If the active window was intentionally evicted (e.g. channel permission
       // or space change), enter loading state immediately instead of flashing
-      // "No messages yet." while the replacement read is in flight.
+      // "No content yet." while the replacement read is in flight.
       setLoadingHistory(true);
       windowRead.abort();
       windowRead = new AbortController();

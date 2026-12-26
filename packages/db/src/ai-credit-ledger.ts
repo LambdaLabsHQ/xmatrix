@@ -38,11 +38,15 @@ export interface AiCreditReserveInput {
   readonly tier: AiCreditTier;
   readonly reserveCredits: number;
   readonly maxTaskCapCredits: number;
+  /** A default budget may use the remaining balance under the ledger lock. */
+  readonly allowPartial?: boolean;
   readonly now?: string;
 }
 
 export interface AiCreditReserveResult {
   readonly reservationId: string;
+  /** A replay cannot authorize another inference or tool run. */
+  readonly replayed?: true;
   readonly plan: BillingPlan;
   readonly tier: AiCreditTier;
   readonly pool: AiCreditPool;
@@ -312,16 +316,18 @@ export class PostgresAiCreditLedger implements DocAiLedger {
 
       // Idempotent replay on (space_id, command_id).
       const existing = await queryOne(
-        tx, "ai_reserve_idempotency_v1",
-        `SELECT reservation_id,plan,tier,pool,reserved_credits,max_task_cap_credits
+        tx, "ai_reserve_idempotency_v2",
+        `SELECT reservation_id,actor_user_id,plan,tier,pool,reserved_credits,max_task_cap_credits
           FROM data.space_ai_credit_reservations
           WHERE space_id = $1 AND command_id = $2 LIMIT 1`,
         [spaceId, commandId],
       );
       if (existing) {
         if (
+          existing.actor_user_id !== actorUserId ||
           existing.tier !== input.tier ||
-          Number(existing.reserved_credits) !== input.reserveCredits ||
+          (Number(existing.reserved_credits) !== input.reserveCredits &&
+            !(input.allowPartial && Number(existing.reserved_credits) < input.reserveCredits)) ||
           Number(existing.max_task_cap_credits) !== input.maxTaskCapCredits
         ) {
           throw new BillingControlError("idempotency_conflict", 409, "command id was reused with different AI credit parameters");
@@ -335,6 +341,7 @@ export class PostgresAiCreditLedger implements DocAiLedger {
         });
         return {
           reservationId: String(existing.reservation_id),
+          replayed: true,
           plan: String(existing.plan) as BillingPlan,
           tier: String(existing.tier) as AiCreditTier,
           pool: String(existing.pool) as AiCreditPool,
@@ -367,6 +374,13 @@ export class PostgresAiCreditLedger implements DocAiLedger {
       let storedPermanentPackUsed = 0;
 
       if (entitled.plan !== "business") {
+        // Different Spaces can share an owner. Create the row before locking so
+        // concurrent first turns cannot both observe an unused lifetime grant.
+        await execQuery(tx, "ai_reserve_trial_init_v1",
+          `INSERT INTO data.account_ai_trial_state
+            (owner_user_id, trial_limit, credits_used, version, created_at, updated_at)
+            VALUES ($1, $2, 0, 1, $3, $3) ON CONFLICT (owner_user_id) DO NOTHING`,
+          [ownerUserId, trialLimit, nowIso]);
         const trialRow = await queryOne(
           tx, "ai_reserve_trial_lock_v1",
           "SELECT trial_limit, credits_used FROM data.account_ai_trial_state WHERE owner_user_id = $1 FOR UPDATE",
@@ -413,10 +427,10 @@ export class PostgresAiCreditLedger implements DocAiLedger {
       });
 
       const includedRemaining = input.tier === "select" ? snap.selectRemaining : snap.standardRemaining;
-      const plan = planAiDualPoolReserve({
+      const planFor = (reserveCredits: number) => planAiDualPoolReserve({
         isBusiness: entitled.plan === "business",
         tier: input.tier,
-        reserveCredits: input.reserveCredits,
+        reserveCredits,
         maxTaskCap: input.maxTaskCapCredits,
         trialRemaining: snap.trialRemaining,
         includedRemaining,
@@ -424,6 +438,14 @@ export class PostgresAiCreditLedger implements DocAiLedger {
         permanentPackRemaining: snap.permanentPackBalance,
       });
 
+      // The verified planner returns the available balance on a shortage.
+      // Reuse its waterfall under the same lock without changing explicit budgets.
+      const initial = planFor(input.reserveCredits);
+      const reservedCredits = input.allowPartial && !initial.allowed && initial.remainingAfter > 0
+        && initial.remainingAfter < input.reserveCredits
+        ? initial.remainingAfter
+        : input.reserveCredits;
+      const plan = reservedCredits === input.reserveCredits ? initial : planFor(reservedCredits);
       if (!plan.allowed) {
         const code = plan.rejectCode ?? "ai_credits_exhausted";
         const message = code === "ai_business_required"
@@ -441,15 +463,12 @@ export class PostgresAiCreditLedger implements DocAiLedger {
 
       if (entitled.plan !== "business") {
         await execQuery(
-          tx, "ai_reserve_trial_upsert_v1",
-          `INSERT INTO data.account_ai_trial_state
-            (owner_user_id, trial_limit, credits_used, version, created_at, updated_at)
-            VALUES ($1, $2, $3, 1, $4, $4)
-            ON CONFLICT (owner_user_id) DO UPDATE SET
-              credits_used = data.account_ai_trial_state.credits_used + $3,
-              version = data.account_ai_trial_state.version + 1,
-              updated_at = GREATEST($4, data.account_ai_trial_state.created_at)`,
-          [ownerUserId, trialLimit, plan.fromTrial, nowIso],
+          tx, "ai_reserve_trial_debit_v1",
+          `UPDATE data.account_ai_trial_state
+            SET credits_used = credits_used + $2, version = version + 1,
+              updated_at = GREATEST($3, created_at)
+            WHERE owner_user_id = $1`,
+          [ownerUserId, plan.fromTrial, nowIso],
         );
       } else {
         const nextStandardUsed = snap.standardUsed + (input.tier === "auto" ? plan.fromIncluded : 0);
@@ -511,7 +530,7 @@ export class PostgresAiCreditLedger implements DocAiLedger {
           input.tier,
           plan.pool,
           periodStart,
-          input.reserveCredits,
+          reservedCredits,
           input.maxTaskCapCredits,
           plan.fromTrial,
           plan.fromIncluded,
@@ -526,7 +545,7 @@ export class PostgresAiCreditLedger implements DocAiLedger {
         plan: entitled.plan,
         tier: input.tier,
         pool: plan.pool,
-        reservedCredits: input.reserveCredits,
+        reservedCredits,
         remainingCredits: plan.remainingAfter,
       };
     });

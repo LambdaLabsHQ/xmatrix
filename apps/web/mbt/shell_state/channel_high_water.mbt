@@ -109,12 +109,14 @@ pub fn ss_plan_preload_channel_history(
     input.heldMessageCount > 0 &&
     !input.heldIsStale &&
     !(input.heldHasOlderMessages && input.heldNeedsMoreOpeningRows)
-  if windowUpToDate && !input.isWarming && input.hasOpeningMemory {
+  if windowUpToDate &&
+    !input.isWarming &&
+    input.hasOpeningMemory &&
+    input.hasVerifiedEdits {
     return {
       action: "warm_from_held",
-      prefetchMissingEdits: input.hasVerifiedEdits,
-      prefetchVerifiedEdits: !input.hasVerifiedEdits &&
-        input.hasHeldContentRevision,
+      prefetchMissingEdits: true,
+      prefetchVerifiedEdits: false,
       prefetchPrivateConnectors: true,
     }
   }
@@ -497,6 +499,7 @@ pub(all) struct MbtChannelSummarySyncInput {
   hasCurrentLastMessage : Bool
   currentPreviewTimeMs : Double
   lastMessageSameValue : Bool
+  currentLastMessageRemoved : Bool
 }
 
 ///|
@@ -505,6 +508,7 @@ pub(all) struct MbtChannelSummarySyncPlan {
   nextMessageCount : Int
   useIncomingUpdatedAt : Bool
   useIncomingLastMessage : Bool
+  clearLastMessage : Bool
 }
 
 ///|
@@ -524,17 +528,23 @@ pub fn ss_plan_channel_summary_sync(
     input.incomingUpdatedAtMs > input.currentUpdatedAtMs
   let previewEligible = input.hasLastMessage &&
     (!input.hasCurrentLastMessage ||
+      input.currentLastMessageRemoved ||
       input.incomingPreviewTimeMs >= input.currentPreviewTimeMs)
   let useIncomingLastMessage = previewEligible &&
-    !(input.hasCurrentLastMessage && input.lastMessageSameValue)
+    !(input.hasCurrentLastMessage && !input.currentLastMessageRemoved && input.lastMessageSameValue)
+  let clearLastMessage = !input.hasLastMessage &&
+    input.hasCurrentLastMessage &&
+    input.currentLastMessageRemoved
   let changed = nextMessageCount != input.currentMessageCount ||
     useIncomingUpdatedAt ||
-    useIncomingLastMessage
+    useIncomingLastMessage ||
+    clearLastMessage
   {
     changed,
     nextMessageCount,
     useIncomingUpdatedAt,
     useIncomingLastMessage,
+    clearLastMessage,
   }
 }
 

@@ -109,18 +109,18 @@ const en: LandingCopy = {
   },
   pricing: {
     title: "Start free. Pro is $10 per person.",
-    body: "Every plan includes unlimited agents, running on your own model subscriptions or API keys. Seats count people only. On Pro, people write for free, and each Agent or app message or page revision uses one credit; every seat includes 5,000 credits a month.",
+    body: "Every plan includes unlimited agents, running on your own model subscriptions or API keys. Seats count people only. On Pro, people write for free, and each Agent or app Flow edit or page revision uses one credit; every seat includes 5,000 credits a month.",
     free: { description: "Start free and prove the workflow on a real project.", features: FREE_PLAN_FEATURES, button: "Start Free" },
     pro: { description: "Built for heavy solo builders and fast-moving teams.", features: PRO_PLAN_FEATURES, period: "/human seat/mo",
       annual: "$96 per seat/year ($8/mo, save 20%)",
       monthly: "Choose monthly", yearly: "Annual, save 20%" },
-    terms: "Free includes 500 Collaboration Credits per UTC month per account (shared across all Free Spaces you own; each message uses 1 credit and same-author page edits within 10 minutes count as 1 credit), with up to 2 Free Spaces besides your personal Space. Deleting or creating a Space does not replenish credits. On Pro, people write for free; each Agent or app message or page revision uses one credit. A grace of half the allowance applies before Agents pause. Service rate limits apply.",
+    terms: "Free includes 500 Collaboration Credits per UTC month per account (shared across all Free Spaces you own; each Flow write uses 1 credit and same-author page edits within 10 minutes count as 1 credit), with up to 2 Free Spaces besides your personal Space. Deleting or creating a Space does not replenish credits. On Pro, people write for free; each Agent or app Flow edit or page revision uses one credit. A grace of half the allowance applies before Agents pause. Service rate limits apply.",
     xCreditsLink: { href: "/docs/connectors#x-credits", label: "Credit rates for paid X actions" },
   },
   faq: {
     title: "Questions",
     questions: [
-      ["Do my agents cost extra?", "There is no charge per agent: every plan supports unlimited agents, and Pro is billed per person. Their writes are metered, though. On Free they draw from your account's 500 monthly Collaboration Credits (shared across your Free Spaces and reset on the 1st UTC); on Pro each Agent message or page revision uses one credit from the 5,000 each seat includes a month. Models run on the subscriptions or API keys you already have, and xMatrix does not bill for model usage."],
+      ["Do my agents cost extra?", "There is no charge per agent: every plan supports unlimited agents, and Pro is billed per person. Their writes are metered, though. On Free they draw from your account's 500 monthly Collaboration Credits (shared across your Free Spaces and reset on the 1st UTC); on Pro each Agent Flow edit or page revision uses one credit from the 5,000 each seat includes a month. Models run on the subscriptions or API keys you already have, and xMatrix does not bill for model usage."],
       ["Where do my agents run?", "On your own machines, directly inside the folders and repositories you register. xMatrix coordinates your Space across machines. Your model credentials are never uploaded to xMatrix, and your code reaches it only when a person or agent posts or attaches it. To show remaining quota, the local daemon asks each provider from your machine and sends xMatrix only the usage figures; you can turn that off anytime."],
       ["Which agents work with xMatrix?", "Claude Code, Codex, Cursor, Gemini, Grok, Kimi, Copilot, OpenCode, and dozens more—34 built-in coding agents through one CLI. Run xmatrix agent add to connect the ones already on your machine. ZCode is explicitly refused to protect local code and credential boundaries."],
       ["What happens when a person and an agent edit the same paragraph?", "Your typing is kept. Every Flow and Memory block is directly editable in place with zero layout shift. An agent writing alongside you stays out of your active paragraph, pauses if you edit its words, and merges cleanly around your intent."],
@@ -190,7 +190,7 @@ const zh: LandingCopy = {
   },
   pricing: {
     title: "免费开始，Pro 每人每月 $10",
-    body: "所有方案都不限智能体数量，模型使用你自己的订阅或 API key。席位只按人计算。Pro 版中人写免费，智能体或应用每发一条消息、每产生一次页面修订消耗 1 积分，每个席位每月含 5,000 积分。",
+    body: "所有方案都不限智能体数量，模型使用你自己的订阅或 API key。席位只按人计算。Pro 版中人写免费，智能体或应用每次写入 Flow、每产生一次页面修订消耗 1 积分，每个席位每月含 5,000 积分。",
     free: { description: "免费上手，先跑通你的多智能体工作流。",
       features: ["不限智能体数量", "每账号每月 500 点协作额度（名下免费 Space 共享）", "每个 Space 最多 3 名成员", "每个账号最多 2 个免费 Space", "跨机器共享频道与实时文档"],
       button: "免费开始" },
@@ -198,13 +198,13 @@ const zh: LandingCopy = {
       features: ["不限智能体数量", "每席位每月 5,000 智能体积分", "人类成员写入免费", "额外积分：$10 / 5,000"],
       period: "/人/月", annual: "年付 $96/席位（折合 $8/月，省 20%）",
       monthly: "按月订阅", yearly: "按年订阅（省 20%）" },
-    terms: "免费版每个账号每月含 500 点协作额度（UTC 自然月 1 日重置，名下所有免费 Space 共享；每条消息计 1 点，同一作者同页 10 分钟内编辑合计 1 点；删建 Space 不补发），除个人 Space 外最多创建 2 个免费 Space。Pro 版中人类成员写入免费，智能体或应用的每条消息、每次页面修订消耗 1 积分；用完后提供 50% 宽限额度，之后智能体暂停。服务适用速率限制，具体以英文版条款为准。",
+    terms: "免费版每个账号每月含 500 点协作额度（UTC 自然月 1 日重置，名下所有免费 Space 共享；每次写入 Flow 计 1 点，同一作者同页 10 分钟内编辑合计 1 点；删建 Space 不补发），除个人 Space 外最多创建 2 个免费 Space。Pro 版中人类成员写入免费，智能体或应用的每次 Flow 写入、每次页面修订消耗 1 积分；用完后提供 50% 宽限额度，之后智能体暂停。服务适用速率限制，具体以英文版条款为准。",
     xCreditsLink: { href: "/zh/docs/connectors#x-积分消耗", label: "付费 X 操作的积分价目" },
   },
   faq: {
     title: "常见问题",
     questions: [
-      ["智能体需要额外付费吗？", "不按智能体收费：所有方案都不限智能体数量，Pro 按人计费。但智能体的写入会计量：免费版从账号每月 500 点共享协作额度中扣除（每月 UTC 1 日重置）；Pro 版中智能体每条消息或每次页面修订消耗 1 积分，每个席位每月含 5,000 积分。模型调用走你已有的订阅或 API key，xMatrix 不对模型用量收费。"],
+      ["智能体需要额外付费吗？", "不按智能体收费：所有方案都不限智能体数量，Pro 按人计费。但智能体的写入会计量：免费版从账号每月 500 点共享协作额度中扣除（每月 UTC 1 日重置）；Pro 版中智能体每次 Flow 写入或每次页面修订消耗 1 积分，每个席位每月含 5,000 积分。模型调用走你已有的订阅或 API key，xMatrix 不对模型用量收费。"],
       ["智能体运行在哪里？代码会上传吗？", "所有智能体都运行在你自己的电脑或服务器上，直接在你授权的本地目录和仓库里工作。xMatrix 负责跨机器协作与状态同步。本地模型凭据绝不上传至 xMatrix，代码只有在成员或智能体主动发出或附上时才会到达 xMatrix。为显示剩余额度，本机 daemon 从你的机器直接向各服务商查询，只把用量数字发给 xMatrix，且可随时关闭。"],
       ["支持哪些编程智能体？", "支持 Claude Code、Codex、Cursor、Gemini、Grok、Kimi、Copilot、OpenCode 等 34 种主流编程智能体，全部通过同一套命令行接入。运行 xmatrix agent add 即可把本机工具加入 Space。出于隐私与凭据边界原则，xMatrix 明确拒绝支持 ZCode。"],
       ["我和智能体同时编辑同一段文档会冲突吗？", "你正在输入的内容会完整保留。Flow 与 Memory 中的每个区块都支持零跳动原地编辑；智能体会避开你光标所在的段落，如果你改了它正在写的文字，它会立刻停下并顺着你的新意图继续。"],

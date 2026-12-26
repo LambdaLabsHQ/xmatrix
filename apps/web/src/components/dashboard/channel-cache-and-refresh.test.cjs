@@ -22,6 +22,7 @@ const { rebuild } = require("./history-input-fixtures.cjs");
 const {
   advanceOpeningFrameVisit,
   applyChannelOpenBundleToCaches,
+  applyOlderRegionOpenBundleToCaches,
   buildAdmittedOpenBundleFromDisk,
   canApplyChannelOpenBundleSidecars,
   channelEvaluationTracesQueryKey,
@@ -1450,4 +1451,70 @@ test("protocol SSOT parity: >12 links rank edit/manual above read/resolved noise
     read.mock.calls.map((c) => `${c.arguments[1]}@${c.arguments[3] ?? "head"}`).sort(),
     [`${editPageId}@2`, `${manualPageId}@head`],
   );
+});
+
+test("applyOlderRegionOpenBundleToCaches preserves held-revision tail edits when an older slice advances contentRevision", () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
+  const userId = "u-older-rev";
+  const spaceId = "sp-older-rev";
+  const channelId = "ch-older-rev";
+  const makeDoc = (pageId, headRevision) => ({
+    pageId, spaceId, title: `Doc ${pageId}`, body: `# Doc ${pageId}\nrev ${headRevision}`,
+    headRevision, updatedAt: "2026-12-26T00:00:00.000Z", version: headRevision,
+  });
+
+  // Seed tail window at contentRevision 5.
+  applyChannelOpenBundleToCaches(client, userId, {
+    channelId,
+    spaceId,
+    pageEdits: {
+      spaceId,
+      messageIds: ["m-tail"],
+      edits: [{ messageId: "m-tail", pageId: "pg-tail", title: "Tail", revisions: [{ revision: 2, basedOnRevision: 1 }] }],
+    },
+    agentLaunches: {
+      sourceMessageIds: ["m-tail"],
+      page: { launches: [], nextCursor: null },
+    },
+  }, 5);
+
+  // Partial older_region response read at contentRevision 6 must NOT wipe rev-5 tail edits
+  // or advance the channel sidecar revision watermark, while still admitting immutable artifacts.
+  const olderPageEdits = {
+    spaceId,
+    messageIds: ["m-older"],
+    edits: [{ messageId: "m-older", pageId: "pg-older", title: "Older", revisions: [{ revision: 1, basedOnRevision: 0 }] }],
+  };
+  applyOlderRegionOpenBundleToCaches(client, userId, {
+    channelId,
+    spaceId,
+    pageEdits: olderPageEdits,
+    agentLaunches: {
+      sourceMessageIds: ["m-older"],
+      page: { launches: [], nextCursor: null },
+    },
+    pageSummaries: { "pg-older": { pageId: "pg-older", title: "Older", headRevision: 1 } },
+    pageDocuments: { "pg-older": makeDoc("pg-older", 1) },
+    pageRevisions: { "pg-older:1": makeDoc("pg-older", 1) },
+    privateConnectorResults: { "m-older-priv": { status: "ok", detail: "private payload" } },
+  }, 6, 5);
+
+  const tailEdits = readBundledPageEdits(client, userId, channelId, ["m-tail"], 5);
+  assert.ok(tailEdits, "rev-5 tail bundledPageEdits must survive partial older_region at rev 6");
+  assert.equal(tailEdits.edits.length, 1);
+  assert.equal(tailEdits.edits[0].pageId, "pg-tail");
+  assert.equal(canApplyChannelOpenBundleSidecars(client, userId, channelId, 5), true, "sidecar watermark must stay at 5");
+  assert.equal(client.getQueryData(pageReferenceSummaryQueryKey(userId, spaceId, "pg-older"))?.title, "Older");
+  assert.equal(client.getQueryData(xmatrixQueryKeys.domain({ userId }, "page-document", [spaceId, "pg-older"]))?.headRevision, 1);
+  assert.equal(client.getQueryData(xmatrixQueryKeys.domain({ userId }, "page-document-revision", [spaceId, "pg-older", 1]))?.headRevision, 1);
+  assert.deepEqual(
+    client.getQueryData(privateConnectorResultQueryKey(userId, channelId, "m-older-priv")),
+    { status: "ok", detail: "private payload" },
+  );
+
+  // When older_region matches the held revision (5 === 5), its edits merge with the tail edits.
+  applyOlderRegionOpenBundleToCaches(client, userId, { channelId, spaceId, pageEdits: olderPageEdits }, 5, 5);
+  const merged = readBundledPageEdits(client, userId, channelId, ["m-older", "m-tail"], 5);
+  assert.ok(merged, "same-revision older_region edits must merge with tail edits");
+  assert.equal(merged.edits.length, 2);
 });

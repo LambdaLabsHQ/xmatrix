@@ -541,7 +541,6 @@ pub(all) struct WvmFastRestingProseInput {
   isJumpHighlighted : Bool
   hasOpenReductionAnchors : Bool
   hasReadingFocus : Bool
-  hasPageEdits : Bool
   hasMemoryEmbeds : Bool
   hasLinkedMemory : Bool
   hasInvocationActivity : Bool

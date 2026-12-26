@@ -145,7 +145,7 @@ fn write_found_channels(
     let mut rows = Vec::with_capacity(channels.len() * 2 + 1);
     for ch in channels {
         rows.push(format!(
-            "{}  {}  {} messages  {}",
+            "{}  {}  {} blocks  {}",
             channel_label(ch).bold(),
             ch.updated_at,
             ch.message_count.unwrap_or(0),
@@ -156,7 +156,7 @@ fn write_found_channels(
         }
     }
     rows.push(format!(
-        "{} found. Read one with `xmatrix channel history <ID>`.",
+        "{} found. Read one with `xmatrix channel doc read <ID>`.",
         channels.len()
     ));
     write_lines(out, rows)
@@ -178,7 +178,7 @@ fn write_channel_table(
         "{:<24} {:<8} {:<9} {:<24} {}",
         "NAME".bold(),
         "MODE".bold(),
-        "MESSAGES".bold(),
+        "BLOCKS".bold(),
         "PRESENCE".bold(),
         "ID".bold()
     );
@@ -347,8 +347,7 @@ async fn space_or_run_space(hub: Hub<'_>, space_id: Option<String>) -> error::Re
         .filter(|v| !v.trim().is_empty())
         .ok_or_else(|| {
             CliError::Launch(
-                "pass <space-id> (outside a Run there is no conversation to resolve it from)"
-                    .into(),
+                "pass <space-id> (outside a Run there is no Channel to resolve it from)".into(),
             )
         })?;
     let res: Value = hub.get(&channel_path(&conv, "/page-space")).await?;
@@ -639,7 +638,7 @@ async fn append_message(
     };
     if res.message.message_id != client_id || res.message.channel_id != channel_id {
         return Err(CliError::Relay(format!(
-            "The send response did not confirm message {client_id} in the requested Channel"
+            "The write did not confirm block {client_id} in the requested Channel"
         )));
     }
     Ok(res)
@@ -716,7 +715,7 @@ pub(crate) async fn cmd_send(
     } else {
         message
     };
-    eprintln!("Sending message {client_id}");
+    eprintln!("Saving block {client_id}");
     let uploaded =
         upload_channel_file_attachments(hub_url, token, channel_id, &client_id, attachments)
             .await?;
@@ -740,7 +739,7 @@ pub(crate) async fn cmd_send(
     .await?;
 
     println!(
-        "{} Sent to channel {} ({})",
+        "{} Saved in Channel {} ({})",
         "✓".green().bold(),
         channel_id,
         res.message.message_id.dimmed()
@@ -768,7 +767,7 @@ pub(crate) async fn cmd_send(
 
 fn command_refusal_message(refusals: &[String]) -> String {
     format!(
-        "The message was sent, but its command did nothing:\n{}\nAddress an Instance by its \
+        "The block was saved. Its command had no effect.\n{}\nAddress an Instance by its \
          number in this Channel, as in `@deepseek:3`, never by its full Instance id, or update \
          collaborators declaratively.",
         refusals
@@ -1383,12 +1382,11 @@ const SEND_TEXT_ROUTES: TextRoutes<'static> = TextRoutes {
 
 fn missing_body_message(attachment_paths: &[PathBuf]) -> String {
     match attachment_paths.first() {
-        None => "A message needs a body: pass it as arguments, on --stdin, or with --file <path>."
-            .into(),
+        None => "Supply block text as arguments, on --stdin, or with --file <path>.".into(),
         Some(first) => {
             let p = first.display();
             format!(
-                "Nothing was sent: the message has no body, and --attachment only attaches a file. If {p} holds the reply, send its text with `--file {p}`. To attach it, add a body that says what it is."
+                "The block needs text. --attachment only attaches a file. If {p} holds the reply, use its text with `--file {p}`. To attach it, add a body that says what it is."
             )
         }
     }
@@ -1401,22 +1399,22 @@ async fn build_send_message_body(
     escape_newlines: bool,
 ) -> error::Result<String> {
     let args = message_parts.join(" ");
-    text_input::ensure_text_intact("message", &args, TextSource::Argument, SEND_TEXT_ROUTES)?;
+    text_input::ensure_text_intact("block", &args, TextSource::Argument, SEND_TEXT_ROUTES)?;
     let mut message = if let Some(path) = body_file {
         if read_stdin || !args.trim().is_empty() {
             let p = path.display();
             return Err(CliError::Launch(format!(
-                "Nothing was sent: --file reads the message body from {p}, and this send already has a body. To attach {p} to that body, use `--attachment {p}`."
+                "The block already has text. --file would read its text from {p}. To attach {p} to that body, use `--attachment {p}`."
             )));
         }
         let text = text_input::read_text_file(path)?;
-        text_input::ensure_text_intact("message", &text, TextSource::File, SEND_TEXT_ROUTES)?;
+        text_input::ensure_text_intact("block", &text, TextSource::File, SEND_TEXT_ROUTES)?;
         text
     } else if read_stdin {
         let mut bytes = Vec::new();
         tokio::io::stdin().read_to_end(&mut bytes).await?;
         let input = text_input::decode_utf8_input(bytes, "stdin")?;
-        text_input::ensure_text_intact("message", &input, TextSource::Stdin, SEND_TEXT_ROUTES)?;
+        text_input::ensure_text_intact("block", &input, TextSource::Stdin, SEND_TEXT_ROUTES)?;
         if message_parts.is_empty() {
             input
         } else if input.trim().is_empty() {
@@ -1536,7 +1534,7 @@ pub(crate) async fn cmd_channel_subscribe(
             match ans["subscription"].as_str() {
                 Some("subscribed") => {
                     println!(
-                        "{} Subscribed to {name}{note}: its verdict arrives in this conversation when it completes",
+                        "{} Subscribed to {name}{note}: its verdict arrives in this document when it completes",
                         "✓".green().bold()
                     );
                     Ok(Subscribed::Pending)
@@ -1550,7 +1548,7 @@ pub(crate) async fn cmd_channel_subscribe(
                     Ok(Subscribed::Completed(c))
                 }
                 _ => Err(CliError::Launch(format!(
-                    "This Space's GitHub connection does not reach {name}, so its verdict will not arrive in this conversation."
+                    "This Space's GitHub connection does not reach {name}, so its verdict will not arrive in this document."
                 ))),
             }
         }
@@ -1563,7 +1561,7 @@ pub(crate) async fn cmd_channel_subscribe(
             match ans["subscription"].as_str() {
                 Some("subscribed") => {
                     println!(
-                        "{} Subscribed to {name}{note}: its CI verdict, reviews, comments and merge arrive in this conversation",
+                        "{} Subscribed to {name}{note}: its CI verdict, reviews, comments and merge arrive in this document",
                         "✓".green().bold()
                     );
                     Ok(Subscribed::Pending)
@@ -1572,7 +1570,7 @@ pub(crate) async fn cmd_channel_subscribe(
                     "{name} is closed, so it reports nothing more and is not subscribed."
                 ))),
                 _ => Err(CliError::Launch(format!(
-                    "This Space's GitHub connection does not reach {name}, so nothing about it will arrive in this conversation. Watch it yourself."
+                    "This Space's GitHub connection does not reach {name}, so nothing about it will arrive in this document. Watch it yourself."
                 ))),
             }
         }
@@ -1673,7 +1671,7 @@ async fn load_hub_channel_history_pages(
         if res.messages.is_empty() {
             if !by_position && res.has_more {
                 return Err(CliError::Relay(
-                    "Channel history reported another page without messages".into(),
+                    "Channel activity returned an empty page with more results pending".into(),
                 ));
             }
             break;
@@ -1847,16 +1845,17 @@ async fn cmd_channel_history(
     if messages.is_empty() {
         write_history_chunk(
             &mut out,
-            format_args!("No messages found for channel {channel_id}.\n"),
+            format_args!("No blocks found for Channel {channel_id}.\n"),
         )?;
         return Ok(());
     }
     let local_images = materialize_history_image_attachments(hub_url, token, &messages).await;
     let now = xmatrix_cli_core::instant::now_utc_rfc3339();
-    for msg in messages
-        .iter()
-        .filter(|m| !protocol::is_work_activity(m.metadata.as_ref()))
-    {
+    for msg in messages.iter().filter(|m| {
+        m.recalled_at.is_none()
+            && m.deleted_at.is_none()
+            && !protocol::is_work_activity(m.metadata.as_ref())
+    }) {
         let text =
             format_history_message_with_local_images(msg, &local_images, now.as_deref(), &threads);
         if !write_history_chunk(&mut out, format_args!("{text}"))? {
@@ -1983,7 +1982,7 @@ async fn cmd_channel_chat(
         fetch_channel_chat_history(hub_url, token, channel_id, limit, None).await?,
     );
     println!(
-        "{} Opening Human chat {}. Commands: /refresh, /history, /help, /quit",
+        "{} Following Channel {}. Commands: /refresh, /history, /help, /quit",
         "●".green().bold(),
         channel_id.dimmed()
     );
@@ -2000,16 +1999,16 @@ async fn cmd_channel_chat(
                 match line.trim() {
                     "" => continue,
                     "/quit" | "/exit" => break,
-                    "/help" => println!("/refresh  fetch messages after the latest local sequence\n/history  reload the latest {limit} messages through relay\n/quit     exit chat"),
+                    "/help" => println!("/refresh  fetch blocks after the latest local sequence\n/history  reload the latest {limit} blocks through relay\n/quit     stop following"),
                     "/refresh" | "/history" => {
                         let is_refresh = line.trim() == "/refresh";
                         let msgs = fetch_channel_chat_history(hub_url, token, channel_id, limit, is_refresh.then_some(last_seq)).await?;
                         let count = msgs.len();
                         if print_channel_chat_messages(&mut seen, &mut last_seq, msgs) == 0 {
-                            println!("{}", if is_refresh { "No new messages." } else { "No unseen messages in the latest window." });
+                            println!("{}", if is_refresh { "No new blocks." } else { "No unseen blocks in the latest window." });
                         }
                         if is_refresh && count >= limit as usize {
-                            println!("{} Refresh returned {count} messages; run /refresh again if more may be pending.", "⚠".yellow().bold());
+                            println!("{} Refresh returned {count} blocks. Run /refresh again if more may be pending.", "⚠".yellow().bold());
                         }
                     }
                     cmd if cmd.starts_with('/') => println!("Unknown command: {cmd}. Try /help."),
@@ -2029,7 +2028,7 @@ async fn cmd_channel_chat(
                         seen.remove(&message.message_id);
                         print_channel_chat_messages(&mut seen, &mut last_seq, vec![message]);
                     }
-                    HumanConnectionEvent::Connected { reconnected: true, .. } => println!("{} Reconnected; use /refresh to fetch any missed messages.", "↻".cyan().bold()),
+                    HumanConnectionEvent::Connected { reconnected: true, .. } => println!("{} Reconnected; use /refresh to fetch any missed updates.", "↻".cyan().bold()),
                     HumanConnectionEvent::Disconnected { reason } => println!("{} Disconnected: {reason}", "⚠".yellow().bold()),
                     HumanConnectionEvent::Error { message } => println!("{} Human connection error: {message}", "⚠".yellow().bold()),
                     _ => {}
@@ -2117,7 +2116,7 @@ fn append_attachment_lines(
         let mid = att.message_id.as_deref().unwrap_or(&msg.message_id);
         let _ = writeln!(
             output,
-            "    identity: channel={cid} message={mid} attachment={}\n    fetch: product-media (POST /api/relay-v2/message-attachments/product-media)",
+            "    identity: channel={cid} block={mid} attachment={}\n    fetch: product-media (POST /api/relay-v2/message-attachments/product-media)",
             att.id
         );
     }
@@ -2142,7 +2141,7 @@ pub(crate) fn format_history_message_with_local_images(
             " replying in Channel {}{}",
             s.channel_id,
             s.message_id
-                .map(|id| format!(" [sourceMessageId={id}]"))
+                .map(|id| format!(" [sourceBlockId={id}]"))
                 .unwrap_or_default()
         ),
         None => non_empty(msg.from.origin_channel_id.as_deref())
@@ -2152,10 +2151,10 @@ pub(crate) fn format_history_message_with_local_images(
     let reply = msg
         .reply_to_message_id
         .as_deref()
-        .map(|id| format!(" [replyToMessageId={id}]"))
+        .map(|id| format!(" [replyToBlockId={id}]"))
         .unwrap_or_default();
     let header = format!(
-        "{} {}{}{}{origin} [messageId={}]{reply}{}{thread}",
+        "{} {}{}{}{origin} [blockId={}]{reply}{}{thread}",
         msg.sent_at.dimmed(),
         age.dimmed(),
         seq.dimmed(),
@@ -2166,12 +2165,11 @@ pub(crate) fn format_history_message_with_local_images(
     if let Some(folded) = protocol::folded_history_line(msg) {
         return format!("{header} {}\n\n", folded.dimmed());
     }
+    if msg.deleted_at.is_some() || msg.recalled_at.is_some() {
+        return String::new();
+    }
     let mut out = format!("{header}\n");
-    if msg.deleted_at.is_some() {
-        out.push_str("  [message deleted]\n");
-    } else if msg.recalled_at.is_some() {
-        out.push_str("  [message recalled]\n");
-    } else if msg.body.is_empty() {
+    if msg.body.is_empty() {
         out.push('\n');
     } else {
         for line in msg.body.lines() {
@@ -2288,6 +2286,9 @@ async fn materialize_history_image_attachments(
 ) -> HashMap<(String, String), PathBuf> {
     let (mut seen, mut targets, mut uncached) = (HashSet::new(), Vec::new(), 0usize);
     for msg in messages.iter().rev() {
+        if msg.deleted_at.is_some() || msg.recalled_at.is_some() {
+            continue;
+        }
         for att in msg.attachments.as_deref().into_iter().flatten().rev() {
             if !att.data_url.is_empty() || att.url.as_deref().is_some_and(|v| !v.is_empty()) {
                 continue;
@@ -2492,7 +2493,7 @@ mod tests {
         let refusal = command_refusal_message(&[
             "xMatrix could not find @deepseek:45789d7f:3 to reborn.".into(),
         ]);
-        assert!(refusal.starts_with("The message was sent, but its command did nothing:\n"));
+        assert!(refusal.starts_with("The block was saved. Its command had no effect.\n"));
         has(
             &refusal,
             &[
@@ -2829,7 +2830,7 @@ mod tests {
         has(
             hdr.lines().next().unwrap(),
             &[
-                "[messageId=root-1]",
+                "[blockId=root-1]",
                 "[thread=a449feff: picked up; work continues in the thread]",
             ],
         );
@@ -2847,10 +2848,7 @@ mod tests {
         linked.reply_to_message_id = Some("m-1".into());
         has(
             &format_history_message_at(&linked, None),
-            &[
-                " via Channel ch-a ",
-                "[messageId=m-2] [replyToMessageId=m-1]",
-            ],
+            &[" via Channel ch-a ", "[blockId=m-2] [replyToBlockId=m-1]"],
         );
 
         let mut act = bare_msg("activity:r-1", 4, "✓ Run e2e · → Open PR 2");
@@ -2861,16 +2859,17 @@ mod tests {
         assert_eq!(act_out.lines().filter(|l| !l.is_empty()).count(), 1);
         has(
             &act_out,
-            &["[messageId=activity:r-1]", "▸ ✓ Run e2e · → Open PR 2"],
+            &["[blockId=activity:r-1]", "▸ ✓ Run e2e · → Open PR 2"],
         );
 
         let mut relay = bare_msg("link-reply:r-9", 3, "confirmed");
         relay.metadata = Some(parse(
             r#"{"xmatrixProvenance":"cross_channel_reply","crossChannelReply":{"sourceChannelId":"ch-b","sourceMessageId":"r-9"}}"#,
         ));
-        assert!(format_history_message_at(&relay, None).contains(
-            " replying in Channel ch-b [sourceMessageId=r-9] [messageId=link-reply:r-9]"
-        ));
+        assert!(
+            format_history_message_at(&relay, None)
+                .contains(" replying in Channel ch-b [sourceBlockId=r-9] [blockId=link-reply:r-9]")
+        );
 
         let mut cmd = bare_msg("m-1", 5, "@claude:3 /model fable");
         cmd.command_result = Some(parse(
@@ -2923,7 +2922,7 @@ mod tests {
             &id_out,
             &[
                 "[attachment] screen.png (138382 bytes, image/png, identity)",
-                "identity: channel=ch-1 message=msg-1 attachment=att-id",
+                "identity: channel=ch-1 block=msg-1 attachment=att-id",
             ],
         );
         assert!(!id_out.contains("missing data"));
@@ -2998,7 +2997,13 @@ mod tests {
             };
             att_msg(mid, "ch-par", seq, "", att)
         };
+        let mut removed = img("msg-c", 3, "att-c", "c.png");
+        removed.recalled_at = Some("2026-12-02T09:56:48Z".into());
+        let mut deleted = img("msg-d", 4, "att-d", "d.png");
+        deleted.deleted_at = Some("2026-12-02T09:56:48Z".into());
         let msgs = vec![
+            removed,
+            deleted,
             img("msg-a", 1, "att-a", "a.png"),
             img("msg-b", 2, "att-b", "b.png"),
         ];

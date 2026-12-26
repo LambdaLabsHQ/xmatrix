@@ -563,7 +563,7 @@ test("dashboard helper utilities: calendar, highlight, surface target, escape, l
     [home]);
   assert.equal(orig.href, "https://xmatrix.page/f/a1b2c3d4e5f6#doc:asked-7");
   assert.equal(messageLinkOriginLabel(orig), "from #schema-work");
-  assert.match(messageLinkOriginTitle(orig), /Open the message/u);
+  assert.match(messageLinkOriginTitle(orig), /Open the block/u);
 
   const refs1 = channelReferences([],
     [{ id: "g", spaceId: "s", name: "g", topic: "", summary: "", messageCount: 1, updatedAt: "2026-10-14T00:00:00Z" }]);
@@ -673,7 +673,7 @@ test("dashboard helper utilities: calendar, highlight, surface target, escape, l
     { messageId: "r3", channelId: "t1", sequence: 3, sentAt: "2026-09-13T10:00:03Z", body: "",
       attachments: [{ id: "a" }], from: { kind: "user", label: "u", userId: "u1" } },
   ]);
-  assert.deepEqual(tp.map((x) => x.body), ["Message recalled", "1 attachment"]);
+  assert.deepEqual(tp.map((x) => x.body), ["1 attachment"]);
 
   const NOW = Date.parse("2026-09-18T20:28:34Z");
   assert.equal(formatRelativeAge("2026-09-18T20:24:45Z", NOW), "3m ago");

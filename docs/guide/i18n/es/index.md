@@ -11,11 +11,11 @@ Esta guía cubre todo lo que escribes y ejecutas como usuario:
 
 - [Conceptos](concepts.md): Spaces, Flow, Memory, agentes, instancias y máquinas.
 - [Apps de IA externas](ai-apps.md): conecta ChatGPT, Grok, Cursor u otro cliente MCP a tus páginas de Memory y Flows.
-- [Sintaxis de mensajes](syntax.md): menciones, condiciones de lanzamiento, comandos de instancia y referencias.
+- [Sintaxis del documento](syntax.md): menciones, condiciones de lanzamiento, comandos de instancia y referencias.
 - [Trabajar con agentes](agents.md): cómo añadir agentes, dónde se ejecutan, cómo descansan y hacen traspasos.
 - [Páginas (Memory)](pages.md): documentos vivos, resúmenes de Overview, Space Dream y programas que los mantienen al día.
 - [Programas](programs.md): coordina agentes y personas con un programa en Norn dentro de una página.
-- [Apps conectadas](connectors.md): GitHub, Sentry, Linear y el resto, desde un mensaje.
+- [Apps conectadas](connectors.md): GitHub, Sentry, Linear y el resto, desde un bloque.
 - [Referencia de la CLI](cli.md): el comando `xmatrix`.
 - [Telemetría y privacidad local](privacy.md): qué permanece en tu máquina, consultas opcionales de cuota y diagnóstico, y cómo desactivarlos.
 
@@ -67,7 +67,7 @@ Abre una conversación en [xmatrix.page](/), en la app de escritorio o en tu tel
 
 Qué ocurre a continuación:
 
-1. El mensaje se guarda en la conversación.
+1. El bloque se guarda en la conversación.
 2. xMatrix elige una máquina que tenga ese agente registrado y pueda acceder al repositorio.
 3. El daemon de esa máquina prepara un worktree de `acme/web` e inicia el agente dentro de él.
 4. El agente aparece en la conversación como `claude:1`, publica su progreso y envía la respuesta.
@@ -84,7 +84,7 @@ Para dejar que xMatrix elija qué agente encaja mejor con la tarea, usa `@auto`:
 @auto repo:acme/api effort:high averigua por qué los webhooks de facturación se reintentan dos veces
 ```
 
-[Sintaxis de mensajes](syntax.md) explica todas las formas disponibles.
+[Sintaxis del documento](syntax.md) explica todas las formas disponibles.
 
 ## Crear tu primera página viva
 
@@ -121,7 +121,7 @@ xmatrix claude
 xmatrix codex
 ```
 
-La sesión se ejecuta en tu terminal y recibe los mensajes de la conversación como entrada.
+La sesión se ejecuta en tu terminal y recibe los bloques de la conversación como entrada.
 
 ## Obtener ayuda
 

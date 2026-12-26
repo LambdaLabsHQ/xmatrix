@@ -22,6 +22,11 @@ import {
   type MentionDirectory,
 } from "@/components/dashboard/mention-directory";
 import {
+  CONNECTOR_EMBED_LINK_CLASS,
+  CONNECTOR_EMBED_SCHEME,
+  parseConnectorEmbedHref,
+} from "@/components/dashboard/flow-inline-embeds-model";
+import {
   PAGE_REFERENCE_CHIP_CLASS,
   PAGE_REFERENCE_CHIP_ICON_CLASS,
   PAGE_REFERENCE_CHIP_LABEL_CLASS,
@@ -49,6 +54,8 @@ export interface PageReferenceTargets {
   channelName: (channelId: string) => string | null;
   openPage: (pageId: string, blockId: string | null) => void;
   openChannel: (channelId: string) => void;
+  /** Opens a connector pill (`[label](xmatrix:connector/<provider>)`) in the Apps view. */
+  openConnector?: (provider: string, href: string) => void;
   /** Whom an `@` in the text can name. */
   mentions?: PageMentions;
   /** An `@` at `from`…`to` this reader called an Agent with: drawn instead with the state of that call. */
@@ -137,12 +144,32 @@ function referenceLabel(span: PageSideReference, targets: PageReferenceTargets):
   return revision === null ? heading : `${heading} · r${revision}`;
 }
 
+/** Binds click/keyboard activation on an inline chip while keeping editor selection intact on mousedown. */
+function bindChipOpenHandler(chip: HTMLElement, onOpen: () => void): void {
+  chip.addEventListener("mousedown", (event) => event.preventDefault());
+  const open = (event: Event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    onOpen();
+  };
+  chip.addEventListener("click", open);
+  chip.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" || event.key === " ") open(event);
+  });
+}
+
 /** The message chip's markup (page-reference-chip.tsx), built for a place React does not draw. */
-function referenceChip(span: PageSideReference, label: string, targets: PageReferenceTargets): HTMLSpanElement {
+function referenceChip(
+  span: PageSideReference,
+  label: string,
+  targets: PageReferenceTargets,
+  options?: { readonly allowCustomOpen?: boolean },
+): HTMLSpanElement {
   // A span, not a <button>: a button is always an atomic inline box, so a label that wraps
   // (a narrow table column) became one tall pill instead of a capsule per line.
   const chip = document.createElement("span");
-  const available = span.kind === "page" ? targets.pageTitle(span.pageId) !== null
+  const available = span.kind === "page"
+    ? Boolean(options?.allowCustomOpen || targets.pageTitle(span.pageId) !== null)
     : targets.channelName(span.channelId) !== null;
   if (available) {
     chip.setAttribute("role", "button");
@@ -180,19 +207,64 @@ function referenceChip(span: PageSideReference, label: string, targets: PageRefe
     chip.append(text);
   }
   if (!available) return chip;
-  // The click opens the target and leaves the editor's selection where it was.
-  chip.addEventListener("mousedown", (event) => event.preventDefault());
-  const open = (event: Event) => {
-    event.preventDefault();
-    event.stopPropagation();
+  bindChipOpenHandler(chip, () => {
     if (span.kind === "page") targets.openPage(span.pageId, span.blockId);
     else targets.openChannel(span.channelId);
-  };
-  chip.addEventListener("click", open);
-  chip.addEventListener("keydown", (event) => {
-    if (event.key === "Enter" || event.key === " ") open(event);
   });
   return chip;
+}
+
+/** Inline pill markup for `[label](xmatrix:connector/<provider>)`, unified across Flow and Memory. */
+function connectorChip(
+  label: string,
+  provider: string,
+  href: string,
+  targets: PageReferenceTargets,
+): HTMLSpanElement {
+  const chip = document.createElement("span");
+  chip.className = CONNECTOR_EMBED_LINK_CLASS;
+  chip.contentEditable = "false";
+  chip.dataset.connectorEmbedRef = provider;
+  chip.textContent = label;
+  if (!targets.openConnector) return chip;
+  chip.setAttribute("role", "button");
+  chip.tabIndex = 0;
+  chip.setAttribute("aria-label", label);
+  bindChipOpenHandler(chip, () => targets.openConnector?.(provider, href));
+  return chip;
+}
+
+function buildLinkChip(
+  href: string,
+  rawText: string,
+  targets: PageReferenceTargets,
+): TextChip | null {
+  if (href.startsWith(CONNECTOR_EMBED_SCHEME)) {
+    const provider = parseConnectorEmbedHref(href);
+    if (!provider) return null;
+    const label = rawText || provider;
+    return {
+      start: 0,
+      end: rawText.length,
+      key: `connector-link:${provider}:${label}:${targets.openConnector ? "1" : "0"}`,
+      draw: () => connectorChip(label, provider, href, targets),
+    };
+  }
+  const refSpan = loneMessageReference(href);
+  if (!refSpan || refSpan.kind === "request") return null;
+  const trimmed = rawText.trim();
+  const customLabel = trimmed && trimmed !== href.trim() ? trimmed : undefined;
+  const resolvedAvailable = refSpan.kind === "page"
+    ? Boolean(customLabel || targets.pageTitle(refSpan.pageId) !== null)
+    : targets.channelName(refSpan.channelId) !== null;
+  const fallbackLabel = referenceLabel(refSpan, targets);
+  const label = customLabel && resolvedAvailable ? customLabel : fallbackLabel;
+  return {
+    start: 0,
+    end: rawText.length,
+    key: `reference-link:${refSpan.text}:${label}:${resolvedAvailable ? "1" : "0"}`,
+    draw: () => referenceChip(refSpan, label, targets, { allowCustomOpen: Boolean(customLabel) }),
+  };
 }
 
 /** The message mention chip's markup (mention-read-chip.tsx), built for a place React does not draw. */
@@ -264,16 +336,7 @@ function instanceChip(mention: HTMLSpanElement, channelId: string, targets: Page
   mention.setAttribute("role", "button");
   mention.tabIndex = 0;
   mention.setAttribute("aria-label", `Open @${name} in # ${conversation}`);
-  mention.addEventListener("mousedown", (event) => event.preventDefault());
-  const open = (event: Event) => {
-    event.preventDefault();
-    event.stopPropagation();
-    targets.openChannel(channelId);
-  };
-  mention.addEventListener("click", open);
-  mention.addEventListener("keydown", (event) => {
-    if (event.key === "Enter" || event.key === " ") open(event);
-  });
+  bindChipOpenHandler(mention, () => targets.openChannel(channelId));
   return mention;
 }
 
@@ -328,10 +391,15 @@ function textChips(value: string, targets: PageReferenceTargets): TextChip[] {
 
 /** The references in a rendered page (its preview, before the editor has synced), drawn as chips. */
 export function drawPageReferences(target: HTMLElement, targets: PageReferenceTargets): void {
+  for (const anchor of Array.from(target.querySelectorAll<HTMLAnchorElement>("a[href]"))) {
+    const href = anchor.getAttribute("href") ?? "";
+    const chip = buildLinkChip(href, anchor.textContent ?? "", targets);
+    if (chip) anchor.replaceWith(chip.draw());
+  }
   const walker = target.ownerDocument.createTreeWalker(target, NodeFilter.SHOW_TEXT);
   const texts: Text[] = [];
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-    if (!node.parentElement?.closest("code, pre")) texts.push(node as Text);
+    if (!node.parentElement?.closest("code, pre, a")) texts.push(node as Text);
   }
   for (const text of texts) {
     const value = text.data;
@@ -349,30 +417,64 @@ interface DocReference { chip: TextChip; from: number; to: number }
 
 function docReferences(doc: DocNode, targets: PageReferenceTargets): DocReference[] {
   const found: DocReference[] = [];
-  doc.descendants((node, pos, parent) => {
-    if (!node.isText || parent?.type.spec.code) return;
-    if (pageSchema.marks.code.isInSet(node.marks)) {
-      if (!targets.promoteInlineCodeReferences) return;
-      const raw = node.text ?? "";
-      const span = loneMessageReference(raw);
-      if (span && channelEditInlineCodeRefPromoted(true, span.kind === "request", false) && span.kind !== "request") {
-        const label = referenceLabel(span, targets);
-        found.push({
-          chip: {
-            start: 0,
-            end: raw.length,
-            key: `code-reference:${span.text}:${label}`,
-            draw: () => referenceChip(span, label, targets),
-          },
-          from: pos,
-          to: pos + raw.length,
-        });
+  doc.descendants((node, pos) => {
+    if (!node.isTextblock) return true;
+    if (node.type.spec.code) return false;
+    const contentStart = pos + 1;
+    let activeLink: { href: string; from: number; to: number; text: string } | null = null;
+    const flushLink = () => {
+      if (!activeLink) return;
+      const chip = buildLinkChip(activeLink.href, activeLink.text, targets);
+      if (chip) found.push({ chip, from: activeLink.from, to: activeLink.to });
+      activeLink = null;
+    };
+    node.forEach((child, offset) => {
+      const childFrom = contentStart + offset;
+      const childTo = childFrom + child.nodeSize;
+      if (!child.isText) {
+        flushLink();
+        return;
       }
-      return;
-    }
-    for (const chip of textChips(node.text ?? "", targets)) {
-      found.push({ chip, from: pos + chip.start, to: pos + chip.end });
-    }
+      const linkMark = pageSchema.marks.link.isInSet(child.marks);
+      const linkHref = typeof linkMark?.attrs?.href === "string" ? linkMark.attrs.href : "";
+      if (linkHref && (linkHref.startsWith(CONNECTOR_EMBED_SCHEME) || loneMessageReference(linkHref))) {
+        const raw = child.text ?? "";
+        if (activeLink && activeLink.href === linkHref && activeLink.to === childFrom) {
+          activeLink.to = childTo;
+          activeLink.text += raw;
+        } else {
+          flushLink();
+          activeLink = { href: linkHref, from: childFrom, to: childTo, text: raw };
+        }
+        return;
+      }
+      flushLink();
+      if (linkMark) return;
+      if (pageSchema.marks.code.isInSet(child.marks)) {
+        if (!targets.promoteInlineCodeReferences) return;
+        const raw = child.text ?? "";
+        const span = loneMessageReference(raw);
+        if (span && channelEditInlineCodeRefPromoted(true, span.kind === "request", false) && span.kind !== "request") {
+          const label = referenceLabel(span, targets);
+          found.push({
+            chip: {
+              start: 0,
+              end: raw.length,
+              key: `code-reference:${span.text}:${label}`,
+              draw: () => referenceChip(span, label, targets),
+            },
+            from: childFrom,
+            to: childTo,
+          });
+        }
+        return;
+      }
+      for (const chip of textChips(child.text ?? "", targets)) {
+        found.push({ chip, from: childFrom + chip.start, to: childFrom + chip.end });
+      }
+    });
+    flushLink();
+    return false;
   });
   return found;
 }

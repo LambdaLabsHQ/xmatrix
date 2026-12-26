@@ -1,7 +1,8 @@
 "use client";
 
 import {
-  activatesDocumentLink, isExternalDocumentLinkProtocol, isOpenableDocumentLinkProtocol, startLinkSelection,
+  activatesDocumentLink, isDirectOpenDocumentLink, isExternalDocumentLinkProtocol,
+  isOpenableDocumentLinkProtocol, resolveDocumentLinkHref, startLinkSelection,
 } from "../document/document-link";
 import {
   useEffect,
@@ -87,7 +88,9 @@ import { rememberTaskPress, serializedTaskEdit } from "./task-checkbox-edit";
 import type { LiveBlockCaretTarget, LiveBlockEditorProps } from "./live-block-editor";
 
 const CHANNEL_REF_HINT_RE = /(?:^|[\s(])#(?!#)(?=[a-zA-Z0-9_-])/u;
-const NON_RESTING_BODY_TOKENS = ["@", "＠", "[[", "page:", "attachment:", "![", "github.com/", "```norn"] as const;
+const NON_RESTING_BODY_TOKENS = [
+  "@", "＠", "[[", "page:", "channel:", "xmatrix:connector/", "attachment:", "![", "github.com/", "```norn",
+] as const;
 const RESTING_INTERACTIVE_TARGET =
   "a, button, [data-task-checkbox], [data-resting-code-action], [data-resting-mermaid-canvas], [data-working-cursor-caret]";
 const RESTING_MATH_SPECS = [
@@ -713,12 +716,13 @@ export function RestingLiveBlockSurface({
     if (anchor && root.contains(anchor)) {
       event.preventDefault();
       if (!root.ownerDocument.getSelection()?.isCollapsed) return;
-      if (!activatesDocumentLink(event.nativeEvent)) {
+      if (!isDirectOpenDocumentLink(anchor) && !activatesDocumentLink(event.nativeEvent)) {
         onPromote({ kind: "coords", left: event.clientX, top: event.clientY });
         return;
       }
       if (!isOpenableDocumentLinkProtocol(anchor.protocol)) return;
-      if (onOpenInternalAppLink?.(anchor.href)) return;
+      const targetHref = resolveDocumentLinkHref(anchor);
+      if (onOpenInternalAppLink?.(targetHref)) return;
       if (isExternalDocumentLinkProtocol(anchor.protocol)) {
         window.open(anchor.href, "_blank", "noopener,noreferrer");
       }

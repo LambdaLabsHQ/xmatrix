@@ -207,7 +207,7 @@ export async function appendChannelMessageWithAttachments(input: {
   appConnectorResultChannels?: ChannelSnapshot[];
 }> {
   if (input.invocationSelections && input.invocationSelections.sourceBodyHash !== await digestCanonicalCloneCborV1(input.body)) {
-    throw new Error("Agent selection does not match the message body");
+    throw new Error("Agent selection does not match the block text");
   }
   const attachmentBindings = messageAttachmentBindings(input.attachments);
   const committedAttachments = attachmentBindings.length > 0 ? await commitMessageAttachmentRefs({
@@ -580,18 +580,19 @@ function resolveReplyPreview(message: ChannelMessage, replyTarget: ChannelMessag
   const repliedTo = message.replyToMessageId ?? message.replyTo?.messageId;
   if (repliedTo && message.messageId === `xmatrix-summon:${repliedTo}`) return undefined;
   if (message.replyTo && isValidMessageSender(message.replyTo.from)) {
+    if (message.replyTo.recalledAt) return undefined;
     return {
       messageId: message.replyTo.messageId,
       author: message.replyTo.from.label,
-      body: message.replyTo.recalledAt ? "Message recalled" : message.replyTo.bodyPreview,
+      body: message.replyTo.bodyPreview,
       ...replyPreviewSequence(replyTarget?.sequence ?? message.replyTo.sequence),
     };
   }
-  if (!replyTarget) return undefined;
+  if (!replyTarget || replyTarget.recalledAt || replyTarget.deletedAt) return undefined;
   return {
     messageId: replyTarget.messageId,
     author: replyTarget.from.label,
-    body: replyTarget.recalledAt ? "Message recalled" : replyTarget.body,
+    body: replyTarget.body,
     ...replyPreviewSequence(replyTarget.sequence),
   };
 }
@@ -976,8 +977,8 @@ export function nativeMessageNotificationBody(message: ChannelMessage): string {
   }
   const preview = normalizeMessageBodyForDisplay(message.body, message.from.kind).trim().replace(/\s+/g, " ");
   const attachmentFallback = message.attachments?.length
-    ? (message.attachments.length === 1 ? "Sent an attachment" : `Sent ${message.attachments.length} attachments`)
-    : "Sent a message";
+    ? (message.attachments.length === 1 ? "Added an attachment" : `Added ${message.attachments.length} attachments`)
+    : "Added a block";
   const body = preview || attachmentFallback;
   return truncateNotificationText(message.from.label ? `${message.from.label}: ${body}` : body);
 }

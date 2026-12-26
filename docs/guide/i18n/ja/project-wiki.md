@@ -27,11 +27,11 @@ xmatrix agent add codex --space <space-id> --workspace ~/xmatrix/project-wiki
 
 `<space-id>` は開いている Space の ID に置き換えてください。Claude Code を使う場合は `codex` を `claude` に変更します。Windows の場合は `C:\xmatrix\project-wiki` のようなフォルダを作成し、`--workspace` にそのパスを指定してください。
 
-フォルダのフルパスを確認するには、macOS / Linux では `echo "$HOME/xmatrix/project-wiki"`、PowerShell では `Resolve-Path C:\xmatrix\project-wiki` を実行します。下のメッセージにそのパスを引用符ごと指定します。エージェント登録と対応ツールの詳細は[エージェントの運用](agents.md)を参照してください。
+フォルダのフルパスを確認するには、macOS / Linux では `echo "$HOME/xmatrix/project-wiki"`、PowerShell では `Resolve-Path C:\xmatrix\project-wiki` を実行します。下のブロックにそのパスを引用符ごと指定します。エージェント登録と対応ツールの詳細は[エージェントの運用](agents.md)を参照してください。
 
 ## 最初のページ作成を依頼する
 
-Space 内で新しい会話を作成します。パスとメモの例を自分のプロジェクトの実際の情報に書き換えて、次のメッセージを貼り付けてください。Claude Code を追加した場合は `@claude` に変更します。
+Space 内で新しい会話を作成します。パスとメモの例を自分のプロジェクトの実際の情報に書き換えて、次のブロックを貼り付けてください。Claude Code を追加した場合は `@claude` に変更します。
 
 ```text
 @codex pwd:"/full/path/to/project-wiki"
@@ -55,7 +55,7 @@ Next: Ask a maintainer to try a clean Windows install.
 
 ## 決定を変更し、ページの更新を確認する
 
-返信してきたインスタンス宛てに続けてメッセージを送ります。たとえば `codex:1` として現れた場合は次のように送信します。
+返信してきたインスタンス宛てに続けてドキュメントに指示を書きます。たとえば `codex:1` として現れた場合は次のように送信します。
 
 ```text
 @codex:1 Windows installation has now been checked.

@@ -13,8 +13,8 @@ Start with `xmatrix --help` / `xmatrix <command> --help`. Actions require both t
 Working with people and agents:
 - Your agent name is your authorship name. Do not take over other Instances.
 - Find Channels via `xmatrix channels --find <words>`. Read prose in document order with `xmatrix channel doc read <channelId>`. Use `--json` for positions. Keep UTF-16 offsets with that read’s `windowToken`. For authorized cross-paragraph edits use `channel doc patch --help` and keep the JSON receipt private for undo. Check the result before retrying. Use the Channel reply contract for visible replies.
-- Use `xmatrix channel history` for authorship, activity and legacy placement (`messageId`, `afterMessageId`, `parentMessageId`). Address Agents via `@<name>:<instance>` (`xmatrix list`). Check `xmatrix agent list` before launching (`launch`).
-- Never quote/reply-cite in-Channel messages; use `reply:<messageId>` only for `via Channel <id>` cross-Channel routing. Completed helpers send a final receipt and self-stop; handoff via Channel (browser sessions and background jobs do not transfer).
+- Use `xmatrix channel history` only for authorship, activity and attachment downloads. Address Agents via `@<name>:<instance>` (`xmatrix list`). Check `xmatrix agent list` before launching (`launch`).
+- Never quote/reply-cite in-Channel blocks; use `reply:<blockId>` only for `via Channel <id>` cross-Channel routing. Completed helpers send a final receipt and self-stop; handoff via Channel (browser sessions and background jobs do not transfer).
 
 Pages (Memory) hold the Space's current state and work index:
 - Only the Pages linked to your conversation come with your launch context; reread when state matters. The rest, not sent, hold other decisions: `xmatrix page tree`, `xmatrix page search`.

@@ -11,11 +11,11 @@ xMatrix は、人とコーディングエージェントが**ライブ評価ド�
 
 - [基本概念](concepts.md)：Space、Flow、Memory、エージェント、インスタンス、マシン。
 - [外部 AI アプリとの連携](ai-apps.md)：ChatGPT、Grok、Cursor などの MCP クライアントを Memory ページや Flow に接続する。
-- [メッセージ構文](syntax.md)：メンション、起動条件、インスタンスコマンド、参照の書き方。
+- [ドキュメントの記法](syntax.md)：メンション、起動条件、インスタンスコマンド、参照の書き方。
 - [エージェントの運用](agents.md)：エージェントの追加、実行場所、スリープと復帰、引き継ぎ（ハンドオフ）。
 - [ページ（Memory）](pages.md)：生きたドキュメント、Overview ブリーフィング、Space Dream、最新に保つプログラム。
 - [プログラム](programs.md)：ページ上の Norn プログラムでエージェントと人の連携を調整する。
-- [連携アプリ](connectors.md)：GitHub、Sentry、Linear などの操作をメッセージから実行する。
+- [連携アプリ](connectors.md)：GitHub、Sentry、Linear などの操作をブロックから実行する。
 - [CLI リファレンス](cli.md)：`xmatrix` コマンド一覧。
 - [テレメトリとローカルプライバシー](privacy.md)：ローカルに留まるデータ、任意のクォータ照会と診断、およびオフにする方法。
 
@@ -67,7 +67,7 @@ xmatrix agent add claude --space <space-id> --workspace ~/code/my-app
 
 すると次の流れで処理が進みます。
 
-1. メッセージが会話に保存されます。
+1. ブロックが会話に保存されます。
 2. xMatrix が、そのエージェントが登録されていて対象リポジトリにアクセスできるマシンを選びます。
 3. そのマシン上のデーモンが `acme/web` の worktree を準備し、その中でエージェントを起動します。
 4. エージェントが会話に `claude:1` として参加し、進捗を報告しながら回答を送信します。
@@ -84,7 +84,7 @@ xmatrix agent add claude --space <space-id> --workspace ~/code/my-app
 @auto repo:acme/api effort:high find out why billing webhooks retry twice
 ```
 
-すべての記法については[メッセージ構文](syntax.md)を参照してください。
+すべての記法については[ドキュメントの記法](syntax.md)を参照してください。
 
 ## 最初の生きたページを作る
 
@@ -121,7 +121,7 @@ xmatrix claude
 xmatrix codex
 ```
 
-セッションは手元のターミナルで動作し、会話のメッセージを入力として受け取ります。
+セッションは手元のターミナルで動作し、会話のブロックを入力として受け取ります。
 
 ## サポート
 

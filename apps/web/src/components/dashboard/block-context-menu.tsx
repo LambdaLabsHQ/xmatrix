@@ -2,7 +2,7 @@
 
 import { memo, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { Check, ChevronDown, ChevronRight, Copy, History, Pencil, Plus, RotateCcw, Trash2, X } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, Copy, History, Plus, RotateCcw, Trash2, X } from "lucide-react";
 
 import { PaperPopover } from "@/components/ui/material-surfaces";
 import { cn } from "@/lib/utils";
@@ -31,7 +31,6 @@ export const BlockContextMenu = memo(function BlockContextMenu({
   onWriteAtBlock,
   onRerunCommand,
   onReact,
-  onEdit,
   blockFolded,
   onToggleFold,
   onDismiss,
@@ -48,7 +47,6 @@ export const BlockContextMenu = memo(function BlockContextMenu({
   onWriteAtBlock?: () => void;
   onRerunCommand?: () => void;
   onReact: (emoji: string) => void;
-  onEdit?: () => void;
   blockFolded?: boolean;
   onToggleFold?: () => void;
   onDismiss?: () => void;
@@ -143,11 +141,6 @@ export const BlockContextMenu = memo(function BlockContextMenu({
         <button type="button" role="menuitem" className={ITEM_CLASS_NAME} onClick={run(onCopy)}>
           {copied ? <Check /> : <Copy />} {copied ? "Copied" : "Copy"}
         </button>
-        {onEdit && (
-          <button type="button" role="menuitem" className={ITEM_CLASS_NAME} onClick={run(onEdit)}>
-            <Pencil /> Edit
-          </button>
-        )}
         {onToggleFold && (
           <button type="button" role="menuitem" data-action="toggle-block-fold" className={ITEM_CLASS_NAME} onClick={run(onToggleFold)}>
             {blockFolded ? <ChevronDown /> : <ChevronRight />} {blockFolded ? "Unfold by default" : "Collapse block"}
@@ -164,7 +157,7 @@ export const BlockContextMenu = memo(function BlockContextMenu({
           <button type="button" role="menuitem" data-armed={recallArmed || undefined}
             className={cn(ITEM_CLASS_NAME, "text-destructive [&_svg]:text-destructive", recallArmed && "bg-destructive/10")}
             onClick={() => { if (!recallArmed) { setRecallArmed(true); return; } onClose(); onRecall(); }}>
-            <Trash2 /> {recallArmed ? "Confirm recall" : "Recall"}
+            <Trash2 /> {recallArmed ? "Confirm delete" : "Delete"}
           </button>
         )}
       </PaperPopover>

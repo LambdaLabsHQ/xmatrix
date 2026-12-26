@@ -62,7 +62,7 @@ export async function describePageConversations(
         SELECT m.message_id, m.timeline_sequence, m.author_kind, m.author_id, m.sent_at, m.recalled_at,
           ${messagePreviewColumnsSql("m")}
         FROM data.messages m
-        WHERE m.space_id=c.space_id AND m.channel_id=c.channel_id AND m.deleted_at IS NULL
+        WHERE m.space_id=c.space_id AND m.channel_id=c.channel_id AND m.deleted_at IS NULL AND m.recalled_at IS NULL
         ORDER BY m.timeline_sequence DESC LIMIT 1
       ) head ON TRUE
       WHERE c.space_id=$1 AND c.channel_id = ANY($2::text[])

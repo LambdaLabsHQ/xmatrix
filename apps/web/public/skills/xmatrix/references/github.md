@@ -3,13 +3,13 @@
 xMatrix's GitHub App delivers repository activity and executes configured writes.
 This is the xMatrix Space connection, not a local coding-agent plugin. Connection
 setup and repository approval happen in Space Apps and GitHub's installation flow.
-Do not ask for a PAT in chat.
+Do not ask for a PAT in a document.
 
 Verify the connection is available for the target channel and repo. Use full
 `owner/repo` unless a default repo is known. Send only the operation authorized by
-the user as a channel message:
+the user in a Flow block:
 
-| Intent | Message body |
+| Intent | Block text |
 |---|---|
 | Subscribe to an issue or PR | `@github:subscribe:OWNER/REPO:#42` |
 | Subscribe to repo events | `@github:subscribe:OWNER/REPO all` |

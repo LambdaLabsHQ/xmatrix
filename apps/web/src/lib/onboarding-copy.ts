@@ -128,9 +128,9 @@ const en = {
   setUpThere: (command: string) => `Run ${command} in a terminal on that computer, set it up as it asks, then check again.`,
   stillCannot: "It still can't take work.",
   /** After a signed-out notice's sign-in: its summon was sent again. */
-  signedInResent: "Your message went to it again.",
-  resendFailed: "Your message could not be sent again. Send it once more.",
-  sendAgain: "Send your message again to continue.",
+  signedInResent: "Your request went to it again.",
+  resendFailed: "Your request could not be retried. Save or retry once more.",
+  sendAgain: "Retry your block to continue.",
   /** After the sign-in an Agent asked for on its card. */
   tellAgent: (agent: string) => `Signed in. Tell ${agent} to go on.`,
   noAgentYet: (machine: string) => `${machine} has no agent yet. Install one there and it shows up here:`,
@@ -263,11 +263,11 @@ const en = {
   /** Above the composer once a Space nears or passes the point its writes are refused (space-allowance-notice.tsx). */
   allowance: {
     freeLow: (remaining: number, limit: number, resetsOn: string | null, topSource: string | null) =>
-      `${remaining} of ${limit} monthly Collaboration Credits left (shared across your Free Spaces${resetsOn ? `, resets ${resetsOn}` : ""}${topSource ? `; top usage: ${topSource}` : ""}). When they run out, new messages and Agent replies pause until reset or Pro upgrade.`,
+      `${remaining} of ${limit} monthly Collaboration Credits left (shared across your Free Spaces${resetsOn ? `, resets ${resetsOn}` : ""}${topSource ? `; top usage: ${topSource}` : ""}). When they run out, new edits and Agent writes pause until reset or Pro upgrade.`,
     freeUsed: (limit: number | null, resetsOn: string | null, topSource: string | null) =>
-      `This account has used all ${limit === null ? "its" : limit} monthly Free Collaboration Credits${resetsOn ? ` (resets ${resetsOn})` : ""}${topSource ? ` — top usage: ${topSource}` : ""}. New messages and Agent replies pause until reset or upgrading to Pro.`,
+      `This account has used all ${limit === null ? "its" : limit} monthly Free Collaboration Credits${resetsOn ? ` (resets ${resetsOn})` : ""}${topSource ? ` — top usage: ${topSource}` : ""}. New edits and Agent writes pause until reset or upgrading to Pro.`,
     creditsPaused: (resetsOn: string | null) =>
-      `This Space's Agent credits are used up for this month, so Agent replies are paused${resetsOn ? ` until ${resetsOn}` : ""}. Your own messages still go through.`,
+      `This Space's Agent credits are used up for this month, so Agent writes are paused${resetsOn ? ` until ${resetsOn}` : ""}. Your own edits still go through.`,
     kind: "Plan",
     runningLow: "Running low",
     stopped: "Writes paused",
@@ -300,7 +300,7 @@ const en = {
   },
   bringThemInAndReply: "Bring them in & reply",
   bringSelectedInAndReply: (n: number) => `Bring ${n} in & reply`,
-  enabledAnswering: "Agents are in — sending your message above to answer now.",
+  enabledAnswering: "Agents are in — picking up your request above now.",
   enabledAnswerFallback: "Agents are in. Mention one (for example @codex) to answer your question.",
   harnessInstall: {
     install: (program: string) => `Install ${program}`,
@@ -311,7 +311,7 @@ const en = {
     notFoundAfterInstall: (program: string) =>
       `${program} finished installing, but it was not found on this machine's PATH. Try restarting xMatrix or installing it in a terminal.`,
     installedRetrying: (program: string) => `${program} installed — retrying now.`,
-    installedReady: (program: string) => `${program} installed. Send your message again to start it.`,
+    installedReady: (program: string) => `${program} installed. Mention or edit to start it.`,
   },
 };
 
@@ -325,8 +325,8 @@ const zh: OnboardingCopy = {
   period: "。",
   agentToInstall: "要安装的 Agent",
   bringAgents: "把你的 Agent 带进 xMatrix。它们照常在你自己的电脑上运行，xMatrix 把它们接到你的对话和页面里。",
-  unanswered: "这条消息还没有 Agent 能回。先把电脑上的 Agent 带进来，再用 @ 点名它并带上问题。",
-  nobodyAsked: "这条消息还没有问 Agent",
+  unanswered: "这段内容还没有 Agent 能响应。先把电脑上的 Agent 带进来，再用 @ 点名它并写明任务。",
+  nobodyAsked: "这段内容还没有 @ Agent",
   askAgent: "问一个 Agent",
   noAvailableAgent: "你的 Agent 暂时无法接新任务。打开 Agents 查看它们的配置。",
   worksWith: (names, all) => all ? `支持 ${names}` : `支持 ${names}，还有`,
@@ -424,9 +424,9 @@ const zh: OnboardingCopy = {
   itSays: "它说：",
   setUpThere: (command) => `在那台电脑的终端里运行 ${command}，按提示设置好，然后再查一次。`,
   stillCannot: "还是不能接活。",
-  signedInResent: "你的消息已重新交给它。",
-  resendFailed: "消息没能重新发出，请再发一次。",
-  sendAgain: "再发一次消息就能继续。",
+  signedInResent: "你的请求已重新交给它。",
+  resendFailed: "没能自动重试，请再触发一次。",
+  sendAgain: "重新触发即可继续。",
   tellAgent: (agent) => `已登录。告诉 ${agent} 可以继续了。`,
   noAgentYet: (machine) => `${machine} 上还没有 Agent。在那台电脑上装一个，它就会出现在这里：`,
   commandExpired: "这条设置命令已过期。",
@@ -553,11 +553,11 @@ const zh: OnboardingCopy = {
   otherMac: (name) => name === "Intel" ? "Intel 芯片的 Mac" : "Apple 芯片的 Mac",
   allowance: {
     freeLow: (remaining, limit, resetsOn, topSource) =>
-      `本月账号共享免费协作额度还剩 ${remaining} / ${limit} 点（名下免费 Space 共用${resetsOn ? `，${resetsOn} 重置` : ""}${topSource ? `；主要消耗：${topSource}` : ""}）。用完后新消息和 Agent 回复会暂停，直到下月重置或升级到 Pro。`,
+      `本月账号共享免费协作额度还剩 ${remaining} / ${limit} 点（名下免费 Space 共用${resetsOn ? `，${resetsOn} 重置` : ""}${topSource ? `；主要消耗：${topSource}` : ""}）。用完后新写入和 Agent 响应会暂停，直到下月重置或升级到 Pro。`,
     freeUsed: (limit, resetsOn, topSource) =>
-      `本账号本月${limit === null ? "" : ` ${limit} 点`}免费协作额度已用完${resetsOn ? `（${resetsOn} 重置）` : ""}${topSource ? `，主要消耗：${topSource}` : ""}。新消息和 Agent 回复将暂停，可等待下月重置或升级到 Pro 继续使用。`,
+      `本账号本月${limit === null ? "" : ` ${limit} 点`}免费协作额度已用完${resetsOn ? `（${resetsOn} 重置）` : ""}${topSource ? `，主要消耗：${topSource}` : ""}。新写入和 Agent 响应将暂停，可等待下月重置或升级到 Pro 继续使用。`,
     creditsPaused: (resetsOn) =>
-      `这个 Space 本月的 Agent credit 已用完，Agent 回复已暂停${resetsOn ? `，${resetsOn} 恢复` : ""}。你自己发的消息不受影响。`,
+      `这个 Space 本月的 Agent credit 已用完，Agent 写入已暂停${resetsOn ? `，${resetsOn} 恢复` : ""}。你自己的编辑不受影响。`,
     kind: "套餐",
     runningLow: "即将用完",
     stopped: "已暂停写入",
@@ -590,7 +590,7 @@ const zh: OnboardingCopy = {
   },
   bringThemInAndReply: "全部带进来并回复",
   bringSelectedInAndReply: (n) => `带进这 ${n} 个并回复`,
-  enabledAnswering: "Agent 已启用，正在回复上面的消息。",
+  enabledAnswering: "Agent 已启用，正在处理上面的内容。",
   enabledAnswerFallback: "Agent 已启用，用 @ 点名它（例如 @codex）即可开始。",
   harnessInstall: {
     install: (program) => `安装 ${program}`,
@@ -601,7 +601,7 @@ const zh: OnboardingCopy = {
     notFoundAfterInstall: (program) =>
       `${program} 安装已结束，但在后台启动路径里还没找到它。请尝试重启 xMatrix 或在终端确认安装。`,
     installedRetrying: (program) => `${program} 已装好，正在重新启动。`,
-    installedReady: (program) => `${program} 已装好，重新发送消息即可启动。`,
+    installedReady: (program) => `${program} 已装好，重新触发即可启动。`,
   },
 };
 

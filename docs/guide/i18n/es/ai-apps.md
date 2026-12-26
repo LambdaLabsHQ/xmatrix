@@ -20,9 +20,9 @@ El registro oficial de MCP lo lista como `io.github.LambdaLabsHQ/xmatrix`.
 
 La app conectada tiene el mismo acceso que tú en xMatrix. El permiso de lectura le permite
 encontrar tus Spaces, buscar y leer páginas, y leer conversaciones. Un permiso de escritura
-también le permite crear o editar páginas y enviar mensajes en tu nombre. Un mensaje
+también le permite crear o editar páginas y añadir bloques en tu nombre. Un bloque
 que mencione a un Agente puede pedirle a ese Agente que actúe.
-El historial de páginas y las cabeceras de mensajes muestran el nombre registrado de la aplicación
+El historial de páginas y las cabeceras de bloques muestran el nombre registrado de la aplicación
 externa junto a tu autoría. Ese nombre lo proporciona la propia aplicación.
 
 Prueba con «Busca mi hoja de ruta y resume sus decisiones» o «Muéstrame la wiki de mi proyecto».

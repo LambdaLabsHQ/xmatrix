@@ -184,11 +184,17 @@ test("prepareDocAiTurn executes multi-step tool loop, clamps credits, and finali
       callNum += 1;
       if (callNum === 1) {
         assert.equal(req.maxCreditsBudget, 40);
+        assert.deepEqual(req.messages.map((msg) => msg.role), ["user"]);
+        assert.match(req.messages[0].content, /"pageId":"p-1"/u);
+        assert.ok(req.messages[0].content.endsWith("Update Intro"));
         yield { type: "tool_call", id: "tc-1", name: "page_patch_section", arguments: { pageId: "p-1", sectionId: "intro", baseRevision: 3, body: "## Intro\nUpdated" } };
         yield { type: "done", requestId: req.requestId, stopReason: "tool_use", finishReason: "tool_use", creditsCharged: 6, outcomeHint: "completed" };
         return;
       }
       assert.equal(req.maxCreditsBudget, 34);
+      assert.deepEqual(req.messages.map((msg) => msg.role), ["user", "assistant", "tool"]);
+      assert.equal(req.messages[2].toolName, "page_patch_section");
+      assert.equal(req.messages[2].toolCallId, req.messages[1].toolCalls[0].id);
       yield { type: "delta", text: "Updated the Intro section." };
       yield { type: "done", requestId: req.requestId, stopReason: "end_turn", finishReason: "stop", creditsCharged: 5, outcomeHint: "completed" };
     },
@@ -277,6 +283,54 @@ test("prepareDocAiTurn refunds full reserve on pre-inference 4xx and retains on 
   assert.equal(last5xx.settledCredits, 25);
   assert.equal(last5xx.refundedCredits, 0);
   assert.equal(outcomes[1].outcome, "aborted_ambiguous");
+});
+
+test("Document AI status only exposes a ready gateway after a signed capability check", async () => {
+  const pair = await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"]);
+  const env = {
+    XMATRIX_MOCK_AUTH_TOKEN: "mock-secret",
+    XMATRIX_MOCK_AUTH_USER_ID: "u-1",
+    XMATRIX_AI_GATEWAY_URL: "https://gateway.example.test",
+    XMATRIX_AI_GATEWAY_KEY_ID: "hub-1",
+    XMATRIX_AI_GATEWAY_SIGNING_PRIVATE_KEY: Buffer.from(await crypto.subtle.exportKey("pkcs8", pair.privateKey)).toString("base64"),
+  };
+  const status = async (reply, bindings = env) => {
+    const app = new Hono();
+    const calls = [];
+    registerDocAiRoutes(app, {
+      createGateway: (config) => createDocAiGateway(config, async (url, init) => {
+        calls.push({ url, signature: init.headers.get(XMATRIX_AI_SIGNATURE_HEADER) });
+        return reply();
+      }),
+      resolveSpaceOwner: async () => "owner-1",
+    });
+    const res = await app.request("https://hub.example.test/api/spaces/sp-1/doc-ai/status", {
+      headers: { authorization: "Bearer mock-secret" },
+    }, bindings);
+    assert.equal(res.status, 200);
+    if (bindings === env) {
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0].url, "https://gateway.example.test/v1/capabilities");
+      assert.match(calls[0].signature, /^v1; kid=hub-1; /);
+    } else {
+      assert.equal(calls.length, 0);
+    }
+    return res.json();
+  };
+  const ready = () => Response.json({ tiers: ["auto", "select"], draining: false });
+  assert.equal((await status(ready)).enabled, true);
+  for (const reply of [
+    () => new Response(null, { status: 401 }),
+    () => Response.json({ tiers: [] }),
+    () => new Response("unavailable"),
+    () => { throw new Error("offline"); },
+  ]) {
+    assert.equal((await status(reply)).enabled, false);
+  }
+  const draining = await status(() => Response.json({ tiers: ["auto"], draining: true }));
+  assert.equal(draining.enabled, false);
+  assert.equal(draining.draining, true);
+  assert.equal((await status(ready, { ...env, XMATRIX_AI_GATEWAY_SIGNING_PRIVATE_KEY: "invalid" })).enabled, false);
 });
 
 test("registerDocAiRoutes surfaces structured 402 before opening SSE and 503 when disabled", async () => {
@@ -373,4 +427,153 @@ test("Document AI keeps visible blocks in document order and bounds whole JSON r
   assert.ok(large.length <= 32_000);
   assert.equal(JSON.parse(large).hasEarlier, true);
   assert.equal(JSON.parse(large).blocks.at(-1).blockId, "39");
+});
+
+function creditTestInput(streamTurn, ledger = createUnmeteredDocAiLedger()) {
+  return {
+    requestId: "credit-request", commandId: "credit-command", spaceId: "s", ownerUserId: "o", actorUserId: "a",
+    request: { prompt: "Summarize", tier: "auto", taskKind: "doc_chat", history: [] },
+    gateway: { enabled: true, streamTurn }, ledger,
+    executeTool: async () => assert.fail("unexpected tool"),
+  };
+}
+
+test("implicit budgets use the reserved balance and duplicate turns never start inference twice", async () => {
+  const base = createUnmeteredDocAiLedger();
+  let calls = 0;
+  const input = creditTestInput(async function* (req) {
+    calls++;
+    assert.equal(req.maxCreditsBudget, 9);
+    assert.equal(req.budget.maxCredits, 9);
+    yield { type: "done", creditsCharged: 3, stopReason: "end_turn" };
+  }, {
+    ...base,
+    reserve: (args) => {
+      assert.equal(args.allowPartial, true);
+      assert.equal(args.reserveCredits, 50);
+      return base.reserve({ ...args, reserveCredits: 9 });
+    },
+  });
+  const turn = await prepareDocAiTurn(input);
+  await assert.rejects(prepareDocAiTurn({ ...input, requestId: "duplicate" }), (e) => e.status === 409);
+  const events = await Array.fromAsync(turn.stream());
+  assert.equal(events[0].reservedCredits, 9);
+  assert.equal(events.at(-1).refundedCredits, 6);
+  assert.deepEqual(await Array.fromAsync(turn.stream()), []);
+  await assert.rejects(prepareDocAiTurn({ ...input, requestId: "after" }), (e) => e.status === 409);
+  assert.equal(calls, 1);
+
+  await assert.rejects(prepareDocAiTurn({
+    ...input, request: { ...input.request, maxCredits: 50 },
+    ledger: { async reserve(args) {
+      assert.equal(args.allowPartial, false);
+      throw new DocAiLedgerError("ai_trial_exhausted", 402, "Insufficient");
+    } },
+  }), (e) => e.status === 402);
+});
+
+test("iterator cancellation settles once before inference, during a delta, and between steps", async () => {
+  for (const [frame, expected, credits] of [
+    ["start", "failed_refundable", 0],
+    ["delta", "aborted_ambiguous", 0],
+    ["tool_start", "completed", 6],
+  ]) {
+    const base = createUnmeteredDocAiLedger();
+    const results = [];
+    const turn = await prepareDocAiTurn(creditTestInput(async function* () {
+      yield { type: "delta", text: "partial" };
+      yield { type: "tool_call", id: "tc", name: "page_read", arguments: {} };
+      yield { type: "done", stopReason: "tool_use", creditsCharged: 6 };
+    }, {
+      ...base,
+      async finalize(args) { results.push(args); return base.finalize(args); },
+    }));
+    for await (const event of turn.stream()) {
+      if (event.type === frame) break;
+    }
+    assert.equal(results.length, 1);
+    assert.equal(results[0].outcome, expected);
+    assert.equal(results[0].actualCreditsCharged, credits);
+  }
+});
+
+test("a lost settlement acknowledgement reuses the reservation and never invents a receipt", async () => {
+  for (const lostBoth of [false, true]) {
+    const base = createUnmeteredDocAiLedger();
+    const ids = [];
+    const turn = await prepareDocAiTurn(creditTestInput(async function* () {
+      yield { type: "done", stopReason: "end_turn", creditsCharged: 2 };
+    }, {
+      ...base,
+      async finalize(args) {
+        ids.push(args.requestId);
+        const result = await base.finalize(args);
+        if (lostBoth || !result.replayed) throw new Error("ack lost");
+        return result;
+      },
+    }));
+    if (lostBoth) {
+      await assert.rejects(Array.fromAsync(turn.stream()), /ack lost/);
+    } else {
+      const events = await Array.fromAsync(turn.stream());
+      assert.equal(events.at(-1).settledCredits, 2);
+      assert.equal(events.at(-1).refundedCredits, 48);
+    }
+    assert.deepEqual(ids, ["credit-request:finalize", "credit-request:finalize"]);
+  }
+});
+
+test("only explicit zero-cost v2 gateway 5xx rejections refund the reserve", async () => {
+  for (const [version, charged, hint, refund, header = XMATRIX_AI_PROTOCOL_HEADER] of [
+    ["2", 0, "failed_refundable", 50, "x-xmatrix-ai-protocol"],
+    ["2", 0, "failed_refundable", 50], ["2", 3, "failed_refundable", 0],
+    ["2", 0, "aborted_ambiguous", 0], ["1", 0, "failed_refundable", 0],
+    ["2", undefined, "failed_refundable", 0],
+  ]) {
+    const gateway = createDocAiGateway(
+      { XMATRIX_AI_GATEWAY_URL: "https://gateway.example.test", XMATRIX_AI_SERVICE_TOKEN: "test" },
+      async () => Response.json({
+        error: { code: "draining", message: "Retry later", retryable: true, creditsCharged: charged, outcomeHint: hint },
+      }, { status: 503, headers: { [header]: version } }),
+    );
+    const turn = await prepareDocAiTurn({ ...creditTestInput(), gateway });
+    const error = (await Array.fromAsync(turn.stream())).at(-1);
+    assert.equal(error.type, "error");
+    assert.equal(error.code, version === "2" ? "draining" : "gateway_http_503");
+    assert.equal(error.refundedCredits, refund);
+  }
+});
+
+test("browser cancellation aborts the gateway and keeps settlement alive through waitUntil", async () => {
+  const app = new Hono();
+  const base = createUnmeteredDocAiLedger();
+  const jobs = [];
+  const outcomes = [];
+  const started = Promise.withResolvers();
+  registerDocAiRoutes(app, {
+    resolveSpaceOwner: async () => "owner",
+    createLedger: () => ({
+      ...base,
+      async finalize(args) { outcomes.push(args.outcome); return base.finalize(args); },
+    }),
+    createGateway: () => ({
+      enabled: true,
+      async *streamTurn(_req, signal) {
+        yield { type: "delta", text: "started" };
+        started.resolve();
+        await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
+        signal.throwIfAborted();
+      },
+    }),
+  });
+  const response = await app.request("https://hub.example.test/api/spaces/sp-1/doc-ai/turns", {
+    method: "POST", headers: { authorization: "Bearer mock-secret", "content-type": "application/json" },
+    body: JSON.stringify({ prompt: "Summarize" }),
+  }, { XMATRIX_MOCK_AUTH_TOKEN: "mock-secret", XMATRIX_MOCK_AUTH_USER_ID: "u-1" },
+  { waitUntil: (job) => jobs.push(job) });
+  assert.equal(response.status, 200);
+  await started.promise;
+  await response.body.cancel();
+  await Promise.all(jobs);
+  assert.deepEqual(outcomes, ["aborted_ambiguous"]);
 });

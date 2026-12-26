@@ -215,7 +215,7 @@ export function PlatformAdminView({ token }: { token?: string }) {
       </div>
       <AdminReadState error={overviewQuery.error} loading={overviewQuery.isFetching} hasData={Boolean(overview)}
         emptyTitle="No platform data yet"
-        emptyBody="Platform statistics appear once the hub has spaces and messages to report.">
+        emptyBody="Platform statistics appear once the hub has spaces and content to report.">
         {overview && <OverviewBody overview={overview} rangeKey={range.key} />}
       </AdminReadState>
     </div>
@@ -236,7 +236,7 @@ function OverviewBody({ overview, rangeKey }: { overview: AdminPlatformOverview;
     <>
       {overview.truncated.messageMetrics && (
         <p role="status" className={noticeClass("attention", "rounded-lg px-4 py-3")}>
-          Message metrics are partial because at least one Space exceeds the bounded Channel scan.
+          Block metrics are partial because at least one Space exceeds the bounded Channel scan.
           Space, user, Channel, Agent, run, Machine, task, and storage totals remain complete.
         </p>
       )}
@@ -256,7 +256,7 @@ function OverviewBody({ overview, rangeKey }: { overview: AdminPlatformOverview;
         </>
       ) : (
         <p role="status" className={noticeClass("attention", "rounded-lg px-4 py-3")}>
-          This Hub reports message volume only. Active people, new accounts, and retention appear once it is updated.
+          This Hub reports block volume only. Active people, new accounts, and retention appear once it is updated.
         </p>
       )}
       <MessagesPerDay points={period.current} />
@@ -295,7 +295,7 @@ function glanceStats(
     ? figures.agentMessages / (figures.humanMessages + figures.agentMessages) : null;
   return [
     { label: "Active people", value: formatAdminCount(figures.activePeople),
-      change: change(figures.activePeople, before?.activePeople), hint: "Sent a message of their own",
+      change: change(figures.activePeople, before?.activePeople), hint: "Added a block themselves",
       trend: series((p) => p.activeUsers7d) },
     { label: "Daily active, average", value: formatAdminDecimal(figures.averageDailyActive),
       change: change(figures.averageDailyActive, before?.averageDailyActive),
@@ -305,9 +305,9 @@ function glanceStats(
       trend: points.map((p) => (p.activeUsers30d ? (p.activeUsers ?? 0) / p.activeUsers30d : 0)) },
     { label: "New accounts", value: figures.signups === null ? "—" : formatAdminCount(figures.signups),
       change: change(figures.signups, before?.signups), trend: series((p) => p.signups) },
-    { label: "Messages people wrote", value: formatAdminCount(figures.ownMessages),
+    { label: "Blocks people added", value: formatAdminCount(figures.ownMessages),
       change: change(figures.ownMessages, before?.ownMessages), trend: series((p) => p.ownMessages) },
-    { label: "All messages", value: formatAdminCount(figures.messages),
+    { label: "All blocks", value: formatAdminCount(figures.messages),
       change: change(figures.messages, before?.messages),
       hint: agentShare === null ? undefined : `${formatAdminPercent(agentShare)} of people's and Agents' by Agents`,
       trend: series((p) => p.messages) },
@@ -350,8 +350,8 @@ function ActivePeople({ points, overview }: { points: readonly AdminActivityPoin
           { key: "monthly", label: "30-day", color: ADMIN_INK[2], values: points.map((p) => p.activeUsers30d ?? 0) },
         ]} />
       <p className="mt-3 text-xs text-muted-foreground">
-        Active on a UTC day: sent a message of their own in a Space they belong to. Agents&apos; messages,
-        scheduled posts and imports do not count.
+        People count as active on a UTC day if they added a block in a Space they belong to. Agent writes,
+        scheduled writes and imports do not count.
         {access && <> Signed in (any session, the CLI and apps included): {formatAdminCount(access.activeUsersLast24h)} in
           24h · {formatAdminCount(access.activeUsersLast7d)} in 7d · {formatAdminCount(access.activeUsersLast30d)} in 30d,
           of {formatAdminCount(access.registeredUsers)} registered.</>}
@@ -413,8 +413,8 @@ function MessagesPerDay({ points }: { points: readonly AdminActivityPoint[] }) {
   const bars = adminBucketPoints(points, sumPoints);
   const weekly = bars.length < points.length;
   return (
-    <ToolDetailSection title={weekly ? "Messages per week" : "Messages per day"}>
-      <AdminBarChart label={`Messages per ${weekly ? "week" : "day"} by who sent them`}
+    <ToolDetailSection title={weekly ? "Blocks per week" : "Blocks per day"}>
+      <AdminBarChart label={`Blocks per ${weekly ? "week" : "day"} by author`}
         dates={bars.map((bar) => bar.date)} days={bars.map((bar) => bar.days)} series={messageSeries(bars)} />
     </ToolDetailSection>
   );
@@ -471,7 +471,7 @@ function AdminRetention({ cohorts }: { cohorts: readonly AdminRetentionCohort[] 
         </table>
       </div>
       <p className="mt-3 text-xs text-muted-foreground">
-        Share of each week&apos;s new accounts who sent a message of their own in each week after registering.
+        Share of each week&apos;s new accounts who added a block themselves in each week after registering.
       </p>
     </>
   );
@@ -497,13 +497,13 @@ const DAILY_COLUMNS: AdminColumn<AdminActivityPoint>[] = [
     render: (p) => (p.signups === undefined ? "—" : formatAdminCount(p.signups)),
   }),
   numericColumn("own", "People wrote", (p) => p.ownMessages),
-  numericColumn("messages", "Messages", (p) => p.messages),
+  numericColumn("messages", "Blocks", (p) => p.messages),
   numericColumn("agents", "By Agents", (p) => p.agentMessages, { mobile: false }),
   numericColumn("spaces", "Active Spaces", (p) => p.activeSpaces),
   numericColumn("runs", "Runs", (p) => p.runsStarted),
 ];
 
-export function AdminDailyBars({ points, label, unit = "messages" }: {
+export function AdminDailyBars({ points, label, unit = "blocks" }: {
   points: Array<{ date: string; messages: number }>;
   label: string;
   unit?: string;
@@ -522,7 +522,7 @@ export function AdminMessageBars({ activity, label }: {
   label: string;
 }) {
   if (!activity.some((point) => point.messages > 0)) {
-    return <p className="text-sm text-muted-foreground">No messages in this window.</p>;
+    return <p className="text-sm text-muted-foreground">No blocks in this period.</p>;
   }
   return <AdminBarChart label={label} dates={activity.map((point) => point.date)} series={messageSeries(activity)} />;
 }

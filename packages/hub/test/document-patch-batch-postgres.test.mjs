@@ -4,7 +4,10 @@ import { createAuthorityDatabase } from "@xmatrix/db";
 import { integration } from "../../db/test/postgres-database.fixture.mjs";
 import { messageMutationActor } from "../src/agent-run-channel-delegation.ts";
 import { executeDocumentSessionChanges } from "../src/document-transactions.ts";
-import { postgresMessageAppend } from "../src/postgres-message-authority.ts";
+import {
+  postgresMessageAppend,
+  postgresMessageMutation,
+} from "../src/postgres-message-authority.ts";
 import {
   openDocumentChannelFixture,
   readProjectedFlow,
@@ -123,10 +126,15 @@ integration(
       assert.equal(result.results.length, 1);
       assert.equal(result.results[0].updatedBlocks?.length, 4);
 
-      // Verify batched SQL shapes replaced O(N) per-block and per-comment loops.
+      // Verify batched SQL shapes replaced O(N) per-block and per-comment loops,
+      // and revision lock (channels FOR UPDATE) precedes candidate locks (XMATRIX-HUB-KF).
       const countNamed = (name) => recordedQueries.filter((q) => q === name).length;
       assert.equal(countNamed("message_document_patch_revision_lock_v2"), 1);
       assert.equal(countNamed("message_mutation_candidates_lock_v1"), 2, "one batch lock for prepare + one for apply");
+      assert.ok(
+        recordedQueries.indexOf("message_document_patch_revision_lock_v2") < recordedQueries.indexOf("message_mutation_candidates_lock_v1"),
+        `revision lock must precede message candidate lock: ${recordedQueries.join(", ")}`,
+      );
       assert.equal(countNamed("message_create_event_sequence_normalize_batch_v1"), 1);
       assert.equal(countNamed("message_document_patch_finalize_v1"), 1);
       assert.equal(countNamed("document_crdt_lock_batch_v1"), 1);
@@ -155,6 +163,69 @@ integration(
         assert.equal(found.startCharOffset, expectedStart);
         assert.equal(found.endCharOffset, expectedStart + expectedQuote.length);
         assert.equal(found.quote, expectedQuote);
+      }
+
+      // XMATRIX-HUB-KF: concurrent document.transaction vs message.edit (and two
+      // concurrent document.transactions on distinct blocks) must serialize cleanly
+      // on data.channels FOR UPDATE without 40P01 lock-upgrade deadlocks.
+      const concurrentDb = createAuthorityDatabase({
+        connectionString: f.url.toString(),
+        shardId: "shard-0",
+        applicationName: "doc-patch-concurrent-test",
+        statementTimeoutMs: 10_000,
+        transactionTimeoutMs: 15_000,
+        lockTimeoutMs: 5_000,
+      });
+      const currentFlow = await readProjectedFlow(env, channelId, ownerActor.principal);
+      const c1 = currentFlow.chunks.find((c) => c.chunkId === "blk-1");
+      const c2 = currentFlow.chunks.find((c) => c.chunkId === "blk-2");
+      assert.ok(c1 && c2 && currentFlow.view.windowToken);
+      const revToken = currentFlow.view.windowToken;
+      const runDocTx = (blockId, chunk, insertText) => executeDocumentSessionChanges(env, {
+        hostChannelId: channelId,
+        authUser: ownerAuth,
+        actor: ownerActor,
+        opId: `op-race-${blockId}-${randomUUID()}`,
+        authorityDatabase: concurrentDb,
+        changes: [{
+          span: {
+            source: { kind: "flow", channelId },
+            expectedRevision: revToken.contentRevision,
+            windowToken: revToken,
+            from: chunk.start,
+            to: chunk.start + 9,
+            startBlockId: blockId,
+            startCharOffset: 0,
+            endBlockId: blockId,
+            endCharOffset: 9,
+            expectedText: "Paragraph",
+          },
+          insertText,
+        }],
+      });
+      const [docTxOutcome, editOutcome, docTx2Outcome] = await Promise.allSettled([
+        runDocTx("blk-1", c1, "Section"),
+        postgresMessageMutation(
+          env,
+          "edit-message",
+          {
+            commandId: `cmd-race-edit-${randomUUID()}`,
+            channelId,
+            messageId: "blk-1",
+            principal: ownerActor.principal,
+            body: `${c1.body} (concurrent edit)`,
+            expectedEntityVersion: c1.entityVersion,
+          },
+          { ...deps, database: concurrentDb },
+        ),
+        runDocTx("blk-2", c2, "Clause"),
+      ]);
+      const outcomes = [docTxOutcome, editOutcome, docTx2Outcome];
+      assert.ok(outcomes.some((o) => o.status === "fulfilled"), "at least one concurrent writer must commit");
+      for (const o of outcomes) {
+        if (o.status === "rejected") {
+          assert.notEqual(o.reason?.code, "40P01", `unexpected deadlock: ${o.reason}`);
+        }
       }
     } finally {
       await f.close();

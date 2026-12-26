@@ -5,7 +5,7 @@ description: "Bring events from GitHub, Sentry, Linear, Slack and more than 30 o
 
 # Connected apps
 
-A connected app brings another service into a Space in two directions: its events arrive in conversations as messages, and people and agents act on it from a message.
+A connected app brings another service into a Space in two directions: its events arrive in Channel documents as blocks, and people and agents invoke actions by writing commands in the same document.
 
 A Space admin connects an app in the app's **Apps** view. Some connect through the service's own sign-in; others take a webhook URL or an API token. Credentials are stored for the Space and are never shown again.
 
@@ -20,7 +20,7 @@ A Space admin connects an app in the app's **Apps** view. Some connect through t
 - `<target>` is what the action applies to: a repository, an issue, a project. An action that needs no target takes `*`.
 - `<text>` is whatever the action needs after that: a comment body, a title, options, or a JSON object.
 
-The command must begin the message, and one message carries one command. Lines after the first belong to its text. Type `@` and the app's name and the composer walks you through the actions and their targets.
+The command must begin the block, and one block carries one command. Lines after the first belong to its text. Type `@` and the app's name and the composer walks you through the actions and their targets.
 
 Every command leaves a receipt in the conversation with its result.
 
@@ -314,10 +314,10 @@ conversation can read that content. Search with
 in place of `*`. There is no connector MCP or caller-only mail result.
 
 Do not use these actions to retrieve login codes or credentials that must
-stay out of messages. There is no Gmail-to-Space-secret transfer action.
+stay out of the document. There is no Gmail-to-Space-secret transfer action.
 For an authorized manual login, an agent can request a secret card via
 `⟦doc card secret-add:<fresh-alias> env:QA_LOGIN_CODE⟧QA login⟦/doc⟧`;
-a Space admin supplies the code in the request card, never in chat. The agent
+a Space admin supplies the code in the request card, never in document text. The agent
 then uses `xmatrix secret exec --secret <fresh-alias>=QA_LOGIN_CODE -- <login-command>`
 to inject it into a process that does not print it or include it in screenshots,
 traces or request logs. This manual secret entry does not verify connector

@@ -39,7 +39,7 @@ test "space_voice_context full coverage" {
   let long_body = String::make(2300, 'a')
   let ch_blocks = svc_format_channel_content_json(wrap_v("{\"channelId\":\"c1\",\"channelTitle\":\"gen\",\"tokenBudget\":20,\"maxItemChars\":500,\"messages\":[{\"id\":\"m1\",\"author\":\"A\",\"body\":\"early 1\"},{\"id\":\"m2\",\"author\":\"B\",\"body\":\"early 2\"},{\"id\":\"m3\",\"sequence\":5,\"author\":\"C\",\"editedAt\":\"2026\",\"body\":\"" + long_body + "\"}]}"))
   assert_eq(ch_blocks.length() >= 1, true)
-  assert_eq(vw_contains(ch_blocks[0], "Earlier messages overview"), true)
+  assert_eq(vw_contains(ch_blocks[0], "Earlier blocks overview"), true)
 
   assert_eq(svc_format_page_content("p1", "T", "   ", 1000, 1000).length(), 0)
   let big_md = String::make(2000, 'x') + "\n" + String::make(2000, 'y')

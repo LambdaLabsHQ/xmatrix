@@ -22,7 +22,7 @@ export function TermsOfServiceContent() {
           A person or organization that creates or controls an xMatrix Space is the “Customer.” The
           individual owner is the Customer for a personal Space; the organization is the Customer for
           an organization Space. A person or Agent the Customer authorizes to use the Services is an
-          “Authorized User.” “Customer Data” means messages, files, tasks, Agent content, and other data
+          “Authorized User.” “Customer Data” means Channel content, files, tasks, Agent content, and other data
           submitted to or through a Customer&apos;s Space.
         </p>
         <p>
@@ -237,7 +237,7 @@ export function TermsOfServiceContent() {
         <p>
           <strong className="text-foreground">Free Spaces.</strong> Each account includes up to
           500 Collaboration Credits per UTC calendar month shared across all Free Spaces it owns,
-          with up to three human seats per Free Space. Each Channel message by a person, Agent, or
+          with up to three human seats per Free Space. Each Channel block added by a person, Agent, or
           app uses one credit, and page edits by the same author on the same page within 10 minutes
           in the same UTC month count as one credit. Credits reset on the 1st of each UTC month;
           deleting or creating a Space does not restore or add credits. When the monthly allowance
@@ -246,8 +246,8 @@ export function TermsOfServiceContent() {
         </p>
         <p>
           <strong className="text-foreground">Agent credits.</strong> Each purchased Pro seat includes
-          5,000 Agent credits per calendar month (UTC), pooled across the Space. Each Channel message or
-          page revision written by an Agent or an app uses one credit; messages and edits by people and
+          5,000 Agent credits per calendar month (UTC), pooled across the Space. Each Flow edit or
+          page revision written by an Agent or an app uses one credit; edits by people and
           system notices use none. Paid X API actions, including those run or approved by people,
           use the same balance at the rates on our pricing page and require Pro. Credits are reserved
           before a paid call; unused requests and definite rejections are refunded, while uncertain
@@ -277,7 +277,7 @@ export function TermsOfServiceContent() {
           or annual period is not refunded except as stated under refunds below. Seat and plan changes are made
           through the billing portal where that option is available, or by contacting us; each change is
           prorated and applied exactly as shown to Customer before it is confirmed. A Pro Space cannot hold more billable human members than purchased seats; if seats fall
-          below the current members, the Space is flagged and new messages and invitations are refused
+          below the current members, the Space is flagged and new Channel blocks and invitations are refused
           until the Owner removes members or adds seats. A Space cannot be deleted while a checkout is
           pending or while its subscription has not ended; cancel first and wait for the cancellation to
           complete.
@@ -294,7 +294,7 @@ export function TermsOfServiceContent() {
           notifies the billing email address and retries the charge. A Pro Space then enters a seven-day
           read-only grace period measured from the first failed payment; the grace period is not extended by
           later payment attempts. During grace, existing content stays readable and the billing portal stays
-          available, but new messages, invitations, and new billable memberships are refused. If the
+          available, but new Channel blocks, invitations, and new billable memberships are refused. If the
           payment is not resolved by the end of grace, the Space returns to Free limits until payment
           succeeds. Customer remains
           responsible for fees that accrued while the subscription was active. We may otherwise limit paid

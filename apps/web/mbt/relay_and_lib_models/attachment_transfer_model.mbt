@@ -336,7 +336,7 @@ pub fn at_parse_product_media_headers(
   if id.length() == 0 || declared < 1.0 {
     return {
       ok: false,
-      error_message: "Message attachment product media response is incomplete",
+      error_message: "Block attachment product media response is incomplete",
       id: "",
       name_encoded: "",
       mime_type: "",
@@ -347,7 +347,7 @@ pub fn at_parse_product_media_headers(
   if declared != body_size {
     return {
       ok: false,
-      error_message: "Message attachment response length does not match authority",
+      error_message: "Block attachment response length does not match authority",
       id: "",
       name_encoded: "",
       mime_type: "",

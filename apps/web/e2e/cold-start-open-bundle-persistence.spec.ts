@@ -180,7 +180,7 @@ async function leaveVerifiedFlow(page: Page) {
     responder: { kind: "static", json: { history: { messages: [], hasMore: false, historyHeadSequence: 0 } } },
   });
   await page.locator('[data-channel-row-id="channel-quiet"]').click();
-  await expect(page.getByText("No messages yet.", { exact: true })).toBeVisible();
+  await expect(page.getByText("No content yet.", { exact: true })).toBeVisible();
   await expect.poll(() => socket.connections()).toBeGreaterThan(0);
   return socket;
 }

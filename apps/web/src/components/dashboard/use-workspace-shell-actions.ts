@@ -44,7 +44,7 @@ import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import { appAddressHref, appAddressOrigin } from "@/lib/app-address";
 import { createConversation, plannedConversation, type ConversationRequest } from "./start-conversation";
 import { isMessageSendDeadlineError } from "@/lib/relay-v2/message-send-deadline";
-import { applyChannelOpenBundleToCaches, channelOutlineQueryKey } from "./channel-open-bundle-cache";
+import { applyChannelOpenBundleToCaches, applyOlderRegionOpenBundleToCaches, channelOutlineQueryKey } from "./channel-open-bundle-cache";
 import { channelCatalogHeadSequence } from "./channel-history-warmup";
 import { isSupersededPreviewTarget } from "./live-redex-index";
 import { fetchChannelCatalogResolve } from "./channel-catalog-query";
@@ -1567,7 +1567,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       if (start.clientMessageId && isPermanentOutboxRefusal(err)) announceEmbedOutboxAck(start.clientMessageId);
       announceEmbedClearPageThread({
         draft: start.rawQuestion || start.body,
-        error: userErrorMessage(err, "Couldn't start the conversation") ?? undefined,
+        error: userErrorMessage(err, "Couldn't create the Channel") ?? undefined,
       });
     };
     try {
@@ -2132,7 +2132,13 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       hasServerContentRevision: stagedPage.serverContentRevision !== undefined,
     });
     if (plan.applyOpenBundle && stagedPage.openBundle && s.authenticatedUserId) {
-      applyChannelOpenBundleToCaches(queryClient, s.authenticatedUserId, stagedPage.openBundle, stagedPage.serverContentRevision);
+      applyOlderRegionOpenBundleToCaches(
+        queryClient,
+        s.authenticatedUserId,
+        stagedPage.openBundle,
+        stagedPage.serverContentRevision,
+        s.historyBook.get(channelId)?.contentRevision,
+      );
     }
     mergeAndRememberChannelHistory(
       channelId, [...stagedPage.messages], stagedPage.hasMore, true, stagedPage.nextCursor,
@@ -2194,7 +2200,13 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
           : await fetchChannelHistory(s.token, channelId, { limit: OLDER_HISTORY_LIMIT, includeOpenBundle: true, timeoutMs: OLDER_HISTORY_FETCH_TIMEOUT_MS, signal: controller.signal });
       const olderPageContentRevision = "serverContentRevision" in olderPage ? olderPage.serverContentRevision : olderPage.contentRevision;
       if ("openBundle" in olderPage && olderPage.openBundle && s.authenticatedUserId) {
-        applyChannelOpenBundleToCaches(queryClient, s.authenticatedUserId, olderPage.openBundle, olderPageContentRevision);
+        applyOlderRegionOpenBundleToCaches(
+          queryClient,
+          s.authenticatedUserId,
+          olderPage.openBundle,
+          olderPageContentRevision,
+          s.historyBook.get(channelId)?.contentRevision,
+        );
       }
       if (isStale()) return;
       if (SCROLLING_MOVES_NO_ROWS && s.timelineScrollRef.current) {

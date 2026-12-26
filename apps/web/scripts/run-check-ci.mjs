@@ -2146,6 +2146,7 @@ function diffFileAbiSymbols(rel, prev, abi) {
 export async function runIncrementalTypecheck({
   webDir = DEFAULT_WEB_DIR,
   tsBuildInfoPath,
+  onProgramReady = null,
 }) {
   // Lazy-load TypeScript so lightweight `--fingerprint` / `--check-dirty` CLI
   // hooks stay ~40ms instead of paying ~400ms to load the compiler.
@@ -2259,6 +2260,7 @@ export async function runIncrementalTypecheck({
     ...program.getOptionsDiagnostics(),
   ];
   if (preGlobalDiagnostics.length > 0) {
+    if (onProgramReady) await onProgramReady(program);
     return {
       ok: false,
       diagnostics: preGlobalDiagnostics,
@@ -2646,6 +2648,7 @@ export async function runIncrementalTypecheck({
   }
 
   if (diagnostics.length > 0) {
+    if (onProgramReady) await onProgramReady(program);
     return {
       ok: false,
       diagnostics,
@@ -2731,6 +2734,8 @@ export async function runIncrementalTypecheck({
       })}\n`,
     );
   }
+
+  if (onProgramReady) await onProgramReady(program);
 
   return {
     ok: true,
@@ -2819,6 +2824,16 @@ function parseFlagValue(argv, flag) {
   return index >= 0 && index + 1 < argv.length ? argv[index + 1] : null;
 }
 
+function formatIncrementalTscSummary(stats) {
+  if (!stats) return "";
+  const detail = stats.mode === "full"
+    ? `full (${stats.fullReason}), ${stats.checkedCount}/${stats.totalCount} files`
+    : stats.fastPath
+      ? `incremental 0/${stats.totalCount} files (fast-path)`
+      : `incremental ${stats.checkedCount}/${stats.totalCount} files (${stats.abiChangedCount} abi-changed)`;
+  return `[web-check:tsc] ${detail}\n`;
+}
+
 async function main(argv = process.argv.slice(2)) {
   const cacheDir = parseFlagValue(argv, "--dir") ?? resolveWebCheckCacheDir();
   const useGithubOutput = argv.includes("--github-output");
@@ -2831,12 +2846,7 @@ async function main(argv = process.argv.slice(2)) {
     }
     const result = await runIncrementalTypecheck({ webDir, tsBuildInfoPath });
     if (result.stats) {
-      const detail = result.stats.mode === "full"
-        ? `full (${result.stats.fullReason}), ${result.stats.checkedCount}/${result.stats.totalCount} files`
-        : result.stats.fastPath
-          ? `incremental 0/${result.stats.totalCount} files (fast-path)`
-          : `incremental ${result.stats.checkedCount}/${result.stats.totalCount} files (${result.stats.abiChangedCount} abi-changed)`;
-      process.stdout.write(`[web-check:tsc] ${detail}\n`);
+      process.stdout.write(formatIncrementalTscSummary(result.stats));
     }
     if (result.formatted) {
       process.stderr.write(result.formatted);
@@ -2870,6 +2880,12 @@ async function main(argv = process.argv.slice(2)) {
   const invocations = buildCheckToolInvocations({ webDir: DEFAULT_WEB_DIR, cacheState });
 
   const startedAt = Date.now();
+  // Launch ESLint immediately so its startup overlaps fingerprint hashing and
+  // in-process TypeScript/IFC execution on a separate core.
+  const eslintPromise = cacheState.enabled
+    ? execTool("eslint", invocations.eslint, DEFAULT_WEB_DIR)
+    : null;
+
   const ifcBaseFingerprint = cacheState.enabled
     ? computeIfcBaseFingerprint({ repoRoot: DEFAULT_REPO_ROOT, webDir: DEFAULT_WEB_DIR })
     : null;
@@ -2902,13 +2918,15 @@ async function main(argv = process.argv.slice(2)) {
       })
     : null;
 
-  const results = await Promise.all(Object.entries(invocations).map(([name, command]) => {
-    if (name === "ifc" && cachedIfcPass) {
+  let results;
+  if (cacheState.enabled) {
+    let ifcResult = null;
+    if (cachedIfcPass) {
       const label = cachedIfcPass.hitKind === "scoped"
         ? `cached-scoped, ${cachedIfcPass.changedCount} non-watched`
         : "cached";
-      return Promise.resolve({
-        name,
+      ifcResult = {
+        name: "ifc",
         code: 0,
         signal: null,
         elapsedMs: 0,
@@ -2916,10 +2934,74 @@ async function main(argv = process.argv.slice(2)) {
         stderr: "",
         cached: true,
         cacheLabel: cachedIfcPass.hitKind === "scoped" ? "cached-scoped" : "cached",
-      });
+      };
     }
-    return execTool(name, command, DEFAULT_WEB_DIR);
-  }));
+
+    let sharedIfcElapsedMs = 0;
+    const tscStartedAt = Date.now();
+    const tscRun = await runIncrementalTypecheck({
+      webDir: DEFAULT_WEB_DIR,
+      tsBuildInfoPath: cacheState.tsBuildInfoPath,
+      onProgramReady: cachedIfcPass
+        ? null
+        : async (program) => {
+            const ifcStartedAt = Date.now();
+            const { runRepoCheck } = await import("../../../scripts/check-unidirectional-ifc.mjs");
+            const out = runRepoCheck({
+              program,
+              depsOutPath: ifcDepsTmpPath,
+              exitOnFailure: false,
+              quiet: true,
+            });
+            sharedIfcElapsedMs = Date.now() - ifcStartedAt;
+            ifcResult = {
+              name: "ifc",
+              code: out.ok ? 0 : 1,
+              signal: null,
+              elapsedMs: sharedIfcElapsedMs,
+              stdout: out.stdout,
+              stderr: out.stderr,
+              sharedProgram: true,
+            };
+          },
+    });
+    const tscResult = {
+      name: "tsc",
+      code: tscRun.ok ? 0 : 1,
+      signal: null,
+      elapsedMs: Math.max(0, Date.now() - tscStartedAt - sharedIfcElapsedMs),
+      stdout: formatIncrementalTscSummary(tscRun.stats),
+      stderr: tscRun.formatted || "",
+    };
+
+    // If incremental typecheck took the 0-change fast-path (no ts.Program built)
+    // while IFC missed (e.g. only Hub boundary files or IFC scripts changed),
+    // run IFC standalone.
+    if (!ifcResult) {
+      const ifcStartedAt = Date.now();
+      const { runRepoCheck } = await import("../../../scripts/check-unidirectional-ifc.mjs");
+      const out = runRepoCheck({
+        depsOutPath: ifcDepsTmpPath,
+        exitOnFailure: false,
+        quiet: true,
+      });
+      ifcResult = {
+        name: "ifc",
+        code: out.ok ? 0 : 1,
+        signal: null,
+        elapsedMs: Date.now() - ifcStartedAt,
+        stdout: out.stdout,
+        stderr: out.stderr,
+      };
+    }
+
+    const eslintResult = await eslintPromise;
+    results = [tscResult, eslintResult, ifcResult];
+  } else {
+    results = await Promise.all(Object.entries(invocations).map(([name, command]) =>
+      execTool(name, command, DEFAULT_WEB_DIR),
+    ));
+  }
 
   for (const result of results) {
     if (result.stdout) process.stdout.write(result.stdout);
@@ -2928,7 +3010,7 @@ async function main(argv = process.argv.slice(2)) {
 
   const totalSec = ((Date.now() - startedAt) / 1000).toFixed(1);
   const timings = results
-    .map((result) => `${result.name}=${result.cached ? (result.cacheLabel ?? "cached") : `${(result.elapsedMs / 1000).toFixed(1)}s`}`)
+    .map((result) => `${result.name}=${result.cached ? (result.cacheLabel ?? "cached") : `${(result.elapsedMs / 1000).toFixed(1)}s${result.sharedProgram ? "(shared)" : ""}`}`)
     .join(" ");
   console.log(
     `[web-check] ${timings} wall=${totalSec}s (cache=${cacheState.enabled ? cacheState.reason : "off"})`,

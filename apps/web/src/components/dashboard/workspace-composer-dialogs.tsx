@@ -172,7 +172,7 @@ function ChannelSummaryBlock({
                 {source.throughSequence ? (
                   <span
                     className="inline-flex items-center gap-1 text-muted-foreground"
-                    title={`Summarized through message #${source.throughSequence}`}
+                    title={`Summarized through block #${source.throughSequence}`}
                   >
                     <MessageSquareText
                       className="size-3 shrink-0 text-muted-foreground/70"

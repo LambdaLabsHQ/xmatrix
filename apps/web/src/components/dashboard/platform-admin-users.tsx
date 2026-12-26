@@ -57,7 +57,7 @@ const USER_COLUMNS: AdminColumn<AdminUserSummary>[] = [
     render: (user) => <TimeCell value={user.registeredAt} />,
   },
   {
-    key: "lastMessage", label: "Last message", numeric: true, value: (user) => adminTime(user.lastMessageAt),
+    key: "lastMessage", label: "Last block added", numeric: true, value: (user) => adminTime(user.lastMessageAt),
     render: (user) => <TimeCell value={user.lastMessageAt} fallback="Never" />,
   },
   {
@@ -224,7 +224,7 @@ function UserDetailBody({
             <ToolFact label="Sign-in">{user.providers?.join(", ") || "—"}</ToolFact>
             <ToolFact label="Email verified">{user.emailVerified ? "Yes" : "No"}</ToolFact>
             <ToolFact label="Profile">{user.profileCompleted ? "Completed" : "Not completed"}</ToolFact>
-            <ToolFact label="Last message"><TimeCell value={user.lastMessageAt} fallback="Never" /></ToolFact>
+            <ToolFact label="Last block added"><TimeCell value={user.lastMessageAt} fallback="Never" /></ToolFact>
             <ToolFact label="Last access">{age(user.lastSessionAt, "Never")}</ToolFact>
           </ToolFacts>
         </div>
@@ -253,8 +253,8 @@ function UserDetailBody({
         )}
       </ToolDetailSection>
 
-      <ToolDetailSection title="Messages per day, last 30 days">
-        <AdminDailyBars label="This user's daily messages" points={detail.activity} />
+      <ToolDetailSection title="Blocks per day, last 30 days">
+        <AdminDailyBars label="This user's daily blocks" points={detail.activity} />
       </ToolDetailSection>
 
       <ToolDetailSection title={`Spaces (${detail.spaces.length})`}>
@@ -268,7 +268,7 @@ function UserDetailBody({
               render: (space) => <span className="text-xs">{space.role}</span> },
             { key: "members", label: "Members", numeric: true, value: (space) => space.members,
               render: (space) => formatAdminCount(space.members) },
-            { key: "messages", label: "Their messages", numeric: true, value: (space) => space.messages,
+            { key: "messages", label: "Their blocks", numeric: true, value: (space) => space.messages,
               render: (space) => formatAdminCount(space.messages) },
             { key: "billing", label: "Plan", value: (space) => space.billing?.status,
               render: (space) => <span className="text-xs">{space.billing

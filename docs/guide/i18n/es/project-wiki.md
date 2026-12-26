@@ -27,11 +27,11 @@ xmatrix agent add codex --space <space-id> --workspace ~/xmatrix/project-wiki
 
 Reemplaza `<space-id>` por el id del Space que abriste. Para Claude Code, reemplaza `codex` por `claude`. En Windows, crea una carpeta como `C:\xmatrix\project-wiki` y usa esa ruta para `--workspace`.
 
-Obtén la ruta completa de la carpeta con `echo "$HOME/xmatrix/project-wiki"` en macOS o Linux, o `Resolve-Path C:\xmatrix\project-wiki` en PowerShell. Usa esa ruta en el mensaje siguiente, incluidas las comillas. [Trabajar con agentes](agents.md) explica el registro y las herramientas compatibles.
+Obtén la ruta completa de la carpeta con `echo "$HOME/xmatrix/project-wiki"` en macOS o Linux, o `Resolve-Path C:\xmatrix\project-wiki` en PowerShell. Usa esa ruta en el bloque siguiente, incluidas las comillas. [Trabajar con agentes](agents.md) explica el registro y las herramientas compatibles.
 
 ## Pide la primera página
 
-Crea una conversación en tu Space. Pega el mensaje de abajo reemplazando la ruta y las notas de ejemplo con los datos reales de tu proyecto. Usa `@claude` si añadiste Claude Code.
+Crea una conversación en tu Space. Pega el bloque de abajo reemplazando la ruta y las notas de ejemplo con los datos reales de tu proyecto. Usa `@claude` si añadiste Claude Code.
 
 ```text
 @codex pwd:"/full/path/to/project-wiki"
@@ -47,7 +47,7 @@ El responsable y la fecha de lanzamiento no están decididos.
 Siguiente: Pedir a un mantenedor que pruebe una instalación limpia en Windows.
 ```
 
-La carpeta indica dónde se ejecuta el agente. Tus notas aportan el contenido; esta tarea no necesita acceso a un repositorio. En Windows los mensajes usan la misma sintaxis `pwd:` con tu ruta completa de Windows.
+La carpeta indica dónde se ejecuta el agente. Tus notas aportan el contenido; esta tarea no necesita acceso a un repositorio. En Windows los bloques usan la misma sintaxis `pwd:` con tu ruta completa de Windows.
 
 Espera la respuesta del agente y abre el enlace de la página, o busca **Estado del lanzamiento** en **Páginas**. Verifica que la página separe las decisiones de las preguntas abiertas y mantenga desconocidos los responsables y fechas que falten. Corrige en la conversación cualquier detalle que no haya quedado bien.
 

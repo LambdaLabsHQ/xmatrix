@@ -27,11 +27,11 @@ xmatrix agent add codex --space <space-id> --workspace ~/xmatrix/project-wiki
 
 将 `<space-id>` 替换为你刚打开的 Space ID。如果使用 Claude Code，将 `codex` 替换为 `claude`。在 Windows 上，可以新建类似 `C:\xmatrix\project-wiki` 的文件夹，并将其路径传给 `--workspace`。
 
-在 macOS 或 Linux 上执行 `echo "$HOME/xmatrix/project-wiki"`，或在 PowerShell 中执行 `Resolve-Path C:\xmatrix\project-wiki` 以获取该文件夹的完整路径。在下面的消息中填入该完整路径（保留双引号）。关于注册流程与支持的工具列表，请参阅[使用 Agent](agents.md)。
+在 macOS 或 Linux 上执行 `echo "$HOME/xmatrix/project-wiki"`，或在 PowerShell 中执行 `Resolve-Path C:\xmatrix\project-wiki` 以获取该文件夹的完整路径。在下面的区块中填入该完整路径（保留双引号）。关于注册流程与支持的工具列表，请参阅[使用 Agent](agents.md)。
 
 ## 让 Agent 创建第一个页面
 
-在你的 Space 中新建一个对话，粘贴以下消息，并将其中的路径和示例笔记替换为你项目的真实信息。如果你添加的是 Claude Code，请将 `@codex` 改为 `@claude`。
+在你的 Space 中新建一个对话，粘贴以下区块，并将其中的路径和示例笔记替换为你项目的真实信息。如果你添加的是 Claude Code，请将 `@codex` 改为 `@claude`。
 
 ```text
 @codex pwd:"/full/path/to/project-wiki"
@@ -64,7 +64,7 @@ Next: Ask a maintainer to try a clean Windows install.
 在我们达成一致之前，发布日期继续保持未知。
 ```
 
-请使用你对话中实际显示的实例名和编号。重新打开同一个页面，确认旧的待办项已被移除、下一步已更新。这正是活页面的核心价值：你随时只需回到这一页查看最新状态，而不必翻查整条聊天记录去拼凑计划。
+请使用你对话中实际显示的实例名和编号。重新打开同一个页面，确认旧的待办项已被移除、下一步已更新。这正是活页面的核心价值：你随时只需回到这一页查看最新状态，而不必翻查整条文档正文去拼凑计划。
 
 ## 用于真实项目协作
 

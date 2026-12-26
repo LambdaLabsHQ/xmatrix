@@ -59,6 +59,8 @@ export function scanLiveDocumentBoundaries(repoRoot) {
     { re: /["'`]xmatrix\.system\.turn-retry["'`]/u, label: "retired `xmatrix.system.turn-retry` standalone message write" },
     { re: /["'`]xmatrix\.system\.settings-ready["'`]/u, label: "retired `xmatrix.system.settings-ready` standalone message write" },
     { re: /["'`]xmatrix\.questionnaire_answer\.v1["'`]/u, label: "local questionnaire-answer metadata literal (import `QUESTIONNAIRE_ANSWER_KIND` from `@xmatrix/protocol`)" },
+    { re: /["'`]Message recalled["'`]/u, label: "chat-room `Message recalled` placeholder" },
+    { re: /["'`][^"'`]*\(recalled\)[^"'`]*["'`]/u, label: "chat-room `(recalled)` tombstone placeholder" },
   ];
   for (const full of tsFiles(path.join(repoRoot, "packages/hub/src"))) {
     const rel = path.relative(repoRoot, full).replace(/\\/gu, "/");
@@ -229,6 +231,16 @@ export function scanLiveDocumentBoundaries(repoRoot) {
       mustContain: "createMentionAddressResolver(",
       reason: "Web written mention resolution must route through the Z3-backed `createMentionAddressResolver`",
     },
+    {
+      file: "packages/db/src/channel-catalog.ts",
+      mustContain: "head.recalled_at IS NULL",
+      reason: "Channel catalog head preview must skip removed/recalled blocks and fall back to still-visible document prose",
+    },
+    {
+      file: "packages/db/src/page-conversations.ts",
+      mustContain: "m.recalled_at IS NULL",
+      reason: "Page-linked conversation preview must skip removed/recalled blocks",
+    },
   ];
   for (const { file, mustContain, reason } of requiredBindings) {
     const code = readCode(file);
@@ -255,6 +267,18 @@ export function scanLiveDocumentBoundaries(repoRoot) {
       re: /["'`]xmatrix\.questionnaire_answer\.v1["'`]/u,
       label: "local questionnaire-answer metadata literal in Web (import `QUESTIONNAIRE_ANSWER_KIND` from `@xmatrix/protocol`)",
     },
+    {
+      re: /["'`]Message recalled["'`]/u,
+      label: "chat-room `Message recalled` placeholder in Web",
+    },
+    {
+      re: /This message was recalled/u,
+      label: "chat-room `This message was recalled` tombstone in Web",
+    },
+    {
+      re: /["'`]Confirm recall["'`]/u,
+      label: "chat-room `Confirm recall` menu copy in Web (use live-document delete semantics)",
+    },
   ];
   for (const full of tsFiles(path.join(repoRoot, "apps/web/src"))) {
     const rel = path.relative(repoRoot, full).replace(/\\/gu, "/");
@@ -263,6 +287,23 @@ export function scanLiveDocumentBoundaries(repoRoot) {
       if (re.test(code)) {
         violations.push(`${rel}: forbidden ${label}`);
       }
+    }
+  }
+
+  // 4. MoonBit & Rust CLI production code: zero chat-room recall tombstones.
+  const recallTombstoneRe = /["'`](?:Message recalled|\[message recalled\]|\s*\(recalled\)\s*)["'`]/u;
+  for (const full of walkFiles(path.join(repoRoot, "apps/web/mbt"), (name) => name.endsWith(".mbt") && !name.endsWith("_wbtest.mbt") && !name.endsWith("_test.mbt"))) {
+    const rel = path.relative(repoRoot, full).replace(/\\/gu, "/");
+    if (recallTombstoneRe.test(fs.readFileSync(full, "utf8"))) {
+      violations.push(`${rel}: forbidden chat-room recall tombstone placeholder`);
+    }
+  }
+  for (const full of walkFiles(path.join(repoRoot, "packages/cli-rs/crates"), (name) => name.endsWith(".rs") && !name.includes("test"))) {
+    const rel = path.relative(repoRoot, full).replace(/\\/gu, "/");
+    const raw = fs.readFileSync(full, "utf8");
+    const prod = raw.split(/\n#\[cfg\(test\)\]/u)[0] ?? raw;
+    if (recallTombstoneRe.test(prod)) {
+      violations.push(`${rel}: forbidden chat-room recall tombstone placeholder`);
     }
   }
 

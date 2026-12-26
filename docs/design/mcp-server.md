@@ -107,29 +107,26 @@ would need another supported registration path before that policy could ship.
 
 ## Tools
 
-Reading (`xmatrix:read`, all `readOnlyHint`): `list_spaces`, `list_pages`,
-`search_pages`, `read_page`, `show_page`, `list_channels`, `read_channel`. Each calls the
-same authority as the Web app with the person as principal, so a page or
-channel they cannot read is a tool error the model sees, never data.
+A grant with `xmatrix:read` exposes `list_spaces`, `list_pages`, `search_pages`,
+`read_page`, `show_page`, `list_channels` and `read_document`. They use the
+same read authority as the Web app. The document window starts at the tail
+and returns visible blocks in document order. Pass both `beforePosition`
+and `beforeBlockId` to continue toward the beginning, even if a window
+contains no visible blocks. Stop when the cursor is absent.
 
-Writing (`xmatrix:write` as well): `create_page`, `edit_page` (on the
-revision read; an overlapping edit is refused with the current text),
-`send_message`. Each runs through the Hub's own route in-process as the
-person (`internal-caller.ts`: a single-use key plus a secret only the isolate
-holds, no minted credential), so an app's message or edit is the same act,
-with the same checks and effects (mentions summon Agents), as one made in
-xMatrix.
-
-Both page replacement and message sends are marked `destructiveHint: true`:
-a sent message may already have been read or have summoned an Agent before
-it can be recalled. All tools stay within the caller's bounded private
-Spaces, so `openWorldHint` is false.
+With both read and write grants, `create_page`, `edit_page` and `append_block`
+run through the Hub routes as the person. The same access checks and Agent
+launch rules apply. Page edits and block appends carry `destructiveHint: true`
+because others may act on a change immediately. All tools have
+`openWorldHint: false`. Older clients can still call `read_channel` and
+`send_message` with their original field names and the same grants. These
+aliases share the document handlers and stay out of tool discovery.
 
 Writes carry optional application attribution alongside the human author:
 the signed token's OAuth client id and its registration's self-declared name.
 Hub sets it on the internal caller, Page revision author JSON, and reserved
-`xmatrixMcpApplication` message metadata. Public callers cannot provide it.
-Web history and message headers show "via …"; the name is identified as
+`xmatrixMcpApplication` block metadata. Public callers cannot provide it.
+Web activity and block headers show "via …"; the name is identified as
 self-declared, not proof of a verified provider. Older clients ignore these
 optional fields and keep showing the same human author. No schema migration
 or additional acting identity is needed.

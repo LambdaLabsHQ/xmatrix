@@ -58,9 +58,9 @@ test("multi-flow A -> B -> C -> A switch keeps A warm across live WS edits and p
     responder: { kind: "static", json: { history: { messages: [], hasMore: false, historyHeadSequence: 0 } } },
   });
   await page.locator('[data-channel-row-id="channel-beta"]').click();
-  await expect(page.getByText("No messages yet.", { exact: true })).toBeVisible();
+  await expect(page.getByText("No content yet.", { exact: true })).toBeVisible();
   await page.locator('[data-channel-row-id="channel-gamma"]').click();
-  await expect(page.getByText("No messages yet.", { exact: true })).toBeVisible();
+  await expect(page.getByText("No content yet.", { exact: true })).toBeVisible();
 
   // Stay on C through two separate edits. The second arrives after the
   // first refresh and must not have to wait out a minute of throttling.
@@ -125,7 +125,7 @@ test("a truncated warmup still prepares the next Flow before click without repea
     ] },
   });
   await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
-  await expect(page.getByText("No messages yet.", { exact: true })).toBeVisible();
+  await expect(page.getByText("No content yet.", { exact: true })).toBeVisible();
   const batches = async () => (await fixtureRequestBodies(page, "partial")).map(body => body.channelIds);
   const expected = [candidates.map(channel => channel.id), [second!.id, missing!.id]];
   await expect.poll(batches).toEqual(expected);

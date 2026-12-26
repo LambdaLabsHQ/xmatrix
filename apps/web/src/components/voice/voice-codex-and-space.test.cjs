@@ -431,7 +431,7 @@ test("codex-voice-protocol, session-slot, space-voice, watcher, and viewport-bri
   assert.match(dir, /Voice RFC \[page:p-v\]/u);
   const msgs = Array.from({ length: 40 }, (_, i) => ({ id: `m-${i + 1}`, sequence: i + 1, author: "Daniel", body: `第 ${i + 1} 条讨论。`.repeat(8) }));
   const chText = formatChannelContentForVoice({ channelId: "ch-1", channelTitle: "语音讨论", messages: msgs, tokenBudget: 2400 }).join("\n");
-  assert.match(chText, /Earlier messages overview[\s\S]*第 40 条讨论/u);
+  assert.match(chText, /Earlier blocks overview[\s\S]*第 40 条讨论/u);
   assert.match(formatPageContentForVoice({ pageId: "p-v", pageTitle: "RFC", tokenBudget: 2400, markdown: "# Goals\n- Live" }).join("\n"), /Live/);
   assert.equal(diffPageDocument("A\nB", "A\nB", "RFC"), null);
   assert.match(diffPageDocument("A", "A\nC", "RFC") ?? "", /C/);

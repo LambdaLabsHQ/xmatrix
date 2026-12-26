@@ -17,10 +17,10 @@ import { fetchMachineDaemons } from "./workspace-admin-views";
 
 /** What each box includes, in the words the person reads before ticking it. */
 export const SUPPORT_HANDOFF_CHOICES: ReadonlyArray<{ part: SupportHandoffPart; label: string; detail: string }> = [
-  { part: "messages", label: "This conversation's messages",
-    detail: "Everything said here, including its threads, as you can read it." },
-  { part: "diagnostics", label: "Diagnostics for this conversation",
-    detail: "When Agents started, stopped or failed here, and the failure codes. No message text." },
+  { part: "messages", label: "This Channel’s document",
+    detail: "The content you can read here, including threads, while access is active." },
+  { part: "diagnostics", label: "Diagnostics for this Channel",
+    detail: "When Agents started, stopped or failed here, and the failure codes. No document text." },
   { part: "logs", label: "Daemon logs",
     detail: "The recent lines xMatrix's daemon wrote on your machine. Home folders, emails, web address queries and " +
       "anything like a key are removed on your machine, and you see them here before sending." },
@@ -48,7 +48,7 @@ export function SupportHandoffDialog({ token }: { token: string | null | undefin
   });
   const { reset: forgetHandoff } = handing;
   const busy = handing.isPending;
-  const error = handing.error ? userErrorMessage(handing.error, "Couldn't hand this conversation to support") : null;
+  const error = handing.error ? userErrorMessage(handing.error, "Couldn't share this document with support") : null;
   const sent: SupportHandoff | null = handing.data?.handoff ?? null;
   const [logs, setLogs] = useState<LogPreview>({ machines: [], reading: false });
   const logRead = useRef<AbortController | null>(null);
@@ -122,9 +122,8 @@ export function SupportHandoffDialog({ token }: { token: string | null | undefin
         <div className="space-y-2 px-5 py-4 text-sm" data-testid="support-handoff-sent">
           <p className="font-semibold">Sent. xMatrix will look into it.</p>
           <p className="text-muted-foreground">
-            xMatrix can read what you selected until {new Date(sent.expiresAt).toLocaleDateString()}. This conversation
-            shows each time it is read, and any reply arrives here. Withdraw it any time from the note in this
-            conversation.
+            xMatrix can read what you selected until {new Date(sent.expiresAt).toLocaleDateString()}. This Channel
+            shows each time it is read, and any reply arrives here. Withdraw it any time from the note in this Channel.
           </p>
         </div>
       ) : (
@@ -178,8 +177,8 @@ export function SupportHandoffDialog({ token }: { token: string | null | undefin
             </label>
             <p className="text-xs text-muted-foreground">
               Who reads it: xMatrix&apos;s diagnostic AI agents and team. For how long:{" "}
-              {SUPPORT_HANDOFF_DAYS} days. Read-only — they can never change or send anything here. You can
-              withdraw it any time, and this conversation shows each time it is read.
+              {SUPPORT_HANDOFF_DAYS} days. Read-only — they can never add or change content here. You can
+              withdraw it any time, and this Channel shows each time it is read.
             </p>
           </DialogInset>
           {error && <p role="alert" className="text-xs font-semibold text-destructive">{error}</p>}

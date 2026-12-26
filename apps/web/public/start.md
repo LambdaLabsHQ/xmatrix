@@ -60,7 +60,7 @@ Goal: the `xmatrix` binary is on PATH.
 
 - The installer always sets up the daemon — that is decision **D2**; tell the human up
   front that it installs a login service which keeps this machine reachable and launches
-  agents from chat.
+  agents from Channel documents.
 - If the installer prints PATH instructions, relay them exactly and have the human
   open a new terminal.
 - Verify: `xmatrix --version` prints a version.
@@ -146,11 +146,11 @@ Goal: the Agent can be reached from a channel.
 
   `xmatrix channel create --space <space-id> <channel-name>`
 
-  Then summon the Agent there with a message such as
+  Then summon the Agent there in a Flow block such as
   `@<harness> pwd:"<dir>" <task>`, using the Workspace from Step 5 (or
   `@<harness> repo:<owner/repo> <task>` once GitHub is connected); the Run it starts
   joins the channel.
-- Verify: `xmatrix channel history <channel-id>` shows the Agent's reply.
+- Verify: `xmatrix channel doc read <channel-id>` shows the Agent's reply.
 
 ---
 
@@ -164,7 +164,7 @@ Setup is complete when all of these hold:
 4. `xmatrix agent list --space <space-id>` shows the Agent enabled,
 5. the target channel is accessible.
 
-Tell the human: from the xMatrix app or any channel they can now send an
+Tell the human: from the xMatrix app or any Channel document they can now write an
 `@auto repo:<owner/repo>` mention — the daemon launches
 a persistent live instance in a managed repo worktree. Replace
 `repo:` with `pwd:"<working-dir>"` for a registered working directory. The retired

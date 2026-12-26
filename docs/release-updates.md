@@ -1,10 +1,28 @@
 # Release Updates
 
+## Unreleased — Unify WYSIWYG document chips and link interactions across Flow and Memory
+
+Flow and Memory documents now enforce a single WYSIWYG live document state with no separate Read/Edit mode split for internal links, chips, or block actions. Labeled Markdown links targeting `channel:`, `page:`, and `xmatrix:connector/` now render identically as interactive chips/pills (with icons, `no-underline!`, and `cursor-pointer`) across Flow React rendering, Flow ProseMirror editing (`LiveBlockEditor`), Memory static previews (`PageDocumentStatic`), Memory live editors (`PageEditor`), and embedded Memory windows (`MemoryLiveBlockWindow`), and open on a plain click or tap everywhere while preserving keyboard-caret source editing. `RestingLiveBlockSurface` now excludes `channel:` and `xmatrix:connector/` from plain-HTML fallback, `resolveDocumentLinkHref` preserves raw `#doc:`/`#section:` anchors across all surfaces, `DocumentComposeContext` propagates `onOpenInternalAppLink` into embedded Memory windows, and `BlockContextMenu` drops the legacy `Edit` mode-switch item.
+
+Ship beta Web. Verify link protocol/direct-open/anchor helpers (`apps/web/src/components/document/document-models-and-renderers.test.cjs`), ProseMirror/static reference & connector chip decorations (`apps/web/src/components/pages/page-editor-and-comments.test.cjs`), resting surface eligibility (`apps/web/src/components/dashboard/timeline-view-and-streaming.test.cjs`), and full Web unit, typecheck, oxlint, guardrail, and MoonBit checks. No migration is needed. Recover with a CI-validated Web revert.
+
 ## Unreleased — Remove the text-task harness whitelist and support all non-PTY/ACP harnesses
 
 Background text tasks (`channel-about` auto-naming/summaries, `page-summary`, `page-briefing`, `memory-organizer`, and `space-dream`) no longer restrict execution to a hardcoded harness list. Protocol, DB candidate routing, and Hub text-task selection now accept every non-PTY, non-refused harness registered in the Space (including OpenCode, Cursor, DeepSeek, Kimi, Gemini, and future ACP harnesses from the Hub registry alongside Claude, Codex, Antigravity, and Grok). Capability gating preserves full backwards compatibility across three tiers—`machine_text_task_v1` (`claude`, `codex`), `machine_text_task_extended_v1` (`antigravity`, `grok`), and `machine_text_task_v2` (all remaining non-PTY/ACP harnesses)—across candidate routing, issuance, and daemon claim queries (`machine_control_claim_candidates_v17`). The Rust CLI advertises all three capabilities and runs isolated, tool-denied single-turn tasks via native one-shot (`claude`, `codex`, `antigravity`, `grok`) or a universal ACP stdio runner (`backend == "acp"` / `*-acp`) with empty client capabilities, zero MCP servers, and every permission/tool request rejected.
 
 Ship Hub and beta CLI. Verify protocol/DB three-tier capability gating, Hub `channel-about`/`page-summary-dispatch` tests, and Rust `runtime_daemon_text_task` unit & mock-ACP isolation tests. No migration is needed. Recover with a CI-validated Hub and CLI revert.
+
+## Unreleased — Let Document AI use the remaining balance and settle interrupted turns
+
+Hub sends the active document with the user prompt and returns tool names in the gateway v2 format. The gateway supplies system instructions. When Web omits a task budget, Hub can reserve the remaining positive balance up to the tier default. Explicit budgets still require the full amount. Concurrent Spaces share one account trial. Reusing a command ID returns HTTP 409 before another inference or tool execution. A cancelled stream settles the reservation using the last known outcome. An explicit zero-cost refundable v2 gateway rejection releases the reservation. Ambiguous server errors keep the existing charge policy.
+
+Release Hub through Production Release Intent. Check the PostgreSQL credit ledger and Hub orchestration tests, then verify the signed-in status and a second turn on a trial account. No schema change. Recover with a CI-validated Hub revert.
+
+## Unreleased — Deliver Document AI gateway credentials with the Hub
+
+Both Hub release paths use the same optional production environment group. Set `XMATRIX_AI_GATEWAY_URL` to the HTTPS origin, `XMATRIX_AI_GATEWAY_KEY_ID` to the registered signing key ID and `XMATRIX_AI_GATEWAY_SIGNING_PRIVATE_KEY` to the matching Ed25519 PKCS8 key (base64 DER or PEM). Keep upstream credentials on the gateway. With all three absent the release adds no gateway secrets. A partial or malformed group stops deployment before canary upload. A failed capability check or a draining gateway now keeps the Document AI control hidden.
+
+Ship Hub through Production Release Intent. Check canary secret-name readback and the signed-in Document AI status before a sample turn. No migration is required. To recover from a configuration error, restore the last working group and release again. Use a CI-validated revert for a code rollback.
 
 ## Unreleased — Dismiss Machine load hover cards reliably when leaving the tag
 

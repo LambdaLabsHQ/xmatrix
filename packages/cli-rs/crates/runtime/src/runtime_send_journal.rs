@@ -192,7 +192,9 @@ impl SendLease {
         let key = scope_key(scope)?;
         let path = root.join(format!("{key}.json"));
         if !path.exists() {
-            return Err("No saved send operation; use the message receipt diagnostic".into());
+            return Err(
+                "No saved block write. Check the block receipt with xmatrix diagnose".into(),
+            );
         }
         let operation_lock = lock(&root.join(format!("{key}.lock")))?;
         let record = read_record(&path, scope, None)?;

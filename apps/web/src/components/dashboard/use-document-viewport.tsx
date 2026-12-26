@@ -3,6 +3,7 @@
 import { markStartup } from "@/lib/startup-timing";
 import {
   decideChannelFrame,
+  openingViewportMeasureNeeded,
   pinOpeningRequiredVersion,
   type ChannelFrameVersion,
 } from "@xmatrix/core-mbt";
@@ -26,6 +27,7 @@ import { clearPointerDownEditIntent } from "./live-block-dom-helpers";
 import { useOpeningHostPool } from "./opening-host-pool";
 import {
   adoptTimelineRowHost,
+  estimateOpeningRowsLowerBoundPx,
   estimateOpeningTailRowCount,
   type TimelineOpeningMeasure,
 } from "./timeline-opening-tail";
@@ -346,7 +348,20 @@ export function useDocumentViewport(model: ReturnType<typeof useFlowDocument>) {
     && (openingMeasuredContentPx !== null
       ? openingMeasuredContentPx < openingViewportHeightPx
       : allRowsFoldOnly);
-  const awaitingViewportMeasure = canFillOlderDuringOpening && openingMeasuredContentPx === null;
+  const guaranteedViewportFilled = Boolean(
+    openingViewportHeightPx > 0 && !pendingPlacement && !loadingPageEdits
+    && ((openingStart === 0 && !canFillOlderDuringOpening)
+      || estimateOpeningRowsLowerBoundPx(openingRows.map((row) => ({
+        body: row.body,
+        isCompactRow: Boolean(row.autoFold || row.githubSlip || row.isEvent || isFoldOnlyTimelineRow(row)),
+        ...(row.attachments?.length ? { minAttachmentPx: 140 } : {}),
+      })), openingViewportWidthPx) >= openingViewportHeightPx),
+  );
+  const awaitingViewportMeasure = openingViewportMeasureNeeded({
+    canFillOlder: canFillOlderDuringOpening,
+    hasMeasuredPx: openingMeasuredContentPx !== null,
+    guaranteedFilled: guaranteedViewportFilled,
+  });
   const holdingForViewportFill =
     opening && !openingAlreadyRevealed && !inPageMargin
     && (openingNeedsOlderFetch || (openingFillHoldActive && awaitingViewportMeasure));
@@ -1166,7 +1181,7 @@ export function useDocumentViewport(model: ReturnType<typeof useFlowDocument>) {
     stableTimelineItemKey, opening, settling, tailHandedOver, tailMounted, newestRowId, arrivedAt,
     focusIndex, openingStart, openingRows, openingIncludesHeader, openingViewportHeightPx, openingViewportWidthPx,
     resolvedOpeningMeasure, capTailSpacerActive, storedCapTailSpacerPx, canFillOlderDuringOpening,
-    retryOpening, holdOpeningList, openingHoldActive, openingMeasureKey, openingHosts, releaseOpeningHost,
+    guaranteedViewportFilled, retryOpening, holdOpeningList, openingHoldActive, openingMeasureKey, openingHosts, releaseOpeningHost,
     handleOpeningMeasured, openingRef, tailHandedOverRef, handleOpeningListLanded, handleOpeningSettled,
     setTimelineScrollRoot, wasNearBottomRef, lastObservedTimelineScrollTopRef, jumpStartRef,
     olderPrefetchThresholdPx, requestOlderHistoryIfEligible, cancelPendingTailPinRef,

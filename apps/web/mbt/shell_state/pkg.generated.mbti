@@ -503,6 +503,7 @@ pub(all) struct MbtChannelSummarySyncInput {
   hasCurrentLastMessage : Bool
   currentPreviewTimeMs : Double
   lastMessageSameValue : Bool
+  currentLastMessageRemoved : Bool
 }
 
 pub(all) struct MbtChannelSummarySyncPlan {
@@ -510,6 +511,7 @@ pub(all) struct MbtChannelSummarySyncPlan {
   nextMessageCount : Int32
   useIncomingUpdatedAt : Bool
   useIncomingLastMessage : Bool
+  clearLastMessage : Bool
 }
 
 pub(all) struct MbtChannelVisibilityGuardInput {

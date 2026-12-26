@@ -21,7 +21,7 @@ import { prepareDocAiTurn } from "./doc-ai-orchestrator";
 import { createHubDocAiToolExecutor } from "./doc-ai-tools";
 import { productCommandId, readBoundedRequestBody, requestErrorResponse, requireAuth } from "./index-shared";
 import { admitRequest, rateLimitedResponse } from "./request-rate-limit";
-import { PRIVATE_NO_STORE } from "./route-helpers";
+import { PRIVATE_NO_STORE, waitUntilSafe } from "./route-helpers";
 import { getSpace } from "./space-reads";
 import type { Env } from "./types";
 import { recordDocAiUsage } from "./usage-cost-metering";
@@ -86,23 +86,12 @@ export function registerDocAiRoutes(
       const member = await authorizeDocAiMember(c, resolveOwner);
       if (member instanceof Response) return member;
       const gateway = gatewayFactory(c.env);
-      if (!gateway.enabled) {
-        const disabled: DocAiStatusResponse = {
-          enabled: false,
-          draining: false,
-          tiers: ["auto"],
-          selectModels: [],
-          defaultMaxTaskCredits: DOC_AI_DEFAULT_MAX_TASK_CREDITS,
-          maxToolSteps: DOC_AI_MAX_TOOL_STEPS,
-        };
-        return c.json(disabled, 200, PRIVATE_NO_STORE);
-      }
-      const caps = await gateway.capabilities(c.req.raw.signal);
+      const caps = gateway.enabled ? await gateway.capabilities(c.req.raw.signal) : null;
       const status: DocAiStatusResponse = {
-        enabled: true,
-        draining: caps.draining,
-        tiers: caps.tiers,
-        selectModels: caps.selectModels,
+        enabled: caps !== null && !caps.draining,
+        draining: caps?.draining ?? false,
+        tiers: caps?.tiers ?? ["auto"],
+        selectModels: caps?.selectModels ?? [],
         defaultMaxTaskCredits: DOC_AI_DEFAULT_MAX_TASK_CREDITS,
         maxToolSteps: DOC_AI_MAX_TOOL_STEPS,
       };
@@ -143,6 +132,8 @@ export function registerDocAiRoutes(
       const requestId = crypto.randomUUID();
       const commandId = productCommandId(c.req.raw, "doc-ai-turn");
 
+      const cancelled = new AbortController();
+      const signal = AbortSignal.any([c.req.raw.signal, cancelled.signal]);
       const prepared = await prepareDocAiTurn({
         requestId,
         commandId,
@@ -158,7 +149,7 @@ export function registerDocAiRoutes(
           authUser,
           ...(turnRequest.channelId ? { activeChannelId: turnRequest.channelId } : {}),
         }),
-        signal: c.req.raw.signal,
+        signal,
         onTelemetry: (point) => {
           recordDocAiUsage(c.env, {
             spaceId,
@@ -170,23 +161,33 @@ export function registerDocAiRoutes(
       });
 
       const stream = new ReadableStream<Uint8Array>({
-        async start(controller) {
-          try {
-            for await (const event of prepared.stream()) {
-              controller.enqueue(encodeSseEvent(event));
-            }
-          } catch {
-            controller.enqueue(encodeSseEvent({
-              type: "error",
-              code: "doc_ai_stream_failed",
-              message: "Built-in Document AI stream interrupted",
-              retryable: true,
-            }));
-          } finally {
-            controller.close();
-          }
+        start(controller) {
+          // Keep the ledger finalizer alive if the browser closes the stream.
+          waitUntilSafe(c, pump(controller));
+        },
+        cancel() {
+          cancelled.abort();
         },
       });
+
+      async function pump(controller: ReadableStreamDefaultController<Uint8Array>) {
+        try {
+          for await (const event of prepared.stream()) {
+            if (signal.aborted) break;
+            controller.enqueue(encodeSseEvent(event));
+          }
+        } catch {
+          if (cancelled.signal.aborted) return;
+          controller.enqueue(encodeSseEvent({
+            type: "error",
+            code: "doc_ai_stream_failed",
+            message: "Built-in Document AI stream interrupted",
+            retryable: true,
+          }));
+        } finally {
+          if (!cancelled.signal.aborted) controller.close();
+        }
+      }
 
       return new Response(stream, { status: 200, headers: SSE_HEADERS });
     } catch (error) {

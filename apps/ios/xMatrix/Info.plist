@@ -41,7 +41,7 @@
 		<true/>
 	</dict>
 	<key>NSUserNotificationsUsageDescription</key>
-	<string>xMatrix uses notifications for workspace activity and update messages.</string>
+	<string>xMatrix uses notifications for workspace activity and document updates.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>xMatrix uses the camera when you choose to take a photo or record a video to attach to a conversation or Page.</string>
 	<key>NSMicrophoneUsageDescription</key>

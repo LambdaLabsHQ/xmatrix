@@ -103,13 +103,13 @@ test "channel_high_water: merge, preload, sidecars, query scope, head updates" {
   assert_eq(warmHeld1.action, "warm_from_held")
   assert_true(warmHeld1.prefetchMissingEdits)
   assert_false(warmHeld1.prefetchVerifiedEdits)
-  let warmHeld2 = ss_plan_preload_channel_history({
+  let missingEditsNet = ss_plan_preload_channel_history({
     hasToken: true, hasUserId: true, hasHeldWindow: true, heldMessageCount: 5,
     heldIsStale: false, heldHasOlderMessages: false, heldNeedsMoreOpeningRows: true,
     isWarming: false, hasOpeningMemory: true, hasVerifiedEdits: false, hasHeldContentRevision: true,
   })
-  assert_eq(warmHeld2.action, "warm_from_held")
-  assert_true(warmHeld2.prefetchVerifiedEdits)
+  assert_eq(missingEditsNet.action, "start_network")
+  assert_false(missingEditsNet.prefetchVerifiedEdits)
   let netPre = ss_plan_preload_channel_history({
     hasToken: true, hasUserId: true, hasHeldWindow: true, heldMessageCount: 5,
     heldIsStale: true, heldHasOlderMessages: false, heldNeedsMoreOpeningRows: false,
@@ -216,24 +216,43 @@ test "channel_high_water: merge, preload, sidecars, query scope, head updates" {
     hasMessageCount: true, incomingMessageCount: 15, currentMessageCount: 10,
     hasUpdatedAt: true, incomingUpdatedAtMs: 200.0, currentUpdatedAtMs: 100.0,
     hasLastMessage: true, incomingPreviewTimeMs: 200.0, hasCurrentLastMessage: true,
-    currentPreviewTimeMs: 150.0, lastMessageSameValue: false,
+    currentPreviewTimeMs: 150.0, lastMessageSameValue: false, currentLastMessageRemoved: false,
   })
   assert_true(sumSync.changed)
   assert_eq(sumSync.nextMessageCount, 15)
   assert_true(sumSync.useIncomingUpdatedAt)
   assert_true(sumSync.useIncomingLastMessage)
+  assert_false(sumSync.clearLastMessage)
+  let sumRollback = ss_plan_channel_summary_sync({
+    hasMessageCount: false, incomingMessageCount: 0, currentMessageCount: 10,
+    hasUpdatedAt: false, incomingUpdatedAtMs: 0.0, currentUpdatedAtMs: 200.0,
+    hasLastMessage: true, incomingPreviewTimeMs: 100.0, hasCurrentLastMessage: true,
+    currentPreviewTimeMs: 200.0, lastMessageSameValue: false, currentLastMessageRemoved: true,
+  })
+  assert_true(sumRollback.changed)
+  assert_true(sumRollback.useIncomingLastMessage)
+  assert_false(sumRollback.clearLastMessage)
+  let sumClear = ss_plan_channel_summary_sync({
+    hasMessageCount: false, incomingMessageCount: 0, currentMessageCount: 10,
+    hasUpdatedAt: false, incomingUpdatedAtMs: 0.0, currentUpdatedAtMs: 200.0,
+    hasLastMessage: false, incomingPreviewTimeMs: 0.0, hasCurrentLastMessage: true,
+    currentPreviewTimeMs: 200.0, lastMessageSameValue: false, currentLastMessageRemoved: true,
+  })
+  assert_true(sumClear.changed)
+  assert_false(sumClear.useIncomingLastMessage)
+  assert_true(sumClear.clearLastMessage)
   let sumSame = ss_plan_channel_summary_sync({
     hasMessageCount: true, incomingMessageCount: 5, currentMessageCount: 10,
     hasUpdatedAt: false, incomingUpdatedAtMs: 0.0, currentUpdatedAtMs: 100.0,
     hasLastMessage: true, incomingPreviewTimeMs: 200.0, hasCurrentLastMessage: true,
-    currentPreviewTimeMs: 150.0, lastMessageSameValue: true,
+    currentPreviewTimeMs: 150.0, lastMessageSameValue: true, currentLastMessageRemoved: false,
   })
   assert_false(sumSame.changed)
   let sumNoCount = ss_plan_channel_summary_sync({
     hasMessageCount: false, incomingMessageCount: 0, currentMessageCount: 10,
     hasUpdatedAt: false, incomingUpdatedAtMs: 0.0, currentUpdatedAtMs: 100.0,
     hasLastMessage: false, incomingPreviewTimeMs: 0.0, hasCurrentLastMessage: false,
-    currentPreviewTimeMs: 0.0, lastMessageSameValue: false,
+    currentPreviewTimeMs: 0.0, lastMessageSameValue: false, currentLastMessageRemoved: false,
   })
   assert_false(sumNoCount.changed)
 

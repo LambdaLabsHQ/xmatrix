@@ -27,11 +27,11 @@ xmatrix agent add codex --space <space-id> --workspace ~/xmatrix/project-wiki
 
 `<space-id>`에는 열어 둔 스페이스의 ID를 넣으세요. Claude Code를 사용한다면 `codex` 대신 `claude`를 입력합니다. Windows에서는 `C:\xmatrix\project-wiki` 같은 폴더를 만들고 `--workspace`에 해당 경로를 지정하세요.
 
-폴더의 전체 경로는 macOS나 Linux에서 `echo "$HOME/xmatrix/project-wiki"`, PowerShell에서는 `Resolve-Path C:\xmatrix\project-wiki`로 확인할 수 있습니다. 아래 메시지에서 큰따옴표를 포함해 이 경로를 사용하세요. 등록 방법과 지원 도구는 [에이전트 사용하기](agents.md)에서 확인할 수 있습니다.
+폴더의 전체 경로는 macOS나 Linux에서 `echo "$HOME/xmatrix/project-wiki"`, PowerShell에서는 `Resolve-Path C:\xmatrix\project-wiki`로 확인할 수 있습니다. 아래 블록에서 큰따옴표를 포함해 이 경로를 사용하세요. 등록 방법과 지원 도구는 [에이전트 사용하기](agents.md)에서 확인할 수 있습니다.
 
 ## 첫 페이지 요청하기
 
-스페이스에 새 대화를 만듭니다. 아래 메시지에서 경로와 예시 메모를 실제 프로젝트 내용으로 바꿔 붙여 넣으세요. Claude Code를 추가했다면 `@claude`를 사용합니다.
+스페이스에 새 대화를 만듭니다. 아래 블록에서 경로와 예시 메모를 실제 프로젝트 내용으로 바꿔 붙여 넣으세요. Claude Code를 추가했다면 `@claude`를 사용합니다.
 
 ```text
 @codex pwd:"/full/path/to/project-wiki"

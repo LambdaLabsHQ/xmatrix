@@ -17,7 +17,7 @@ These guides describe what xMatrix does, how to set it up, what it connects to a
 - [Build a project wiki](https://xmatrix.page/docs/project-wiki): use Claude Code or Codex with a local folder to create and update your first living Memory page.
 - [Concepts](https://xmatrix.page/docs/concepts): Space, Flow, Memory, Space Dream, agent, instance, machine.
 - [Outside AI apps](https://xmatrix.page/docs/ai-apps): connect ChatGPT, Grok, Cursor, or another MCP client to your Memory pages and Flows.
-- [Message syntax](https://xmatrix.page/docs/syntax): mentions, launch conditions, live document edits, lifecycle, references.
+- [Writing & @mention syntax](https://xmatrix.page/docs/syntax): mentions, launch conditions, live document edits, lifecycle, references.
 - [Working with agents](https://xmatrix.page/docs/agents): supported harnesses, where agents work, sleep, handoff, secrets.
 - [Pages](https://xmatrix.page/docs/pages): living Memory documents, Overview briefings, Space Dream, and the programs that keep them true.
 - [Programs](https://xmatrix.page/docs/programs): Norn programs and inline decision cards that coordinate agents and people with typed requests, deadlines, routines, reminders and events.

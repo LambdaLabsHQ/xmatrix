@@ -1,7 +1,7 @@
 "use client";
 
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { ArrowRight, AtSign, Clock, FileText, Hash, MessageSquare, X } from "lucide-react";
+import { ArrowRight, AtSign, Clock, FileText, Hash, TextQuote, X } from "lucide-react";
 import type {
   ChannelSnapshot, MessageSearchHit, ObservabilityEvent, PageSearchHit, PageSummary,
   SerializedAgent, SerializedMachineDaemon, SerializedSpace, SerializedWorkspace,
@@ -165,7 +165,7 @@ export function Highlighted({ text, needle }: { text: string; needle: string }) 
 
 const hitChannelLabel = (hit: MessageSearchHit, channelById: Map<string, ChannelSnapshot>): string => {
   const channel = channelById.get(hit.channelId);
-  return channel ? `#${channelTitle(channel)}` : "a conversation";
+  return channel ? `#${channelTitle(channel)}` : "a Channel";
 };
 
 const stripPendingFilter = (text: string, start: number): string => text.slice(0, start).trimEnd();
@@ -230,7 +230,7 @@ function rerankCandidate(row: DialogRow, channelById: Map<string, ChannelSnapsho
   }
   if (row.kind === "message") {
     return {
-      key: row.key, kind: "message", title: clip(row.hit.snippet, 300) || "Message",
+      key: row.key, kind: "message", title: clip(row.hit.snippet, 300) || "Block",
       detail: clip(`${row.hit.senderLabel} in ${hitChannelLabel(row.hit, channelById)}`, 400),
     };
   }
@@ -554,7 +554,7 @@ export const WorkspaceSearchDialog = memo(function WorkspaceSearchDialog({
 
   const runnable = !pending && searchIsRunnable(request);
   const status = runnable
-    ? (messages.status === "loading" ? "Searching messages…" : messages.status === "unavailable" ? "Message search is unavailable right now." : undefined)
+    ? (messages.status === "loading" ? "Searching document blocks…" : messages.status === "unavailable" ? "Document search is unavailable right now." : undefined)
     : undefined;
 
   const filterButtons = [
@@ -589,7 +589,7 @@ export const WorkspaceSearchDialog = memo(function WorkspaceSearchDialog({
     switch (row.kind) {
       case "more": return {
         icon: Clock,
-        title: messages.loadingMore ? "Reading older messages…" : "Search older messages",
+        title: messages.loadingMore ? "Loading more results…" : "Show more results",
         subtitle: searchRequestLabel(request),
       };
       case "recent": return {
@@ -600,16 +600,16 @@ export const WorkspaceSearchDialog = memo(function WorkspaceSearchDialog({
       case "filter-in": return {
         icon: Hash,
         title: `#${channelTitle(row.channel)}`,
-        subtitle: "Search only this conversation",
+        subtitle: "Search only this Channel",
       };
       case "filter-from": return {
         icon: AtSign,
         title: row.author.label,
-        subtitle: row.detail || "Only their messages",
+        subtitle: row.detail || "Only their blocks",
       };
       case "destination": return { icon: ArrowRight, title: row.label, subtitle: "Open" };
       case "message": return {
-        icon: MessageSquare,
+        icon: TextQuote,
         title: <Highlighted text={row.hit.snippet.trim() || "Attachment"} needle={searchText} />,
         subtitle: [row.hit.senderLabel, hitChannelLabel(row.hit, channelById), row.hit.sentAt ? relativeTime(row.hit.sentAt) : ""].filter(Boolean).join(" · "),
       };
@@ -632,9 +632,9 @@ export const WorkspaceSearchDialog = memo(function WorkspaceSearchDialog({
       open={open} title="Search workspace" query={text} inputRef={inputRef}
       placeholder={scoped ? "Search here" : `Search ${space?.name ?? "this Space"}`}
       emptyLabel={pending
-        ? (pending.kind === "in" ? "No conversation by that name" : "Nobody by that name")
+        ? (pending.kind === "in" ? "No Channel by that name" : "Nobody by that name")
         : runnable ? (status ?? "No results")
-          : "Search messages, pages, conversations and people. Type in: or from: to narrow it."}
+          : "Search blocks, Pages, Channels and people. Type in: or from: to narrow it."}
       activeIndex={activeIndex} resultCount={rows.length}
       chips={activeChips.length > 0 ? activeChips.map((chip, chipIndex) => (
         <ActiveFilterChip

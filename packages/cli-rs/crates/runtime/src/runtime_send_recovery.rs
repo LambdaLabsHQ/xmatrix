@@ -85,7 +85,7 @@ pub(super) async fn recover_with_policy(
         ),
     )
     .await
-    .map_err(|_| failure("Receipt lookup timed out; recovery did not append a message"))??;
+    .map_err(|_| failure("Receipt lookup timed out. Recovery did not append a block"))??;
     match receipt_outcome(&scope, expected.as_deref(), &receipt)? {
         ReceiptOutcome::Committed(sequence) => {
             let saved = tokio::task::spawn_blocking(move || lease.confirm())
@@ -126,7 +126,7 @@ pub(super) async fn recover_with_policy(
                 .map_err(failure)?;
             let body = payload
                 .as_object_mut()
-                .ok_or_else(|| failure("Saved send payload is invalid"))?;
+                .ok_or_else(|| failure("Saved write payload is invalid"))?;
             body.insert("senderExecutionKey".into(), json!(current.execution_key));
             // One attempt, same ID and saved content; no task/model restart.
             let result =
@@ -155,7 +155,7 @@ fn receipt_outcome(
         || receipt.str_field("messageId") != Some(&scope.message_id)
     {
         return Err(failure(
-            "Receipt scope is invalid; recovery did not append a message",
+            "Receipt scope is invalid. Recovery did not append a block",
         ));
     }
     match receipt.str_field("status") {
@@ -164,7 +164,7 @@ fn receipt_outcome(
             // Only a commit needs the saved submission's fingerprint.
             let Some(expected) = expected else {
                 return Err(failure(
-                    "Saved send lacks complete submission evidence; automatic recovery is unavailable",
+                    "Saved write lacks complete submission evidence. Automatic recovery is unavailable",
                 ));
             };
             if receipt.str_field("agentSendFingerprint") != Some(expected)
@@ -173,7 +173,7 @@ fn receipt_outcome(
                 || receipt.str_at("/sender/instanceId") != Some(&scope.instance_id)
             {
                 return Err(failure(
-                    "Receipt does not confirm the exact saved send; recovery did not append a message",
+                    "Receipt does not confirm the exact saved write. Recovery did not append a block",
                 ));
             }
             receipt
@@ -183,7 +183,7 @@ fn receipt_outcome(
                 .ok_or_else(|| failure("Receipt publication evidence is invalid"))
         }
         _ => Err(failure(
-            "Original receipt is unavailable; commit status remains unknown and recovery did not append a message",
+            "Original receipt is unavailable. Commit status remains unknown. Recovery did not append a block",
         )),
     }
 }

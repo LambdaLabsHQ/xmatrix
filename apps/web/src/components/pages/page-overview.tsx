@@ -796,7 +796,7 @@ export function PageOverviewView({
           onMarkDone(channel.id);
         }}
         onReply={async (body) => {
-          if (await onSend(channel, body) === null) throw new Error("The message was not confirmed");
+          if (await onSend(channel, body) === null) throw new Error("The new block was not confirmed");
           needed.handle(need, <>You replied in <Strong>{channel.name}</Strong></>);
           onMarkDone(channel.id);
         }} />

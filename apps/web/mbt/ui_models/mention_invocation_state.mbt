@@ -4,7 +4,7 @@ fn chip_tone_for(label : String) -> String {
     "Starting" | "Working" | "Stopping" | "Switching" | "Interrupting" =>
       "active"
     "Started" | "Replied" | "Done" | "Switched" | "Interrupted" => "success"
-    "Sent" | "Queued" | "Unconfirmed" | "Unsupported" => "waiting"
+    "Saved" | "Queued" | "Unconfirmed" | "Unsupported" => "waiting"
     "Failed" | "Not found" | "Blocked" | "Denied" => "error"
     _ => "neutral"
   }
@@ -101,7 +101,7 @@ pub fn invocation_instance_call_view_json(input_json : String) -> String {
   let failure = obj_get_str(obj, "failure")
   let now_ms = obj_get_num(obj, "now").unwrap_or(0.0)
   let exec = obj_get_obj(obj, "execution")
-  let sent_step = make_step_json("Message sent", "done", None, None)
+  let sent_step = make_step_json("Block saved", "done", None, None)
   let taken_step : Json? = match exec {
     Some(e) =>
       Some(
@@ -123,7 +123,7 @@ pub fn invocation_instance_call_view_json(input_json : String) -> String {
     None =>
       if exec is Some(_) &&
         (exec_state == "failed" || exec_state == "interrupted") {
-        Some("Its turn on this did not finish. Its conversation says why.")
+        Some("The Agent did not finish this turn. See the Channel document for details.")
       } else {
         None
       }
@@ -132,7 +132,7 @@ pub fn invocation_instance_call_view_json(input_json : String) -> String {
     Some(msg) => {
       let steps : Array[Json] = [
         make_step_json(
-          "Message sent",
+          if failure is Some(_) { "Save block" } else { "Block saved" },
           if failure is Some(_) { "failed" } else { "done" },
           None,
           None,
@@ -158,7 +158,7 @@ pub fn invocation_instance_call_view_json(input_json : String) -> String {
           return make_view_json(
             "Replied",
             None,
-            name + " replied in its conversation.",
+            name + " replied in its Channel document.",
             false,
             steps,
             true,
@@ -224,12 +224,12 @@ pub fn invocation_instance_call_view_json(input_json : String) -> String {
   if sent {
     let steps : Array[Json] = [
       sent_step,
-      make_step_json("Taken by the Instance", "current", None, Some("Sent")),
+      make_step_json("Taken by the Instance", "current", None, Some("Saved")),
     ]
     return make_view_json(
-      "Sent",
+      "Saved",
       None,
-      "Sent to " + name + "; it has not taken it yet.",
+      "The block is saved. " + name + " has yet to pick it up.",
       false,
       steps,
       false,
@@ -237,12 +237,12 @@ pub fn invocation_instance_call_view_json(input_json : String) -> String {
     ).stringify()
   }
   let steps : Array[Json] = [
-    make_step_json("Message sent", "current", None, Some("Sending")),
+    make_step_json("Save block", "current", None, Some("Saving")),
   ]
   make_view_json(
     "Starting",
     None,
-    "Telling " + name + " in its conversation.",
+    "Saving the block that mentions " + name + ".",
     true,
     steps,
     false,
@@ -258,7 +258,7 @@ pub fn invocation_failure_stage_label(stage : String) -> String {
     "relay.validate_binding" => "Checking Run binding"
     "relay.replace_connection" => "Replacing the connection"
     "relay.send_confirmation" => "Sending connection confirmation"
-    "relay.bind_delivery" => "Binding message delivery"
+    "relay.bind_delivery" => "Binding document delivery"
     "relay.publish_presence" => "Publishing connection state"
     "authority.request" => "Authority request"
     "authority.access" => "Checking access"
@@ -1442,7 +1442,7 @@ pub fn invocation_control_next_step_json(
   }
   if obj_get_bool(o, "starting").unwrap_or(false) {
     let out : Map[String, Json] = Map([])
-    out.set("label", Json::string("Send again"))
+    out.set("label", Json::string("Try again"))
     out.set("body", Json::string(text))
     return Some(Json::object(out).stringify())
   }

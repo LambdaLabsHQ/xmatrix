@@ -19,10 +19,10 @@ uses custom connectors. The exact settings depend on the client and plan.
 The official MCP Registry lists it as `io.github.LambdaLabsHQ/xmatrix`.
 
 The connected app has the same access you have in xMatrix. Reading lets it
-find your Spaces, search and read [Pages](pages.md), and read conversations. A write
-grant also lets it create or edit pages and send messages as you. A message
+find your Spaces, search and read [Pages](pages.md), and read Channel documents with `read_document`. A write
+grant also lets it create or edit pages and add a block as you with `append_block`. A block
 that mentions an [Agent](agents.md) can ask that Agent to act.
-Page history and message headers show the outside application's registered
+Page history and block headers show the outside application's registered
 name next to your authorship. That name is supplied by the application.
 
 Try “Find my roadmap and summarize its decisions” or “Show my [project wiki](project-wiki.md).”

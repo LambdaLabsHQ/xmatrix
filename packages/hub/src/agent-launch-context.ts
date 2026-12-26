@@ -1,4 +1,4 @@
-import { voiceHandoffOf, channelActivityOf, channelActivityLine, isAddressableAgentInstance, isRetiredPlanActivity, isWorkActivity, type ChannelMessage,
+import { compareBlockOrder, voiceHandoffOf, channelActivityOf, channelActivityLine, isAddressableAgentInstance, isRetiredPlanActivity, isWorkActivity, type ChannelMessage,
   type ChannelSummarySource, type InstanceRecord, type PageDocument } from "@xmatrix/protocol";
 import { browserPageLine, needsDocumentWindow, renderAgentTurnMessage, type AgentTurnReader } from "./agent-turn-message";
 
@@ -13,12 +13,9 @@ import { browserPageLine, needsDocumentWindow, renderAgentTurnMessage, type Agen
  * would turn every old message into a turn of its own.
  */
 
-/** Ceiling on the transcript: the newest part of the conversation, about its last few dozen
- * messages. What came before is carried by the linked pages (the conversation's state) and the
- * Channel's About summary, which a cut transcript brings along; the Run reads older messages with
- * `xmatrix channel history` when it needs them. Read whole, a long conversation put 150k+ tokens in
- * front of every new Run's first turn (about 2s more to its first output on Claude) and wrote them
- * to the prompt cache again on every summon. */
+/** Bound the prompt. The activity window establishes replay coverage, while
+ * visible blocks within it use document order. Linked pages and About provide
+ * context for larger documents. */
 const LAUNCH_HISTORY_MAX_CHARS = 24_000;
 
 /** Ceiling on the linked pages put in front of the transcript. A page that does not fit whole is
@@ -66,9 +63,9 @@ function renderHistoryEntry(message: ChannelMessage, readAt: string | undefined)
   const sequence = message.sequence === undefined ? "" : ` #${message.sequence}`;
   const age = readAt ? relativeAge(message.sentAt, readAt) : undefined;
   const head = `${message.sentAt}${age ? ` (${age})` : ""}${sequence} ${message.from.label} [${message.from.kind}] ` +
-    `[messageId=${message.messageId}]` +
+    `[blockId=${message.messageId}]` +
     // Who answers whom is read from replies, so a reply says which message it answers.
-    (message.replyToMessageId ? ` [replyToMessageId=${message.replyToMessageId}]` : "");
+    (message.replyToMessageId ? ` [replyToBlockId=${message.replyToMessageId}]` : "");
   // Activity folds to one line, as it does on the web.
   const activity = message.recalledAt ? undefined : channelActivityOf(message.metadata);
   if (activity) return `${head}: ▸ ${channelActivityLine(activity)}\n`;
@@ -76,8 +73,8 @@ function renderHistoryEntry(message: ChannelMessage, readAt: string | undefined)
   if (!message.recalledAt && isRetiredPlanActivity(message.metadata)) {
     return `${head}: ▸ ${message.body.replace(/\s+/gu, " ").trim()}\n`;
   }
+  if (message.recalledAt || message.deletedAt) return "";
   let entry = `${head}:\n`;
-  if (message.recalledAt) return `${entry}  (recalled)\n`;
   for (const line of message.body.split(/\r?\n/u)) entry += `  ${line}\n`;
   // Name each file and the read that saves it: downloading every image up front would slow every
   // launch for files most turns never look at.
@@ -126,7 +123,7 @@ function renderAbout(about: { summary?: string; summarySource?: ChannelSummarySo
       `${source.throughSequence === undefined ? "" : ` through #${source.throughSequence}`}` +
       ` at ${source.generatedAt.replace(/</gu, "&lt;")}; `
     : "";
-  out += `\nSummary (${written}derived; may lag recent messages; where it contradicts the transcript, it wins):\n`;
+  out += `\nSummary (${written}derived; may lag recent edits; where it contradicts the document, the document wins):\n`;
   for (const line of about!.summary!.split(/\r?\n/u)) out += `  ${line.replace(/</gu, "&lt;")}\n`;
   return out;
 }
@@ -260,10 +257,11 @@ export function renderLaunchContext(input: {
   }
   if (safeFromSequence !== undefined) result.snapshotFromSequence = safeFromSequence;
   if (Object.keys(editedVersions).length > 0) result.editedVersions = editedVersions;
-  const startedFor = input.startedForId
+  const trigger = input.startedForId
     ? all.find(message => message.messageId === input.startedForId) ??
       input.reader?.document?.find(message => message.channelId === input.channelId && message.messageId === input.startedForId)
     : undefined;
+  const startedFor = trigger?.recalledAt || trigger?.deletedAt ? undefined : trigger;
   const summonedTarget = summonedTargetOf(startedFor, input.channelId, all, input.reader?.document);
   if (startedFor) {
     const backfilledAttachments = !startedFor.attachments?.length && summonedTarget?.attachments?.length
@@ -309,11 +307,14 @@ export function renderLaunchContext(input: {
   // carries its intent. The full transcript remains available by its visible id.
   const voice = voiceHandoffOf(startedFor?.metadata);
   const shown = all.filter((message) =>
+    !message.recalledAt &&
+    !message.deletedAt &&
     message.messageId !== input.startedForId &&
     message.messageId !== summonedTarget?.messageId &&
     !isWorkActivity(message.metadata) &&
     !voiceHandoffOf(message.metadata) && message.messageId !== voice?.voiceBlockId);
-  // A new conversation's only message is the one the Run was started for: nothing goes in front of it.
+  // Sort only the presentation. The replay floor and latest co-write above use sequence.
+  shown.sort(compareBlockOrder);
   if (!shown.length) return result;
   const kept: string[] = [];
   let used = 0;
@@ -327,15 +328,15 @@ export function renderLaunchContext(input: {
   kept.reverse();
   const cut = kept.length < shown.length || !input.complete;
   const coverage = !cut
-    ? `all ${shown.length} message(s), oldest first`
-    : `the newest ${kept.length} message(s), oldest first; older messages were left out to fit — run ` +
-      `\`xmatrix channel history ${input.channelId}\` to read them`;
+    ? `all ${shown.length} block(s) in document order`
+    : `${kept.length} block(s) in document order, partial view. Read the current document with ` +
+      `\`xmatrix channel doc read ${input.channelId}\``;
   const clock = input.readAt ? ` Read at ${input.readAt}.` : "";
-  const transcript = `Channel history for ${input.channelId} — ${coverage}.\n` +
+  const transcript = `Channel document for ${input.channelId} — ${coverage}.\n` +
     "Every timestamp below is UTC (RFC-3339, trailing `Z`), and each line carries how long before the " +
-    `read it was sent.${clock} Quote those ages rather than recomputing them: your own clock may be in ` +
+    `read it was written.${clock} Quote those ages rather than recomputing them: your own clock may be in ` +
     "another zone, and an elapsed time measured against it is wrong by exactly that zone's UTC offset.\n\n" +
-    `${kept.join("")}\nEnd of channel history.`;
+    `${kept.join("")}\nEnd of channel document.`;
   result.cut = cut;
   result.text = cut && input.about !== undefined ? `${renderAbout(input.about ?? undefined)}\n${transcript}` : transcript;
   return result;

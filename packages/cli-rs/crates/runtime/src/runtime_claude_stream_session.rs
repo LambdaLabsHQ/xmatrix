@@ -399,7 +399,7 @@ impl ClaudeStreamInterrupter {
         let message = if reason == Some("interrupted") {
             "This turn was interrupted; the question card was cancelled."
         } else {
-            "The person answered in the channel instead of on the question card; their message follows."
+            "The person answered in the channel instead of on the question card; their block follows."
         };
         for parked in self.controls.questions.drain_with_reason(reason) {
             write_claude_control_line(
@@ -1291,7 +1291,7 @@ impl ClaudeStreamSession {
                         return transport_failed(
                             "The Claude process was terminated by an external signal, so \
                              this turn did not finish. The session was not restarted \
-                             automatically; send another message to restart it, or \
+                             automatically. Mention Claude in the document again, or \
                              restart it from the Collaborators panel to resume the conversation."
                                 .to_string(),
                             last_usage,

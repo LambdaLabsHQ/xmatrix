@@ -496,7 +496,7 @@ pub fn wvm_build_channel_nav_item_model(
   let badge_title = if input.hasUnreadMention {
     "Unread mention in #" + input.channelTitle
   } else {
-    "Unread messages in #" + input.channelTitle
+    "Unread updates in #" + input.channelTitle
   }
   {
     pinActionLabel: pin_label,
@@ -646,7 +646,7 @@ pub fn wvm_build_mobile_row_model(
 ) -> WvmMobileRowModel {
   {
     ariaLabel: "Open #" + channel_title,
-    badgeTitle: if has_mention { "Unread mention" } else { "Unread messages" },
+    badgeTitle: if has_mention { "Unread mention" } else { "Unread updates" },
   }
 }
 

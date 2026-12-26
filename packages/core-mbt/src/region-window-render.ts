@@ -8,6 +8,7 @@ import {
   opening_bundle_doc_budget,
   opening_context_readiness,
   opening_shared_read_continue,
+  opening_viewport_measure_needed,
   pin_opening_required_version,
   timeline_top_spacer_anchor_step_x10,
 } from "#mbt";
@@ -380,4 +381,16 @@ export function openingSharedReadContinue(input: {
     startNextInLane: code === 1,
     cancelSharedRead: code === 2,
   };
+}
+
+export function openingViewportMeasureNeeded(input: {
+  readonly canFillOlder: boolean;
+  readonly hasMeasuredPx: boolean;
+  readonly guaranteedFilled: boolean;
+}): boolean {
+  return opening_viewport_measure_needed(
+    input.canFillOlder,
+    input.hasMeasuredPx,
+    input.guaranteedFilled,
+  );
 }

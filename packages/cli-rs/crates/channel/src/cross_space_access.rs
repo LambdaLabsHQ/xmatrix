@@ -127,7 +127,7 @@ pub async fn cmd_access(hub_url: &str, token: &str, command: AccessCommand) -> e
             print_grant(&grant);
             match grant.status.as_str() {
                 "approved" => println!(
-                    "{} Read it as usual, for example: xmatrix channel history {}",
+                    "{} Read it as usual, for example: xmatrix channel doc read {}",
                     "✓".green().bold(),
                     grant.channel_id
                 ),

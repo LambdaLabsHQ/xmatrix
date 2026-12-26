@@ -79,7 +79,7 @@ test("an outside app connects over OAuth and reads the member's pages through MC
     assert.equal((await mcp("initialize", { protocolVersion: "2025-06-18" })).serverInfo.name, "xmatrix");
     const tools = (await mcp("tools/list")).tools;
     assert.deepEqual(tools.map((item) => item.name).sort(),
-      ["list_channels", "list_pages", "list_spaces", "read_channel", "read_page", "search_pages", "show_page"]);
+      ["list_channels", "list_pages", "list_spaces", "read_document", "read_page", "search_pages", "show_page"]);
     assert.ok(tools.every((item) => item.annotations.readOnlyHint === true), "reading is all a read grant offers");
     assert.ok((await tool("list_spaces", {})).spaces.some((item) => item.id === space.id));
     const listedPages = (await tool("list_pages", { spaceId: space.id })).pages;
@@ -112,8 +112,8 @@ test("an outside app connects over OAuth and reads the member's pages through MC
     const writer = await connectApp("xmatrix:read xmatrix:write");
     const write = async (name, args) => (await writer("tools/call", { name, arguments: args }));
     assert.deepEqual((await writer("tools/list")).tools.filter((item) => !item.annotations.readOnlyHint)
-      .map((item) => item.name).sort(), ["create_page", "edit_page", "send_message"]);
-    assert.equal((await writer("tools/list")).tools.find((item) => item.name === "send_message")
+      .map((item) => item.name).sort(), ["append_block", "create_page", "edit_page"]);
+    assert.equal((await writer("tools/list")).tools.find((item) => item.name === "append_block")
       .annotations.destructiveHint, true, "sending may trigger effects that a recall cannot undo");
     const created = (await write("create_page", { spaceId: space.id, title: "Launch notes",
       body: "# Launch notes\n\nDrafted in ChatGPT.\n", parentPageId: roadmap.pageId })).structuredContent;
@@ -150,6 +150,30 @@ test("an outside app connects over OAuth and reads the member's pages through MC
       .metadata?.xmatrixMcpApplication, undefined, "public metadata cannot impersonate an MCP application's source");
     assert.equal(await mcp("tools/call", { name: "send_message", arguments: { channelId: channel.id, body: "x" } }),
       undefined, "a read grant has no writing tool to call");
+
+    const channelId = channel.id;
+    const saved = (await write("append_block", { channelId, body: "Document tail" })).structuredContent;
+    assert.ok(saved.blockId && !saved.messageId);
+    const last = await tool("read_document", { channelId, limit: 1 });
+    assert.deepEqual(last.blocks.map(block => block.blockId), [saved.blockId]);
+    assert.equal(last.blocks[0].body, "Document tail");
+    assert.equal(last.messages, undefined);
+    const { beforePosition, beforeBlockId } = last;
+    assert.ok(beforePosition && beforeBlockId);
+    const prior = await tool("read_document", { channelId, beforePosition, beforeBlockId });
+    assert.deepEqual(prior.blocks.map(block => block.body), ["Posted from ChatGPT", "Typed in xMatrix"]);
+    assert.equal((await mcp("tools/call", { name: "read_document", arguments: { channelId, beforePosition } })).isError, true);
+    assert.equal(await mcp("tools/call", { name: "append_block", arguments: { channelId, body: "Denied" } }), undefined);
+    const blockPath = `/api/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(saved.blockId)}`;
+    await json(await worker.fetch(`${blockPath}/move`, { method: "POST", headers: auth,
+      body: JSON.stringify({ afterMessageId: sent.messageId }) }));
+    const moved = await tool("read_document", { channelId });
+    assert.deepEqual(moved.blocks.map(block => block.body), ["Posted from ChatGPT", "Document tail", "Typed in xMatrix"]);
+    await json(await worker.fetch(blockPath, { method: "DELETE", headers: auth }));
+    const visible = await tool("read_document", { channelId });
+    const legacy = await tool("read_channel", { channelId });
+    assert.deepEqual(visible.blocks.map(block => block.blockId), prior.blocks.map(block => block.blockId));
+    assert.deepEqual(legacy.messages.map(block => block.messageId), visible.blocks.map(block => block.blockId));
 
     // Registration is counted per client across the whole Hub: with the
     // apps registered above, only the rest of ten a minute still fit.

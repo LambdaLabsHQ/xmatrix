@@ -16,9 +16,9 @@ import {
   channelCatalogContentRevision, channelCatalogHeadSequence, channelFrameHistoryVersion,
   channelFrameRequiredVersion, isCachedHistoryStaleForChannel,
 } from "./channel-history-warmup";
-import { createRecentFlowEditSyncPool, prefetchVerifiedOpeningPageEdits } from "./departed-flow-edits";
+import { createRecentFlowEditSyncPool } from "./departed-flow-edits";
 import {
-  hasOpeningContext, hasOpeningMemory, openingContextStatus, openingEditIds,
+  hasOpeningContext, hasOpeningMemory, openingContextStatus,
   openingInlineDiffBaselines, openingInlineLinkedPageIds, openingTailEdits,
 } from "./channel-opening-context";
 import {
@@ -339,12 +339,6 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     });
     if (plan.action === "skip" || !token || !authenticatedUserId) return;
     if (plan.action === "warm_from_held" && heldWindow) {
-      if (!plan.prefetchMissingEdits && plan.prefetchVerifiedEdits && heldWindow.contentRevision !== undefined) {
-        prefetchVerifiedOpeningPageEdits({
-          client: queryClient, userId: authenticatedUserId, spaceId: channelSpaceId,
-          channelId, revision: heldWindow.contentRevision, ids: openingEditIds(heldWindow, openingContext), token,
-        });
-      }
       if (plan.prefetchPrivateConnectors) {
         void prefetchChannelPrivateConnectorResults(queryClient, {
           userId: authenticatedUserId, token, channelId, messages: heldWindow.messages,
@@ -446,9 +440,10 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       networkMode: "always",
       ...(scope.enableOlderRetry ? { retry: (failureCount: number, err: unknown) => failureCount < 1 && isTransientFailure(err) } : {}),
       queryFn: async ({ signal }) => {
+        const preloadKey = historyPreloadKey(accessToken, channelId);
         if (scope.tryTakePreload) {
           const preloaded = await historyPreloadRef.current.take(
-            historyPreloadKey(accessToken, channelId), () => mergeChannelHighWater(channelId, undefined),
+            preloadKey, () => mergeChannelHighWater(channelId, undefined),
           );
           if (preloaded) {
             void prefetchChannelPrivateConnectorResults(queryClient, {
@@ -458,24 +453,46 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
             return preloaded;
           }
         }
-        const page = await fetchChannelHistory(accessToken, channelId, {
-          ...sharedOptions,
-          ...(scope.highPriority ? { priority: "high" } : {}),
-          ...(scope.useOlderTimeout ? { timeoutMs: scope.timeoutMs } : {}),
-          ...(scope.includeOpenBundle ? { includeOpenBundle: true } : {}),
-          signal,
-        });
-        const spaceId = applyFetchedChannelSidecars(channelId, page, channelSnapshot?.spaceId ?? routeSpaceIdRef.current);
-        const latestContext = openingContextForChannel(channelId);
-        await hydrateMissingWindowLayoutDeps({
-          queryClient, userId: authenticatedUserId, spaceId, channelId, token: accessToken,
-          messages: page.messages, channel: latestContext.channel, spaceMetadata: latestContext.spaceMetadata,
-          prepending: scope.isOlderPageQuery && channelSwitchTimingRef.current?.channelId !== channelId, signal,
-        });
-        if (!scope.isOlderPageQuery) {
-          prefetchOpenBundleFollowUps(channelId, page, spaceId, accessToken, latestContext, signal);
+        const readPage = async () => {
+          const page = await fetchChannelHistory(accessToken, channelId, {
+            ...sharedOptions,
+            ...(scope.highPriority ? { priority: "high" } : {}),
+            ...(scope.useOlderTimeout ? { timeoutMs: scope.timeoutMs } : {}),
+            ...(scope.includeOpenBundle ? { includeOpenBundle: true } : {}),
+            signal,
+          });
+          const spaceId = applyFetchedChannelSidecars(channelId, page, channelSnapshot?.spaceId ?? routeSpaceIdRef.current);
+          const latestContext = openingContextForChannel(channelId);
+          await hydrateMissingWindowLayoutDeps({
+            queryClient, userId: authenticatedUserId, spaceId, channelId, token: accessToken,
+            messages: page.messages, channel: latestContext.channel, spaceMetadata: latestContext.spaceMetadata,
+            prepending: scope.isOlderPageQuery && channelSwitchTimingRef.current?.channelId !== channelId, signal,
+          });
+          if (!scope.isOlderPageQuery) {
+            prefetchOpenBundleFollowUps(channelId, page, spaceId, accessToken, latestContext, signal);
+          }
+          return page;
+        };
+        if (!scope.isOlderPageQuery && scope.includeOpenBundle && authenticatedUserId) {
+          const pagePromise = readPage();
+          const tracked = historyPreloadRef.current.trackOpening(preloadKey, pagePromise, signal);
+          if (
+            tracked
+            && selectedChannelIdRef.current === channelId
+            && !hasOpeningContext(
+              queryClient,
+              authenticatedUserId,
+              channelSnapshot?.spaceId ?? routeSpaceIdRef.current ?? "",
+              channelId,
+              historyBook.get(channelId),
+              openingContextForChannel(channelId),
+            )
+          ) {
+            setSelectedOpeningPreloadTick((tick) => tick + 1);
+          }
+          return await pagePromise;
         }
-        return page;
+        return await readPage();
       },
       initialPageParam: null,
       getNextPageParam: () => undefined,
@@ -787,11 +804,15 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     const latestEntry = latestHistoryEntry(messages);
     const lastMessage = latestEntry ? channelLastMessagePreviewFromEntry(latestEntry) : undefined;
     const updatedAt = lastMessage?.editedAt ?? lastMessage?.sentAt;
-    if (!messageCount && !updatedAt && !lastMessage) return;
+    const removedIds = new Set(messages.filter((m) => Boolean(m.recalledAt || m.deletedAt)).map((m) => m.messageId));
+    if (!messageCount && !updatedAt && !lastMessage && removedIds.size === 0) return;
     setChannels((current) => {
       let changed = false;
       const next = current.map((channel) => {
         if (channel.id !== channelId) return channel;
+        const currentLastMessageRemoved = Boolean(
+          channel.lastMessage && (channel.lastMessage.recalledAt || removedIds.has(channel.lastMessage.messageId)),
+        );
         const plan = ss.ssPlanChannelSummarySync({
           hasMessageCount: Boolean(messageCount), incomingMessageCount: messageCount ?? 0,
           currentMessageCount: channel.messageCount || 0, hasUpdatedAt: Boolean(updatedAt),
@@ -801,12 +822,16 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
           hasCurrentLastMessage: Boolean(channel.lastMessage),
           currentPreviewTimeMs: channel.lastMessage ? previewTime(channel.lastMessage) : 0,
           lastMessageSameValue: Boolean(lastMessage && channel.lastMessage && sameValue(lastMessage, channel.lastMessage)),
+          currentLastMessageRemoved,
         });
         if (!plan.changed) return channel;
         changed = true;
-        const nextLastMessage = plan.useIncomingLastMessage ? lastMessage : channel.lastMessage;
+        const nextLastMessage = plan.clearLastMessage
+          ? undefined
+          : (plan.useIncomingLastMessage ? lastMessage : channel.lastMessage);
+        const { lastMessage: _prevLastMessage, ...channelWithoutLastMessage } = channel;
         return {
-          ...channel,
+          ...channelWithoutLastMessage,
           messageCount: plan.nextMessageCount,
           updatedAt: plan.useIncomingUpdatedAt && updatedAt ? updatedAt : channel.updatedAt,
           ...(nextLastMessage ? { lastMessage: nextLastMessage } : {}),

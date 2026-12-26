@@ -86,7 +86,7 @@ export interface DocAiGatewayToolDefinition {
 }
 
 export type DocAiGatewayMessage =
-  | { readonly role: "system" | "user" | "assistant"; readonly content: string }
+  | { readonly role: "user" | "assistant"; readonly content: string }
   | {
     readonly role: "assistant";
     readonly content: string;
@@ -99,7 +99,7 @@ export type DocAiGatewayMessage =
   | {
     readonly role: "tool";
     readonly toolCallId: string;
-    readonly name: string;
+    readonly toolName: string;
     readonly content: string;
     readonly isError?: boolean;
   };
@@ -185,11 +185,15 @@ export interface DocAiReserveInput {
   readonly tier: DocAiCreditTier;
   readonly reserveCredits: number;
   readonly maxTaskCapCredits: number;
+  /** A default budget may use the remaining balance under the ledger lock. */
+  readonly allowPartial?: boolean;
   readonly now?: string;
 }
 
 export interface DocAiReserveResult {
   readonly reservationId: string;
+  /** A replay cannot authorize another inference or tool run. */
+  readonly replayed?: true;
   readonly plan: DocAiPlan;
   readonly tier: DocAiCreditTier;
   readonly pool: DocAiCreditPool;
@@ -330,7 +334,7 @@ export const DOC_AI_TOOL_DEFINITIONS: readonly DocAiGatewayToolDefinition[] = [
   },
   {
     name: "page_patch_section",
-    description: "Replace one markdown section (including its heading line) on a page at a known baseRevision.",
+    description: "Read the page first for its baseRevision and sectionId. Replace one markdown section including the heading.",
     inputSchema: {
       type: "object",
       properties: {

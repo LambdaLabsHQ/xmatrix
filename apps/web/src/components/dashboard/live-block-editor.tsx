@@ -538,7 +538,7 @@ function useLiveBlockBindings(props: LiveBlockEditorProps) {
     setCommitError({
       text: diffAccount
         ? "You signed in with a different account. Copy your text before posting it here."
-        : "Signed back in. Click Try again or press ⌘/Ctrl+Enter to send your message.",
+        : "Signed back in. Click Try again or press ⌘/Ctrl+Enter to save your edit.",
       retryable: !diffAccount,
       requiresSignIn: false,
       canRetryCommit: !diffAccount && (commitError.canRetryCommit ?? true),
@@ -563,7 +563,11 @@ function useLiveBlockBindings(props: LiveBlockEditorProps) {
     };
   }, [attachMenuOpen]);
 
-  const referenceTargets = useLiveBlockReferenceTargets(props.mode, editorActive || /(?:page|channel):/iu.test(draftText));
+  const referenceTargets = useLiveBlockReferenceTargets(
+    props.mode,
+    editorActive || /(?:page:|channel:|xmatrix:connector\/)/iu.test(draftText),
+    props.onOpenInternalAppLink,
+  );
   const referenceTargetsRef = useRef<PageReferenceTargets | undefined>(referenceTargets);
   referenceTargetsRef.current = referenceTargets;
 

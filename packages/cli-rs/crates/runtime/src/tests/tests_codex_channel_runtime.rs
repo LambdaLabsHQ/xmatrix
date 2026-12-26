@@ -19,14 +19,14 @@ fn assert_channel_message_ids(messages: &[InboundChannelMessage], expected: &[&s
 #[test]
 fn inbound_prompt_rendering_hub_prompts_comments_replies_and_browser_pages() {
     let prompt = combined_inbound_channel_prompt(vec![
-        "xMatrix channel chan-a messageId=m1 from Yiming Hu [user]: first".into(),
-        "xMatrix channel chan-a messageId=m2 from Yiming Hu [user]: second".into(),
+        "xMatrix channel chan-a blockId=m1 from Yiming Hu [user]: first".into(),
+        "xMatrix channel chan-a blockId=m2 from Yiming Hu [user]: second".into(),
     ]);
     assert!(prompt.starts_with("Multiple xMatrix document updates delivered together:"));
     assert_eq!(
         (
-            prompt.matches("messageId=m1").count(),
-            prompt.matches("messageId=m2").count(),
+            prompt.matches("blockId=m1").count(),
+            prompt.matches("blockId=m2").count(),
             prompt.matches("\n---\n").count()
         ),
         (1, 1, 1)
@@ -77,7 +77,7 @@ fn inbound_prompt_rendering_hub_prompts_comments_replies_and_browser_pages() {
         ),
     ]);
     assert!(
-        combined.contains("messageId=m1 replyToMessageId=reply-1")
+        combined.contains("blockId=m1 replyToBlockId=reply-1")
             && !combined.contains("Reply context:")
     );
     assert!(
@@ -93,7 +93,7 @@ fn inbound_prompt_rendering_hub_prompts_comments_replies_and_browser_pages() {
         m
     };
     let agent = test_agent_record();
-    let hub = "xMatrix channel chan-hub-prompt messageId=m-hub from Yiming Hu [user]:look";
+    let hub = "xMatrix channel chan-hub-prompt blockId=m-hub from Yiming Hu [user]:look";
     assert_eq!(mk_msg(Some(hub)).prompt_text(&agent, None), hub);
     let mut rev = mk_msg(Some(hub));
     rev.entity_version = Some(2);
@@ -103,7 +103,7 @@ fn inbound_prompt_rendering_hub_prompts_comments_replies_and_browser_pages() {
     assert!(
         mk_msg(None)
             .prompt_text(&agent, None)
-            .starts_with("xMatrix channel chan-hub-prompt messageId=m-hub deliveredAt=")
+            .starts_with("xMatrix channel chan-hub-prompt blockId=m-hub deliveredAt=")
     );
 
     // Edited child uses `after:` anchor; inline comment keeps comment thread reply anchor.
@@ -147,7 +147,7 @@ fn inbound_prompt_rendering_hub_prompts_comments_replies_and_browser_pages() {
     creply.after_message_id = Some("c11".into());
     let mut reply_msg =
         inbound_channel_message_from_event(channel_live_event(creply, None, None)).unwrap();
-    reply_msg.hub_prompt = Some("xMatrix channel chan-comment #13 messageId=r13 from Daniel [user]:给我找几个例子？\n\n[xMatrix document placement] This message is a reply in inline comment #11 (c11) on block #10 (b10).".into());
+    reply_msg.hub_prompt = Some("xMatrix channel chan-comment #13 blockId=r13 from Daniel [user]:给我找几个例子？\n\n[xMatrix document placement] This message is a reply in inline comment #11 (c11) on block #10 (b10).".into());
     assert_eq!(
         reply_msg.reply_anchor(),
         Some(crate::runtime_live_output::ReplyAnchor::After("r13"))
@@ -203,7 +203,7 @@ fn inbound_prompt_rendering_hub_prompts_comments_replies_and_browser_pages() {
         None,
         None,
     );
-    assert!(rp.contains("from claude:2 [agent] replying in Channel chan-away to a cross-Channel request from this Channel (answer there in Channel chan-away, replying to messageId=reply-9):confirmed"));
+    assert!(rp.contains("from claude:2 [agent] replying in Channel chan-away to a cross-Channel request from this Channel (answer there in Channel chan-away, replying to blockId=reply-9):confirmed"));
 
     let person = MessageSender {
         kind: "user".into(),
@@ -540,7 +540,7 @@ fn attachments_materialization_decoding_bootstrap_env_and_agent_names() {
     };
     let mut shot_files = LocalImageFiles::empty();
     shot_files.push(&shot_att, PathBuf::from("/tmp/xmatrix-attachment-shot.jpg"));
-    let hub_p = "xMatrix channel ch-1 messageId=m-1 from Daniel [user]:look\n\nAttachments:\n- image shot.jpg (219233 bytes, image/jpeg)";
+    let hub_p = "xMatrix channel ch-1 blockId=m-1 from Daniel [user]:look\n\nAttachments:\n- image shot.jpg (219233 bytes, image/jpeg)";
     let rendered = append_local_attachment_prompt_lines(
         hub_p,
         Some(std::slice::from_ref(&shot_att)),
