@@ -86,23 +86,12 @@ export function registerDocAiRoutes(
       const member = await authorizeDocAiMember(c, resolveOwner);
       if (member instanceof Response) return member;
       const gateway = gatewayFactory(c.env);
-      if (!gateway.enabled) {
-        const disabled: DocAiStatusResponse = {
-          enabled: false,
-          draining: false,
-          tiers: ["auto"],
-          selectModels: [],
-          defaultMaxTaskCredits: DOC_AI_DEFAULT_MAX_TASK_CREDITS,
-          maxToolSteps: DOC_AI_MAX_TOOL_STEPS,
-        };
-        return c.json(disabled, 200, PRIVATE_NO_STORE);
-      }
-      const caps = await gateway.capabilities(c.req.raw.signal);
+      const caps = gateway.enabled ? await gateway.capabilities(c.req.raw.signal) : null;
       const status: DocAiStatusResponse = {
-        enabled: true,
-        draining: caps.draining,
-        tiers: caps.tiers,
-        selectModels: caps.selectModels,
+        enabled: caps !== null && !caps.draining,
+        draining: caps?.draining ?? false,
+        tiers: caps?.tiers ?? ["auto"],
+        selectModels: caps?.selectModels ?? [],
         defaultMaxTaskCredits: DOC_AI_DEFAULT_MAX_TASK_CREDITS,
         maxToolSteps: DOC_AI_MAX_TOOL_STEPS,
       };
