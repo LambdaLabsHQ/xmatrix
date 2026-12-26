@@ -31,10 +31,10 @@ export const FLEET_MATRIX_MACHINE_NAME_CLASS =
   "block truncate text-[15px] font-semibold leading-snug tracking-[-0.01em] text-foreground";
 export const FLEET_MATRIX_MACHINE_FACTS_CLASS = "mt-0.5 block truncate text-xs leading-tight text-muted-foreground";
 
-export const FLEET_MATRIX_ROW_TH_CLASS = "border-b border-foreground/10 py-2.5 pr-3 text-left align-middle font-normal";
-export const FLEET_MATRIX_CELL_TD_CLASS = "border-b border-foreground/10 px-0.5 py-2 align-middle";
+export const FLEET_MATRIX_ROW_TH_CLASS = "border-b border-foreground/10 py-2.5 pr-3 text-left align-top font-normal";
+export const FLEET_MATRIX_CELL_TD_CLASS = "border-b border-foreground/10 px-0.5 py-2 align-top";
 export const FLEET_MATRIX_CELL_CLASS =
-  "flex min-h-[5.5rem] w-full min-w-0 flex-col justify-center gap-1.5 rounded-md px-2 py-2 text-left transition-colors";
+  "flex min-h-[5.5rem] w-full min-w-0 flex-col justify-start gap-1.5 rounded-md px-2 py-2 text-left transition-colors";
 export const FLEET_MATRIX_CELL_LINE_CLASS = "flex w-full min-w-0 items-center gap-1.5 text-[12.5px] leading-snug";
 
 export const MOBILE_FLEET_LIST_CONTAINER_CLASS =
