@@ -25,8 +25,7 @@ import { tellPageCoWriter } from "./page-co-write-instruction";
 import { POSTGRES_MESSAGE_CONNECT_TIMEOUT_MS } from "./postgres-message-database-policy";
 import {
   postgresMessageHistory,
-  postgresMessageLiveAgentPresence,
-  postgresMessageLiveAudience,
+  postgresPageEditTargets,
   withPostgresMessageRequestScope,
 } from "./postgres-message-authority";
 import { dispatchProductMessageAppend } from "./product-message-append";
@@ -403,24 +402,11 @@ export async function deliverPageEditToLinkedAgents(
   const wokenInstanceIds = new Set<string>();
   let notifiedConversations = 0;
 
-  const conversationAudience = await withPostgresMessageRequestScope(env, async (scope) => {
-    const entries = await Promise.all(activeConversationIds.map(async (conversationId) => {
-      const [presence, audience] = await Promise.all([
-        postgresMessageLiveAgentPresence(env, conversationId, scope).catch(() => undefined),
-        postgresMessageLiveAudience(env, conversationId, scope).catch(() => undefined),
-      ]);
-      return [conversationId, { presence, audience }] as const;
-    }));
-    return new Map(entries);
-  }).catch(() => new Map<string, {
-    presence: Awaited<ReturnType<typeof postgresMessageLiveAgentPresence>> | undefined;
-    audience: Awaited<ReturnType<typeof postgresMessageLiveAudience>> | undefined;
-  }>());
+  const conversationAudience = await withPostgresMessageRequestScope(env,
+    (scope) => postgresPageEditTargets(scope, activeConversationIds)).catch(() => undefined);
 
   await Promise.all(activeConversationIds.map(async (conversationId) => {
-    const loaded = conversationAudience.get(conversationId);
-    const presence = loaded?.presence;
-    const audience = loaded?.audience;
+    const presence = conversationAudience?.get(conversationId);
     if (!presence) return;
 
       // Fail-closed: if this conversation came from `sourceConversationIds` rather than
@@ -453,7 +439,7 @@ export async function deliverPageEditToLinkedAgents(
         DocumentWorkEvent & { readonly surface: "page_edit" }
       >({
         deliverLive: async (_event, plan) => {
-          if (liveInstances.length === 0 || !audience || audience.instanceOwnerUserIds.length === 0) {
+          if (liveInstances.length === 0 || presence.instanceOwnerUserIds.length === 0) {
             return [];
           }
           const wakeAll = plan.liveAudience === "all_eligible";
@@ -510,7 +496,7 @@ export async function deliverPageEditToLinkedAgents(
             {
               recipientUserIds: [],
               recipientNotifications: [],
-              instanceOwnerUserIds: audience.instanceOwnerUserIds,
+              instanceOwnerUserIds: presence.instanceOwnerUserIds,
             },
           ).catch(() => undefined);
 

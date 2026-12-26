@@ -89,6 +89,19 @@ on a fresh connection and rechecks both membership and placement; repeated loss
 still fails. An outer join distinguishes an authorized empty queue from denied
 access. Transfer confirmations and writes keep their transaction boundaries.
 
+Channel presence, live routing and block revision reads reuse the caller's
+message session when one is open. Concurrent reads for linked Channels queue
+on that session's connection per shard. Each statement checks placement and
+can replace a lost connection once. The caller closes the session before
+delivering updates. Standalone reads own and close their own session.
+Write transactions retain a fresh session per attempt.
+
+Page edit delivery resolves the selected Channels in one directory read,
+groups them by Space and reads one Instance window per Space. If a combined
+window exceeds the active Instance limit, each Channel gets its own bounded
+window. Each Channel keeps its own authorized readers and active Run owners.
+Missing routes or missing reader evidence cannot authorize delivery.
+
 Billing summaries use the client's independent `single_read` statements on one
 request session, including membership and placement checks. Each lost response
 may recover once on a fresh checkout; repeated loss still fails the request.
