@@ -1,23 +1,25 @@
 import type { QueryClient } from "@tanstack/react-query";
+import { openingContextReadiness } from "@xmatrix/core-mbt";
 import {
+  deriveOpeningInlineDiffBaselines,
+  deriveOpeningInlineMemoryRequirements,
+  deriveOpeningMessagePageTargets,
   isLiveOverviewTimeline,
-  isSpaceLiveSourceMetadata,
+  MAX_CONVERSATION_LINKED_PAGES,
   pageEditRevisionNumbers,
-  pageReferenceSpans,
   type ChannelOpenBundlePageSummary,
   type ChannelSnapshot,
+  type OpeningDiffBaselineRef,
+  type OpeningInlinePageRequirement,
+  type PageCursorTrailEntry,
   type PageLink,
 } from "@xmatrix/protocol";
 import type { PageDocument } from "@/lib/pages/page-client";
-import { olderPageHead, pageReferenceSummaryQueryKey } from "@/lib/pages/page-document-query";
+import { olderPageHead, pageReferenceSummaryQueryKey, pageRevisionBodyQueryKey } from "@/lib/pages/page-document-query";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import type { HistoryWindow } from "./channel-history-book";
 import { verifiedOpeningPageEdits } from "./channel-open-bundle-cache";
-import {
-  linkNeedsInlinePageDocument,
-  MAX_CONVERSATION_LINKED_PAGES,
-  selectPreferredConversationPageLinks,
-} from "./memory-activity-model";
+import { pageEditsQueryKey } from "./page-message-edits-hold";
 import { expandPageEditsScope } from "./timeline-view-model";
 import { INITIAL_HISTORY_LIMIT } from "./workspace-shell-constants";
 
@@ -37,15 +39,11 @@ function isLiveOverviewOpening(
 
 // Cache parsing only. A summary or revision can be evicted while the
 // history array stays unchanged, so always check the live query cache.
-const openingReferences = new WeakMap<HistoryWindow["messages"], Set<string>>();
-function openingPageIds(messages: HistoryWindow["messages"]) {
+const openingReferences = new WeakMap<HistoryWindow["messages"], readonly string[]>();
+function openingPageIds(messages: HistoryWindow["messages"]): readonly string[] {
   const cached = openingReferences.get(messages);
   if (cached) return cached;
-  const ids = new Set<string>();
-  for (const message of messages.slice(-INITIAL_HISTORY_LIMIT)) {
-    if (message.recalledAt || isSpaceLiveSourceMetadata(message.metadata) || !message.body || !/page:/iu.test(message.body)) continue;
-    for (const { pageId } of pageReferenceSpans(message.body)) ids.add(pageId);
-  }
+  const ids = deriveOpeningMessagePageTargets(messages, { tailLimit: INITIAL_HISTORY_LIMIT }).citationPageIds;
   openingReferences.set(messages, ids);
   return ids;
 }
@@ -98,20 +96,56 @@ export function openingTailEdits(
   return edits.filter(edit => tail.has(edit.messageId));
 }
 
-/** Linked Memory page IDs whose full current `PageDocument` `useConversationPages`
- * requires before Frame 0 layout can settle (edit, manual, or open quote links). */
+function openingInlineMemoryRequirements(
+  client: QueryClient, userId: string, spaceId: string, channelId: string,
+  held: Pick<HistoryWindow, "messages">, context?: OpeningChannelContext,
+): OpeningInlinePageRequirement[] {
+  if (!spaceId) return [];
+  const links = client.getQueryData<PageLink[]>(
+    xmatrixQueryKeys.domain({ userId }, "conversation-page-links", [spaceId, channelId]),
+  );
+  const trail = client.getQueryData<{ spaceId: string; entries: readonly PageCursorTrailEntry[] }>(
+    xmatrixQueryKeys.domain({ userId }, "conversation-memory-cursor-trail", [channelId]),
+  );
+  return deriveOpeningInlineMemoryRequirements({
+    channelId,
+    isLiveOverview: isLiveOverviewOpening(held.messages, context),
+    links,
+    trail: trail?.spaceId === spaceId ? trail.entries : undefined,
+    maxLinkedPages: MAX_CONVERSATION_LINKED_PAGES,
+  });
+}
+
+/** Linked & editing cursor-trail Memory page IDs whose full current `PageDocument`
+ * `useConversationPages` or inline `MemoryLiveBlockWindow` requires before Frame 0 can settle. */
 export function openingInlineLinkedPageIds(
   client: QueryClient, userId: string, spaceId: string, channelId: string,
   held: Pick<HistoryWindow, "messages">, context?: OpeningChannelContext,
 ): string[] {
-  if (!spaceId || isLiveOverviewOpening(held.messages, context)) return EMPTY_EDIT_IDS;
-  const links = client.getQueryData<PageLink[]>(
-    xmatrixQueryKeys.domain({ userId }, "conversation-page-links", [spaceId, channelId]),
-  );
-  if (!Array.isArray(links) || links.length === 0) return EMPTY_EDIT_IDS;
-  return selectPreferredConversationPageLinks(links, null, MAX_CONVERSATION_LINKED_PAGES)
-    .filter(([, link]) => linkNeedsInlinePageDocument(link))
-    .map(([pageId]) => pageId);
+  const reqs = openingInlineMemoryRequirements(client, userId, spaceId, channelId, held, context);
+  return reqs.length > 0 ? reqs.map((req) => req.pageId) : EMPTY_EDIT_IDS;
+}
+
+/** Historical `headRevision - 1` diff baselines required by inline `MemoryLiveBlockWindow`
+ * auto-diff (`activity === "updated"` or latest revision authored in this Flow) before Frame 0 settles. */
+export function openingInlineDiffBaselines(
+  client: QueryClient, userId: string, spaceId: string, channelId: string,
+  held: Pick<HistoryWindow, "messages">, context?: OpeningChannelContext,
+): OpeningDiffBaselineRef[] {
+  const reqs = openingInlineMemoryRequirements(client, userId, spaceId, channelId, held, context);
+  return deriveOpeningInlineDiffBaselines({
+    channelId,
+    requirements: reqs,
+    getFreshPageDocument: (pageId) => {
+      const summary = client.getQueryData<ChannelOpenBundlePageSummary>(
+        pageReferenceSummaryQueryKey(userId, spaceId, pageId),
+      );
+      const doc = client.getQueryData<PageDocument>(
+        xmatrixQueryKeys.domain({ userId }, "page-document", [spaceId, pageId]),
+      );
+      return doc && !olderPageHead(summary, doc) ? doc : undefined;
+    },
+  });
 }
 
 /** Shared by warmup, press classification, the preview and the entry read.
@@ -120,37 +154,76 @@ export function openingContextStatus(
   client: QueryClient, userId: string, spaceId: string, channelId: string, held: HistoryWindow | undefined,
   context?: OpeningChannelContext,
 ): "ready" | "pending" | "missing" {
-  if (!held || !hasOpeningMemory(client, userId, spaceId, channelId, held, context)) return "missing";
-  const edits = openingTailEdits(client, userId, channelId, held, context);
-  if (!edits) return "missing";
-  // An in-flight linked page document or revision can be joined seamlessly,
-  // but cannot supply the Frame-0 preview until the current document arrives.
-  let pending = false;
-  for (const pageId of openingInlineLinkedPageIds(client, userId, spaceId, channelId, held, context)) {
-    const summary = client.getQueryData<ChannelOpenBundlePageSummary>(
-      pageReferenceSummaryQueryKey(userId, spaceId, pageId),
-    );
-    const key = xmatrixQueryKeys.domain({ userId }, "page-document", [spaceId, pageId]);
-    const state = client.getQueryState<PageDocument>(key);
-    if (state?.data !== undefined && !olderPageHead(summary, state.data)) continue;
-    if (state?.fetchStatus === "fetching") {
-      pending = true;
-      continue;
+  const hasMemory = Boolean(held && hasOpeningMemory(client, userId, spaceId, channelId, held, context));
+  let editsState: "ready" | "fetching" | "missing" = "missing";
+  let missingDocs = 0;
+  let fetchingDocs = 0;
+  let missingRevs = 0;
+  let fetchingRevs = 0;
+
+  if (held && hasMemory) {
+    const edits = openingTailEdits(client, userId, channelId, held, context);
+    editsState = "ready";
+    if (!edits) {
+      const editIds = openingEditIds(held, context);
+      const editState = held.contentRevision !== undefined && editIds.length > 0
+        ? client.getQueryState(pageEditsQueryKey(userId, channelId, held.contentRevision, editIds))
+        : undefined;
+      editsState = editState?.fetchStatus === "fetching" ? "fetching" : "missing";
     }
-    // A settled error (e.g. deleted/restricted page) does not hold Frame 0 in useConversationPages.
-    if (state?.status === "error") continue;
-    return "missing";
-  }
-  for (const edit of edits) {
-    for (const revision of pageEditRevisionNumbers(edit)) {
-      const key = xmatrixQueryKeys.domain({ userId }, "page-document-revision", [spaceId, edit.pageId, revision]);
-      const state = client.getQueryState(key);
-      if (state?.data !== undefined) continue;
-      if (state?.fetchStatus !== "fetching") return "missing";
-      pending = true;
+
+    for (const pageId of openingInlineLinkedPageIds(client, userId, spaceId, channelId, held, context)) {
+      const summary = client.getQueryData<ChannelOpenBundlePageSummary>(
+        pageReferenceSummaryQueryKey(userId, spaceId, pageId),
+      );
+      const key = xmatrixQueryKeys.domain({ userId }, "page-document", [spaceId, pageId]);
+      const state = client.getQueryState<PageDocument>(key);
+      if (state?.data !== undefined && !olderPageHead(summary, state.data)) continue;
+      if (state?.fetchStatus === "fetching") {
+        fetchingDocs += 1;
+        continue;
+      }
+      // A settled error (e.g. deleted/restricted page) does not hold Frame 0 in useConversationPages.
+      if (state?.status === "error") continue;
+      missingDocs += 1;
+    }
+
+    for (const { pageId, revision } of openingInlineDiffBaselines(client, userId, spaceId, channelId, held, context)) {
+      const bodyState = client.getQueryState<string>(pageRevisionBodyQueryKey(userId, spaceId, pageId, revision));
+      if (bodyState?.data !== undefined) continue;
+      const revState = client.getQueryState<PageDocument>(
+        xmatrixQueryKeys.domain({ userId }, "page-document-revision", [spaceId, pageId, revision]),
+      );
+      if (revState?.data !== undefined) continue;
+      if (bodyState?.fetchStatus === "fetching" || revState?.fetchStatus === "fetching") {
+        fetchingRevs += 1;
+        continue;
+      }
+      // A settled error on previousPageQuery releases data-flow-layout-pending in MemoryLiveBlockWindow.
+      if (bodyState?.status === "error") continue;
+      missingRevs += 1;
+    }
+    if (edits) {
+      for (const edit of edits) {
+        for (const revision of pageEditRevisionNumbers(edit)) {
+          const key = xmatrixQueryKeys.domain({ userId }, "page-document-revision", [spaceId, edit.pageId, revision]);
+          const state = client.getQueryState(key);
+          if (state?.data !== undefined) continue;
+          if (state?.fetchStatus === "fetching") fetchingRevs += 1;
+          else missingRevs += 1;
+        }
+      }
     }
   }
-  return pending ? "pending" : "ready";
+
+  return openingContextReadiness({
+    hasMemory,
+    editsState,
+    missingDocs,
+    fetchingDocs,
+    missingRevs,
+    fetchingRevs,
+  });
 }
 
 export function hasOpeningContext(...args: Parameters<typeof openingContextStatus>): boolean {

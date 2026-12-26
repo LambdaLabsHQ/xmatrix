@@ -18,10 +18,9 @@ import {
 } from "./channel-history-warmup";
 import {
   applyChannelOpenBundleToCaches,
+  completeOpeningContextDependencies,
   hydrateMissingWindowLayoutDeps,
   needsMoreOpeningRows,
-  prefetchMissingLinkedPageDocuments,
-  prefetchMissingPageEditSnapshots,
   seedEmptyConversationMemory,
   seedBundledPageEdits,
   seedBundledPageSummaries,
@@ -31,7 +30,12 @@ import {
   canPrefetchInBackground,
   resolveChannelWarmupBudget,
 } from "./mobile-dock-policy";
-import { hasOpeningContext, openingInlineLinkedPageIds, openingTailEdits } from "./channel-opening-context";
+import {
+  hasOpeningContext,
+  openingInlineDiffBaselines,
+  openingInlineLinkedPageIds,
+  openingTailEdits,
+} from "./channel-opening-context";
 import {
   fetchChannelHistory,
   fetchChannelHistoryTailsBatch,
@@ -309,22 +313,20 @@ export function useChannelHistoryWarmup(input: Pick<ChannelHistoryReadContext, "
                 && selectedChannelIdRef.current !== task.id && historyBook.get(task.id) === held
                 && !historyBook.hasLocalChanges(task.id) && !isCachedHistoryStaleForChannel(held, getCatalogChannel(task.id));
               if (held && !held.provisional && held.contentRevision !== undefined && held.contentRevision === bundlePage.contentRevision) {
-                const linkedPageIds = openingInlineLinkedPageIds(
-                  queryClient, userId, bundlePage.openBundle?.spaceId ?? task.spaceId, task.id, held, openingContext,
-                );
-                if (linkedPageIds.length > 0) {
-                  await prefetchMissingLinkedPageDocuments(
-                    queryClient, userId, bundlePage.openBundle?.spaceId ?? task.spaceId, queue.token,
-                    linkedPageIds, signal, keepWarmingHeld,
-                  );
-                }
-                if (bundlePage.openBundle?.pageEdits?.spaceId === task.spaceId) {
-                  await prefetchMissingPageEditSnapshots(
-                    queryClient, userId, task.spaceId, queue.token,
-                    openingTailEdits(queryClient, userId, task.id, held, openingContext), signal,
-                    keepWarmingHeld,
-                  );
-                }
+                const targetSpaceId = bundlePage.openBundle?.spaceId ?? task.spaceId;
+                await completeOpeningContextDependencies({
+                  queryClient,
+                  userId,
+                  spaceId: targetSpaceId,
+                  token: queue.token,
+                  edits: bundlePage.openBundle?.pageEdits?.spaceId === task.spaceId
+                    ? openingTailEdits(queryClient, userId, task.id, held, openingContext)
+                    : undefined,
+                  linkedPageIds: openingInlineLinkedPageIds(queryClient, userId, targetSpaceId, task.id, held, openingContext),
+                  getDiffBaselines: () => openingInlineDiffBaselines(queryClient, userId, targetSpaceId, task.id, held, openingContext),
+                  signal,
+                  continueLane: keepWarmingHeld,
+                });
               }
               if (signal.aborted) return;
             }

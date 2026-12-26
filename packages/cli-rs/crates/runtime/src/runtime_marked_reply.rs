@@ -370,7 +370,7 @@ fn resolve_block_ref(channel_id: &str, raw_ref: &str) -> Result<String, String> 
         if raw_ref == SELF_BLOCK_REF {
             "No living block exists yet for this turn; create one first with `⟦doc edit:self⟧` or `⟦doc under:#seq⟧`.".to_string()
         } else {
-            format!("Unknown block reference {raw_ref} in this Channel; use its messageId or read channel history first")
+            format!("Unknown block reference {raw_ref} in this Channel; use its block ID or read the Channel document first")
         }
     })
 }
@@ -995,7 +995,7 @@ pub(crate) fn take_receipts_and_refusal(channel_id: &str) -> (Option<String>, bo
         (
             &replies,
             "[Reply] Sent from your ⟦doc⟧ blocks since your last input",
-            ", by message id",
+            ", by block ID",
             "\nReceipts can still be pending or omitted. Check the Channel before retrying a missing reply.",
         ),
         (
@@ -1791,7 +1791,7 @@ fn abandon_streamed_preview(
 
 fn refusal_prompt(message_id: &str, reason: &str) -> String {
     format!(
-        "[Reply] Your ⟦doc⟧ reply (message {message_id}) did not go through: {reason}. It is not shown as sent. If it still applies, write the ⟦doc⟧ block again."
+        "[Reply] Your ⟦doc⟧ reply (block {message_id}) did not go through: {reason}. It is not shown as sent. If it still applies, write the ⟦doc⟧ block again."
     )
 }
 
@@ -1879,11 +1879,11 @@ mod tests {
             &MarkedQuestionReceipt::default(),
             "Ship beta?",
         );
-        controlled(qch, "deleted message m-1");
+        controlled(qch, "deleted block m-1");
         let combined = take_receipts(qch).unwrap();
         assert!(combined.contains("[Reply]") && combined.contains("- #9 (m-9): Queued."));
         assert!(combined.contains("[Question]") && combined.contains("- @Daniel: Ship beta?"));
-        assert!(combined.contains("[Control]") && combined.contains("- deleted message m-1"));
+        assert!(combined.contains("[Control]") && combined.contains("- deleted block m-1"));
 
         // Missing/uneditable vs transient conflicts.
         for fatal in [

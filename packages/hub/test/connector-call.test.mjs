@@ -212,7 +212,7 @@ test("connector CLI call flags, public vs private masking, retry, ownership, rev
   for (const [body, tok, status] of [[{ command: `@gmail:read:${id}` }, "human", 403], [{ command: `@gmail:read:${id}`, channelId: "other" }, "agent", 400], [{ command: `@gmail:read:${id}`, runId: "other" }, "agent", 400], ["not JSON", "agent", 400], [{ command: "x".repeat(33 * 1024) }, "agent", 413]]) {
     assert.equal((await fetched([], () => callFixture().request(body, tok))).result.status, status);
   }
-  for (const [command, pat] of [["@github:subscribe:LambdaLabsHQ/xmatrix", /runs only as a Channel message/u], ["@github:not_an_action:LambdaLabsHQ/xmatrix", /^Unknown connector action$/u], ["@nothing:read:1", /^Unknown connector action$/u]]) {
+  for (const [command, pat] of [["@github:subscribe:LambdaLabsHQ/xmatrix", /runs only in a Channel document/u], ["@github:not_an_action:LambdaLabsHQ/xmatrix", /^Unknown connector action$/u], ["@nothing:read:1", /^Unknown connector action$/u]]) {
     const out = await fetched([], () => callFixture().request({ command }));
     assert.equal(out.result.status, 400);
     assert.match((await out.result.json()).error, pat);

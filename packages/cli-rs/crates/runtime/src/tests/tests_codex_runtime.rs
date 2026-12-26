@@ -3210,7 +3210,7 @@ fn codex_resume_refused_by_active_writer_names_the_holder_and_keeps_the_thread()
                     &format!("Codex process {holder_pid}"),
                     &format!("xMatrix process {}", std::process::id()),
                     "Run instance-held#1",
-                    "then send the message again",
+                    "then retry the Agent request",
                 ] {
                     assert!(error.contains(needle), "missing {needle} in {error}");
                 }

@@ -328,7 +328,7 @@ function FleetMatrixCellView({ cell, harness, machine, id, selected, onSelect }:
       <FleetCellUnsupported
         harness={harness}
         machine={machine}
-        className="block px-2 text-muted-foreground/45"
+        className="block px-2 py-2 text-[12.5px] leading-snug text-muted-foreground/45"
       >
         <span aria-hidden="true">—</span>
       </FleetCellUnsupported>
@@ -351,7 +351,9 @@ function FleetMatrixCellView({ cell, harness, machine, id, selected, onSelect }:
         title={`${harness} is not installed on ${machine}. Choose the cell to install it.`}
         aria-label={`${harness} is not installed on ${machine}`}
         className={cn(baseClass, "text-muted-foreground/30 group-hover/row:text-muted-foreground/55 hover:!text-foreground", selected && "!text-foreground")}>
-        <Plus className="size-3.5" aria-hidden="true" />
+        <span className={cn(FLEET_MATRIX_CELL_LINE_CLASS, "h-[1.375em]")}>
+          <Plus className="size-3.5" aria-hidden="true" />
+        </span>
       </button>
     );
   }

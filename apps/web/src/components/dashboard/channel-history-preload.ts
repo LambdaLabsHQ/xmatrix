@@ -5,6 +5,7 @@ type Preload<T> = {
   key: string;
   controller: AbortController;
   createdAtWallMs: number;
+  readonly warmupClaimBy?: number;
   expiresAt: number;
   timer: ReturnType<typeof setTimeout>;
   promise: Promise<T | undefined>;
@@ -33,12 +34,40 @@ export class ChannelHistoryPreload<T extends {
   // The bounded sidebar lanes own these reads and their abort signals. Expose
   // only fresh in-flight work, never a second cache of resolved history or a
   // stalled low-priority warmup that would delay a foreground click.
-  private readonly warming = new Map<string, { readonly promise: Promise<T>; readonly startedAt: number }>();
+  private readonly warming = new Map<string, { readonly promise: Promise<T>; readonly claimBy: number }>();
+  private readonly openingHolds = new Map<string, { count: number; onEmpty: Set<() => void> }>();
+
+  /**
+   * Holds `openingBundle(key)` across the microtask gap between preload settlement
+   * and `applyChannelHistory(...)` committing the window to `historyBook`, so
+   * revision-keyed consumers (`useMessagePageEdits`) never render an older window
+   * against newly-seeded higher-revision sidecars.
+   */
+  holdOpening(key: string): () => void {
+    let hold = this.openingHolds.get(key);
+    if (!hold) {
+      hold = { count: 0, onEmpty: new Set() };
+      this.openingHolds.set(key, hold);
+    }
+    hold.count += 1;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const current = this.openingHolds.get(key);
+      if (!current) return;
+      current.count -= 1;
+      if (current.count <= 0) {
+        this.openingHolds.delete(key);
+        for (const notify of current.onEmpty) notify();
+      }
+    };
+  }
 
   async warm(key: string, read: () => Promise<T>, now = Date.now()): Promise<T | undefined> {
     if (this.has(key, now) || this.warming.has(key)) return undefined;
     const request = read();
-    const entry = { promise: request, startedAt: now };
+    const entry = { promise: request, claimBy: now + MAX_REUSABLE_WARMUP_AGE_MS };
     this.warming.set(key, entry);
     try {
       const page = await request;
@@ -48,10 +77,19 @@ export class ChannelHistoryPreload<T extends {
     }
   }
 
-  private reusableWarmup(key: string, now = Date.now()): Promise<T> | undefined {
+  private reusableWarmup(key: string, now: number) {
     const entry = this.warming.get(key);
-    if (!entry || now - entry.startedAt > MAX_REUSABLE_WARMUP_AGE_MS) return undefined;
-    return entry.promise;
+    return entry && now <= entry.claimBy ? entry : undefined;
+  }
+
+  // A hover can join a sidebar request without claiming it for the active
+  // Channel. Until take(), every reader sees the original lane's deadline.
+  // Settled pages and active claims keep the ordinary preload lifetime.
+  private available(key: string, now: number): Preload<T> | undefined {
+    const entry = this.opening?.key === key && this.opening.expiresAt > now ? this.opening : this.pending;
+    if (entry?.key !== key || entry.expiresAt <= now || entry.controller.signal.aborted) return;
+    if (entry === this.pending && !entry.settled && entry.warmupClaimBy !== undefined && now > entry.warmupClaimBy) return;
+    return entry;
   }
 
   isWarming(key: string, now = Date.now()): boolean {
@@ -59,12 +97,13 @@ export class ChannelHistoryPreload<T extends {
   }
 
   start(key: string, read: (signal: AbortSignal, warmup?: Promise<T>) => Promise<T>, now = Date.now()): boolean {
-    if (this.pending?.key === key && this.pending.expiresAt > now) return false;
-    if (this.opening?.key === key && this.opening.expiresAt > now) return false;
+    if (this.has(key, now)) return false;
+    const warmup = this.reusableWarmup(key, now);
     cancel(this.pending);
     const controller = new AbortController();
     const entry: Preload<T> = {
-      key, controller, createdAtWallMs: Date.now(), expiresAt: now + PRELOAD_TTL_MS,
+      key, controller, createdAtWallMs: now, expiresAt: now + PRELOAD_TTL_MS,
+      warmupClaimBy: warmup?.claimBy,
       timer: setTimeout(() => {
         if (this.pending?.controller === controller) this.pending = undefined;
         if (this.opening?.controller === controller) this.opening = undefined;
@@ -74,7 +113,7 @@ export class ChannelHistoryPreload<T extends {
       // the normal authorized read's retry path.
       promise: Promise.resolve(undefined),
     };
-    entry.promise = read(controller.signal, this.reusableWarmup(key, now)).then(
+    entry.promise = read(controller.signal, warmup?.promise).then(
       (value) => {
         if (!controller.signal.aborted) entry.settled = { value };
         return value;
@@ -89,31 +128,35 @@ export class ChannelHistoryPreload<T extends {
   }
 
   has(key: string, now = Date.now()): boolean {
-    return (
-      (this.pending?.key === key && this.pending.expiresAt > now)
-      || (this.opening?.key === key && this.opening.expiresAt > now)
-    );
+    return Boolean(this.available(key, now));
   }
 
-  /** True while an unsettled preload for `key` is still within `client_bundle_grace`. */
-  hasPendingBundle(key: string): boolean {
-    const entry = this.opening?.key === key ? this.opening : this.pending;
-    if (entry?.key !== key || entry.settled || entry.controller.signal.aborted) return false;
+  private pendingBundle(key: string) {
+    const now = Date.now();
+    const entry = this.available(key, now);
+    if (!entry || entry.settled) return;
     const graceMs = CHANNEL_LOAD_PLAN_SPEC.stages.client_bundle_grace.baseUpperUs / 1000;
-    return Date.now() - entry.createdAtWallMs < graceMs;
+    const remainingMs = graceMs - Math.max(0, now - entry.createdAtWallMs);
+    if (remainingMs > 0) return { entry, remainingMs };
+  }
+
+  hasPendingBundle(key: string): boolean {
+    return Boolean(this.pendingBundle(key));
   }
 
   /** Observe only the request present at entry. A later hover cannot hold
    * a painted visit. Never expose its contents or consume the history claim.
    * A stalled bundle gets a bounded head start before independent reads race it. */
   openingBundle(key: string) {
-    const entry = this.opening?.key === key ? this.opening : this.pending;
-    if (entry?.key !== key || entry.settled || entry.controller.signal.aborted) return;
-    const graceMs = CHANNEL_LOAD_PLAN_SPEC.stages.client_bundle_grace.baseUpperUs / 1000;
-    const remainingMs = Math.max(0, graceMs - Math.max(0, Date.now() - entry.createdAtWallMs));
-    if (remainingMs <= 0) return;
+    const bundle = this.pendingBundle(key);
+    if (!bundle) return;
+    const { entry, remainingMs } = bundle;
     const settled = new AbortController();
-    void entry.promise.then(() => settled.abort());
+    void entry.promise.then(() => {
+      const hold = this.openingHolds.get(key);
+      if (hold && hold.count > 0) hold.onEmpty.add(() => settled.abort());
+      else settled.abort();
+    });
     const signal = AbortSignal.any([entry.controller.signal, settled.signal, AbortSignal.timeout(remainingMs)]);
     return {
       pending: () => !signal.aborted,
@@ -127,28 +170,25 @@ export class ChannelHistoryPreload<T extends {
   /** Frame-zero preview. Leave the authoritative claim to the entry read,
    * which checks freshness again against the catalog at consumption. */
   peekResolved(key: string, catalog: () => ChannelCatalogVersion | undefined, now = Date.now()): T | undefined {
-    const entry = this.opening?.key === key ? this.opening : this.pending;
-    if (entry?.key !== key || entry.expiresAt <= now || entry.controller.signal.aborted) return undefined;
-    const page = entry.settled?.value;
+    const page = this.available(key, now)?.settled?.value;
     return page && !isCachedHistoryStaleForChannel(page, catalog()) ? page : undefined;
   }
 
   async take(key: string, catalog: () => ChannelCatalogVersion | undefined, now = Date.now()): Promise<T | undefined> {
-    const joinedOpening = this.opening?.key === key && this.opening.expiresAt > now ? this.opening : undefined;
-    let entry: Preload<T> | undefined = joinedOpening;
+    const entry = this.available(key, now);
     if (!entry) {
-      const candidate = this.pending;
-      if (!candidate || candidate.key !== key) return undefined;
-      this.pending = undefined;
-      if (candidate.expiresAt <= now) {
-        cancel(candidate);
-        return undefined;
+      if (this.pending?.key === key) {
+        cancel(this.pending);
+        this.pending = undefined;
       }
+      return;
+    }
+    if (entry === this.pending) {
+      this.pending = undefined;
       // Moving across the sidebar may replace the next hover, never the
       // network read the active history query is already waiting on.
       cancel(this.opening);
-      this.opening = candidate;
-      entry = candidate;
+      this.opening = entry;
     }
     const page = await entry.promise;
     if (entry.controller.signal.aborted) return undefined;
@@ -164,6 +204,10 @@ export class ChannelHistoryPreload<T extends {
 
   clear(): void {
     this.warming.clear();
+    for (const hold of this.openingHolds.values()) {
+      for (const notify of hold.onEmpty) notify();
+    }
+    this.openingHolds.clear();
     cancel(this.pending);
     cancel(this.opening);
     this.opening = undefined;

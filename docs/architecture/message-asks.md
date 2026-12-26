@@ -1,10 +1,13 @@
-# Every message someone waits on has one owner
+# Ownership of requests in a Flow
 
 Status: first delivery increment implemented (2026-10-26). The broader outcome
 and recovery model below remains a design; the shipped boundary is described
 separately and does not claim every execution is tracked.
 
-## Why
+## Historical delivery evidence
+
+The cohort below uses the original event names and units. Current requests
+are anchored to a block and revision in the live document.
 
 On 2026-10-26 we read production metadata (no message text) for the 90 external
 accounts registered since 2026-10-12, excluding team Spaces, QA plus-addresses and
@@ -79,9 +82,9 @@ their own words and looks, and four of them end in "send again" or "check again"
    acceptance. Multiple invocations settle separately.
 3. **Authorized continuation.** A selected request may resume after a blocking
    fact changes. An unselected publication cannot: reconnecting a computer only
-   updates available choices. D61 and the existing first-message routing scope
+   updates available choices. D61 and the existing first-block routing scope
    remain unchanged.
-4. **One presentation owner.** Each migrated path uses the original message's
+4. **One presentation owner.** Each migrated path uses the original block's
    line. Existing failure cards stay in place until their domain has a verified
    replacement. Readiness is a projection; current server grants still authorize
    every selection and admission.
@@ -90,8 +93,8 @@ their own words and looks, and four of them end in "send again" or "check again"
 
 `data.message_asks` stores positive evidence that an ordinary Human publication
 had no delivery owner when successfully interpreted. It records Space, Channel,
-message, author, invocation input version and body hash. It is not a second Run,
-Launch or completion ledger. The table is indexed by Channel/message and Space,
+block, author, invocation input version and body hash. It is not a second Run,
+Launch or completion ledger. The table is indexed by Channel/block and Space,
 travels with Space shard moves and is deleted with its Channel or Space. Moving
 a Channel to another Space invalidates its unaddressed evidence rather than
 carrying an action into a new authority scope.
@@ -104,17 +107,17 @@ evidence. Rows predating this commit witness remain unknown (`commit_certified`
 is not backfilled). It uses the unified interaction
 plan, persisted picker/Instance targets, Human attention recipients, existing
 Run/Instance ownership and the persisted Automation occurrence. Controls,
-connector commands and Automation messages never become unaddressed speech.
+connector commands and Automation blocks never become unassigned requests.
 A sleeping/interrupted Instance remains owned by the existing wake path (#952),
 including its offline wait. Stopped or failed continuity does not automatically
 restart: an otherwise unaddressed publication can offer an explicit new choice.
 An addressed failed summon retains its existing rejection card.
 
 A new unnamed conversation or Page/passage discussion belongs to the existing
-first-message decision even before that decision's row is inserted. An open or
+first-block decision even before that decision's row is inserted. An open or
 settled decision therefore cannot produce a second chooser. An undecided failed
 reading (including an empty Space) may offer the new action; an explicit
-`none` remains settled. The first-message authority excludes persisted
+`none` remains settled. The first-block authority excludes persisted
 Automation occurrences, irrespective of their display author.
 
 Automatic choices carry the committed input revision through asynchronous
@@ -137,10 +140,10 @@ its current `canAsk` projection are separate: current recipients, permissions,
 source changes or a settled decision remove the action. No row means unknown.
 There is no historical backfill, age-based failure inference or browser retry.
 
-A pending first-message or explicit Ask summon also owns the Channel's startup
+A pending first-block or explicit Ask summon also owns the Channel's startup
 before its Run exists. Other publications retain their append witness, but
 cannot offer or claim another Ask while that summon is pending, including the
-initial first-message reading gap. The query and the Channel-locked claim use
+initial first-block reading gap. The query and the Channel-locked claim use
 the same predicate and the coordinator's bounded recovery lifetime. Failed,
 cancelled, stale, declined and expired decisions release that suppression; a
 finished dispatch is then covered by ordinary Run/Instance ownership. An exact
@@ -175,7 +178,7 @@ submits a task.
 
 The author's click sends `ask: true` to the existing launch-choice endpoint.
 The Hub requires Human authentication, the original author, current Channel
-`runtime_new_work`, current source hash/version, an unrecalled/undeleted source,
+`runtime_new_work`, current source hash/version, an visible source,
 and an eligible harness. It locks the Channel and source, then claims the same
 `data.first_message_launch_choices` row as the original chooser. Two devices,
 Jev and retried HTTP requests cannot write different successful choices.
@@ -189,8 +192,8 @@ original publication. Before `xmatrix-summon:<first>` is appended, any edit,
 recall, deletion, or Channel stop fences the stale decision (and a newer live
 edit can supersede an unsummoned, un-materialized automatic start choice). Once
 the live `xmatrix-summon:<first>` declaration is committed, live-typing edits to
-the original message keep the committed declaration eligible for launch,
-coordinator recovery, and decision-evidence reads while both messages remain
+the original block keep the committed declaration eligible for launch,
+coordinator recovery, and decision-evidence reads while both blocks remain
 live, whereas recall, deletion, editing/deleting the summon block itself, or a
 Channel stop still fences dispatch. Already admitted work is stopped through the
 existing Run fence.
@@ -200,7 +203,7 @@ The HTTP action awaits its wake and dispatch instead of acknowledging a
 fire-and-forget promise. A lost response reuses the same choice and deterministic
 summon ID; coordinator reconciliation finishes a committed unsummoned choice.
 Its recovery budget begins at the explicit decision, including when an earlier
-failed first-message reading was created long before it. Uncertain dispatch
+failed first-block reading was created long before it. Uncertain dispatch
 continues to report uncertainty rather than allocate new work.
 
 ## Next model: invocation outcomes and fact recovery
@@ -210,7 +213,7 @@ It covers a refused invocation or an exhausted Instance whose ordinary handoff
 found nobody eligible. It does not turn unaddressed Ask rows into automatic work
 or replace the existing Instance continuation lock.
 
-This section is the required contract for extending beyond unaddressed speech,
+This section is the required contract for extending beyond unassigned requests,
 not a claim that those paths already use Ask rows.
 
 ### Identity and parsing
@@ -259,7 +262,7 @@ time; expiry cannot be the only timed event.
 
 Transport replay reuses one durable intent. A genuinely new attempt atomically
 increments the invocation generation. Command IDs alone are insufficient:
-registration reborn's natural key includes source message and Instance. Reconcile
+registration reborn's natural key includes source block and Instance. Reconcile
 unknown COMMIT and sent-but-unacknowledged work before any new attempt.
 
 The existing Instance wake lock and pending continuation own #952 recovery.
@@ -267,7 +270,7 @@ A request must claim or associate that continuation rather than independently
 summon another harness/Instance. Cancellation, expiry, retargeting and final
 admission compete at the same authority boundary and recheck source version,
 generation and current grants. A stop can cancel queued work when no process
-exists. Recalled input cannot undo external actions already taken, and the UI
+exists. Removed input cannot undo external actions already taken, and the UI
 must not promise that it can.
 
 ### Readiness and presentation migration
@@ -289,8 +292,8 @@ projection once the migrated domains can supply it reliably.
 
 The first increment protects named/later/welcome publications, no automatic
 launch on reload, missing history staying unknown, author identity, current
-grants, two-device arbitration, Jev ownership, failed-first-message recovery,
+grants, two-device arbitration, Jev ownership, failed-first-block recovery,
 source edit/recall/delete and stop-before-admission. PostgreSQL tests exercise
-the real authority and migrations; browser tests verify the original-message
-choice and exact explicit request. Existing first-message, summon reconciliation,
+the real authority and migrations; browser tests verify the original-block
+choice and exact explicit request. Existing first-block, summon reconciliation,
 Run fence and launch admission tests retain their contracts.

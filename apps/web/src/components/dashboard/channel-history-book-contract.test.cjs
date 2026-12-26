@@ -532,13 +532,13 @@ test("ChannelHistoryPreload shares in-flight reads, protects opening claims from
   const preload = new ChannelHistoryPreload();
   let releaseA;
   const pA = new Promise((r) => { releaseA = r; });
-  preload.start("tok:ch-a", () => pA, 1_000);
-  assert.equal(preload.has("tok:ch-a", 1_000), true);
+  preload.start("tok:ch-a", () => pA);
+  assert.equal(preload.has("tok:ch-a"), true);
   assert.equal(preload.openingBundle("tok:ch-a")?.pending(), true);
 
   // Concurrent take() joins opening claim; subsequent hover on ch-b does NOT abort ch-a.
-  const t1 = preload.take("tok:ch-a", () => ({ historyHeadSequence: 5, contentAuthority: { contentRevision: 2 } }), 1_100);
-  const t2 = preload.take("tok:ch-a", () => ({ historyHeadSequence: 5, contentAuthority: { contentRevision: 2 } }), 1_100);
+  const t1 = preload.take("tok:ch-a", () => ({ historyHeadSequence: 5, contentAuthority: { contentRevision: 2 } }));
+  const t2 = preload.take("tok:ch-a", () => ({ historyHeadSequence: 5, contentAuthority: { contentRevision: 2 } }));
   preload.start("tok:ch-b", () => Promise.resolve({ messages: [msg("ch-b", 1)], historyHeadSequence: 1, contentRevision: 1 }), 1_200);
 
   const pageA = { messages: [msg("ch-a", 5)], historyHeadSequence: 5, contentRevision: 2 };
@@ -585,8 +585,8 @@ test("ChannelHistoryPreload shares in-flight reads, protects opening claims from
   // Cross-region /open RTTs routinely exceed 500 ms; grace must still hold past 600 ms
   // while the bundle is in flight, and release immediately as soon as the bundle settles.
   let releaseSlow;
-  assert.equal(preload.start("tok:ch-cross-region", () => new Promise((r) => { releaseSlow = r; }), 30_000), true);
-  assert.equal(preload.start("tok:ch-cross-region", () => new Promise(() => {}), 30_000), false, "duplicate start must return false");
+  assert.equal(preload.start("tok:ch-cross-region", () => new Promise((r) => { releaseSlow = r; })), true);
+  assert.equal(preload.start("tok:ch-cross-region", () => new Promise(() => {})), false, "duplicate start must return false");
   const bundle = preload.openingBundle("tok:ch-cross-region");
   assert.equal(bundle?.pending(), true);
   await new Promise((r) => setTimeout(r, 600));
@@ -599,7 +599,52 @@ test("ChannelHistoryPreload shares in-flight reads, protects opening claims from
   await flushMicrotasks(10);
   assert.equal(bundle?.pending(), false, "openingBundle must release immediately upon settlement");
   assert.equal(lateBundle?.pending(), false, "late openingBundle must also release immediately upon settlement");
+
+  // holdOpening keeps openingBundle pending across the microtask gap between preload settlement
+  // and applyChannelHistory committing the revision-advanced window to historyBook.
+  let releaseHeld;
+  assert.equal(preload.start("tok:ch-held-apply", () => new Promise((r) => { releaseHeld = r; })), true);
+  const heldBundle = preload.openingBundle("tok:ch-held-apply");
+  const releaseHold = preload.holdOpening("tok:ch-held-apply");
+  assert.equal(heldBundle?.pending(), true);
+  releaseHeld({ messages: [msg("ch-held-apply", 1)], historyHeadSequence: 1, contentRevision: 2 });
+  await flushMicrotasks(10);
+  assert.equal(heldBundle?.pending(), true, "openingBundle must stay pending while applyChannelHistory hold is active");
+  releaseHold();
+  assert.equal(heldBundle?.pending(), false, "openingBundle must release immediately when applyChannelHistory hold releases");
   preload.clear();
+});
+
+test("sidebar adoption uses the original request age until claimed, even across a hover", async (t) => {
+  const preload = new ChannelHistoryPreload();
+  t.after(() => preload.clear());
+  const key = "tok:ch-sidebar";
+  const page = { messages: [msg("ch-sidebar", 1)], contentRevision: 1 };
+  const join = async (_signal, warmup) => warmup;
+  let resolveWarmup;
+  const lane = preload.warm(key, () => new Promise(resolve => { resolveWarmup = resolve; }), 1_000);
+  preload.start(key, join, 3_000);
+  assert.equal(preload.has(key, 3_500), true);
+  assert.equal(preload.has(key, 3_501), false, "hover must not restart the sidebar adoption interval");
+  assert.equal(preload.start(key, async (_, warmup) => warmup ?? page, 3_501), true);
+  assert.equal(await preload.take(key, () => undefined, 3_502), page);
+  resolveWarmup(page);
+  assert.equal(await lane, page, "the sidebar owns its original read");
+
+  const next = preload.warm(key, () => new Promise(resolve => { resolveWarmup = resolve; }), 5_000);
+  preload.start(key, join, 6_000);
+  const claimed = preload.take(key, () => undefined, 7_500);
+  assert.equal(preload.start(key, async () => page, 7_501), false, "an active claim survives the cutoff");
+  resolveWarmup(page);
+  assert.equal(await claimed, page);
+  await next;
+
+  const done = preload.warm(key, async () => page, 10_000);
+  preload.start(key, join, 11_000);
+  await done;
+  await flushMicrotasks(5);
+  assert.equal(preload.peekResolved(key, () => undefined, 13_000), page);
+  assert.equal(await preload.take(key, () => undefined, 13_000), page);
 });
 
 test("startChannelHistoryRead preloads /open for a message-only /tails window missing Memory context and skips preload on cache hits", async () => {

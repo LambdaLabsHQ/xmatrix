@@ -450,6 +450,28 @@ test("open bundle target planning, edits+pages execution, cursor trail candidate
   assert.deepEqual(planned.summaryPageIds, ["pg-chip"]);
   assert.deepEqual(planned.revisions.slice(0, 2), [{ pageId: "pg-handbook", revision: 429 }, { pageId: "pg-handbook", revision: 430 }]);
 
+  // Z3-proved doc budget priority conservation: edited > inline embeds > inline linked/trail docs
+  const budgeted = planOpenBundlePageBatchTargets({
+    edits: [
+      { messageId: "m-2", pageId: "pg-ed-2", title: "Ed2", revisions: [{ revision: 2, basedOnRevision: 1 }] },
+      { messageId: "m-1", pageId: "pg-ed-1", title: "Ed1", revisions: [{ revision: 2, basedOnRevision: 1 }] },
+    ],
+    messageOrderIds: ["m-1", "m-2"],
+    inlineEmbedPageIds: ["pg-emb-1"],
+    inlineChipOnlyPageIds: ["pg-chip-only"],
+    trailBlockPageIds: ["pg-tr-1"],
+    trailEditedPageIds: ["pg-tr-1"],
+    linkedCandidates: [
+      { pageId: "pg-lnk-1", alwaysInclude: true },
+      { pageId: "pg-lnk-2", alwaysInclude: true },
+    ],
+    maxDocuments: 4,
+    maxRevisions: 8,
+    maxSummaries: 8,
+    maxLinkedPages: 12,
+  });
+  assert.deepEqual(budgeted.documentPageIds, ["pg-ed-2", "pg-ed-1", "pg-emb-1", "pg-tr-1"]);
+
   let loadTreeCalls = 0;
   const treeById = new Map([
     ["pg-embed", { page_id: "pg-embed", title: "Embedded", head_revision: 2, storage_mode: "legacy" }],

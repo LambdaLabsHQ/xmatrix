@@ -48,7 +48,7 @@ export function messageSearchFailureMetadata(value: unknown): string[] {
         !["none", "user", "agent"].includes(item.authorFilter) ||
         !Number.isSafeInteger(item.scanned) || item.scanned < 0 || item.scanned > 20_000 ||
         !Number.isSafeInteger(item.requested) || item.requested < 1 || item.requested > 1_000) return [];
-    return [`Message search failure: channelFiltered=${item.channelFiltered} · authorFilter=${item.authorFilter} · ` +
+    return [`Document search failure: channelFiltered=${item.channelFiltered} · authorFilter=${item.authorFilter} · ` +
       `resumed=${item.resumed} · cursorPresent=${item.cursorPresent} · scanned=${item.scanned} · requested=${item.requested}`];
   } catch { return []; }
 }

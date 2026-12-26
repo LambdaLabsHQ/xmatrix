@@ -133,7 +133,7 @@ function promptWithoutMentionRanges(body: string, mentions: readonly { start: nu
   // Downstream prompt boundaries trim outer whitespace. A leading indented
   // example needs a label so that trim cannot turn it into ordinary instructions.
   return /^(?: {4}|[ \t]*\t)/u.test(content)
-    ? `Message:\n\n${content.trimEnd()}` : next.trim();
+    ? `Source passage:\n\n${content.trimEnd()}` : next.trim();
 }
 
 function promptWithoutProductHandoffMentions(body: string, mentions: readonly ProductHandoffInstanceMention[]): string {

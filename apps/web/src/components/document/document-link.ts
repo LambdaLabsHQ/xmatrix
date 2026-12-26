@@ -4,6 +4,24 @@ import { isTargetOwnedByEditorDom } from "./editor-foreign-ui";
 export const EDITABLE_LINK_CLASS =
   "[&_a[href]:not([download],[href^='xmatrix:'])]:[-webkit-user-drag:none] [&_a[href]:not([download],[href^='xmatrix:'])]:cursor-text";
 
+const EXTERNAL_DOCUMENT_LINK_PROTOCOLS = new Set(["http:", "https:", "mailto:", "tel:"]);
+const INTERNAL_DOCUMENT_LINK_PROTOCOLS = new Set(["channel:", "page:", "xmatrix:"]);
+
+/** Browser-navigable links keep native new-tab behavior; internal schemes navigate the app. */
+export function isExternalDocumentLinkProtocol(protocol: string): boolean {
+  return EXTERNAL_DOCUMENT_LINK_PROTOCOLS.has(protocol);
+}
+
+/** Internal reference and embed schemes an editable document may follow. */
+export function isInternalDocumentLinkProtocol(protocol: string): boolean {
+  return INTERNAL_DOCUMENT_LINK_PROTOCOLS.has(protocol);
+}
+
+/** Links the app may open from prose; mirrors the Flow click plan's protocol whitelist. */
+export function isOpenableDocumentLinkProtocol(protocol: string): boolean {
+  return isExternalDocumentLinkProtocol(protocol) || isInternalDocumentLinkProtocol(protocol);
+}
+
 export function isAppleContextMenuCtrlClick(event: { readonly ctrlKey: boolean }): boolean {
   return event.ctrlKey && typeof navigator !== "undefined" && /Mac|iPhone|iPad/iu.test(navigator.platform || navigator.userAgent);
 }

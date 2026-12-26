@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "./fixtures";
-import { assertSwitchVisible, buildChannelRow, buildSwitchBundle, buildSwitchMessages, completedSwitchTiming, deferAllChannelReads, openWithPendingMemory, recordSwitchTiming } from "./memory-switch-fixtures";
+import { assertSwitchVisible, buildChannelRow, buildSwitchBundle, buildSwitchMessages, completedSwitchTiming, deferAllChannelReads, openWithPendingMemory, recordSwitchTiming, SWITCH_SLICE_TEXT } from "./memory-switch-fixtures";
 import { paintedTimelineFrames, recordPaintedTimelineFrames } from "./painted-timeline-frames";
 import {
   E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_NOW, E2E_SPACE, E2E_USER_SENDER,
@@ -274,6 +274,13 @@ async function assertNoReplacementOpen(page: Page, id: string) {
   expect(reads.filter(body => body.channelId === id && body.afterSequence === undefined)).toHaveLength(0);
 }
 
+async function assertBundleRenderedWithoutFallbackReads(page: Page, id: string, text: string) {
+  await assertSwitchVisible(page, id, text);
+  await assertNoReplacementOpen(page, id);
+  const reads = await Promise.all(["held-links", "held-trail", "held-edits", "held-pages"].map(key => fixtureRequests(page, key)));
+  expect(reads.flat()).toEqual([]);
+}
+
 test("a click during Memory warmup paints the original bundle without a replacement read", async ({ page }) => {
   const { id, text } = await openWithPendingMemory(page);
   // Only the request already in flight at pointer-down may finish. A replacement
@@ -284,12 +291,76 @@ test("a click during Memory warmup paints the original bundle without a replacem
   await releaseFixture(page, "open-bundle-b", "pointerup");
   const elapsed = await switchTime(page, id, `${id}-m2`, text);
   await expect(row).toHaveClass(/app-channel-row-active/);
-  await assertSwitchVisible(page, id, text);
-  await assertNoReplacementOpen(page, id);
-  const reads = await Promise.all(["held-links", "held-trail", "held-edits", "held-pages"].map(key => fixtureRequests(page, key)));
-  expect(reads.flat()).toEqual([]);
+  await assertBundleRenderedWithoutFallbackReads(page, id, text);
   console.log("[channel-visible-ms]", JSON.stringify({ kind: "pending-memory", elapsed }));
   expect(elapsed).toBeLessThan(250);
+});
+
+test("an opening bundle that advances contentRevision keeps its bundled edits without standalone re-reads", async ({ page }) => {
+  await routeHumanSocket(page);
+  const current = buildChannelRow(E2E_CHANNEL.id, "general", 0, 0, 1);
+  const id = "channel-rev-advance-open";
+  const text = "Revision-advanced opening bundle update.";
+  const target = buildChannelRow(id, "rev-advance", 30_000, 2, 5);
+  const rev5History = {
+    channelId: id,
+    hasMore: false,
+    historyHeadSequence: 2,
+    contentAuthority: { protocolVersion: 1, contentRevision: 5 },
+    messages: buildSwitchMessages(id, "Earlier message text at rev 5."),
+  };
+  const rev6History = {
+    channelId: id,
+    hasMore: false,
+    historyHeadSequence: 2,
+    contentAuthority: { protocolVersion: 1, contentRevision: 6 },
+    messages: buildSwitchMessages(id, text),
+  };
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [current, target] });
+  await fixtureRule(page, {
+    id: "rev-advance-tails", pattern: "**/api/xmatrix/channels/tails",
+    responder: { kind: "static", json: { tails: [rev5History] } },
+  });
+  await fixtureRule(page, {
+    id: "rev-advance-open-a", pattern: "**/api/xmatrix/channels/open",
+    responder: { kind: "static", forChannelId: current.id,
+      json: { history: { messages: [], hasMore: false, historyHeadSequence: 0, contentAuthority: current.contentAuthority } } },
+  });
+  await fixtureRule(page, {
+    id: "rev-advance-open-b", pattern: "**/api/xmatrix/channels/open",
+    responder: { kind: "deferred", forChannelId: id, json: { history: rev6History, openBundle: buildSwitchBundle(id) } },
+  });
+  await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
+  await expect(page.getByText("No messages yet.", { exact: true })).toBeVisible();
+  await expect.poll(async () => (await fixtureRequestBodies(page, "rev-advance-open-b")).map(body => body.channelId)).toEqual([id]);
+  await deferAllChannelReads(page, id);
+  const row = page.locator(`[data-channel-row-id="${id}"]`);
+  await releaseFixture(page, "rev-advance-open-b", "pointerup");
+  await row.click();
+  await assertBundleRenderedWithoutFallbackReads(page, id, text);
+});
+
+test("hover cannot extend the lifetime of a stalled sidebar Memory read into the next press", async ({ page }) => {
+  const { id, text, history } = await openWithPendingMemory(page);
+  await recordSwitchTiming(page);
+  const row = page.locator(`[data-channel-row-id="${id}"]`);
+  await row.hover();
+  // Hover joins the sidebar read while it is still fresh. Keep it blocked
+  // beyond the 2.5 s adoption limit and serve only a new foreground open.
+  await page.waitForTimeout(2_600);
+  await deferAllChannelReads(page, id);
+  await fixtureRule(page, {
+    id: "fresh-foreground", pattern: "**/api/xmatrix/channels/open",
+    responder: { kind: "static", forChannelId: id, json: { history, openBundle: buildSwitchBundle(id) } },
+  });
+  await row.click();
+  await assertBundleRenderedWithoutFallbackReads(page, id, text);
+  const reads = await fixtureRequestBodies(page, "fresh-foreground");
+  expect(reads.filter(body => body.afterSequence === undefined)).toHaveLength(1);
+  const { timing, wait } = await completedSwitchTiming(page);
+  expect(timing).toMatchObject({ cache: "miss", messagesMs: 0 });
+  expect(wait).toBeUndefined();
+  await releaseFixture(page, "open-bundle-b");
 });
 
 test("a stalled Memory bundle does not hold back independent reads or lose its claim", async ({ page }) => {
@@ -311,11 +382,16 @@ test("a stalled Memory bundle does not hold back independent reads or lose its c
   expect(timing.messagesMs).toBe(0);
 });
 
-async function clickAndVerifyWarmFrame(page: Page, id: string, text: string) {
+async function clickAndVerifyWarmFrame(
+  page: Page,
+  id: string,
+  text: string,
+  verifyVisible: () => Promise<void> = () => assertSwitchVisible(page, id, text),
+) {
   const row = `[data-channel-row-id="${id}"]`;
   await recordPaintedTimelineFrames(page, row + ".app-channel-row-active");
   await page.locator(row).click();
-  await assertSwitchVisible(page, id, text);
+  await verifyVisible();
   await expect.poll(() => fixtureRequestBodies(page, "sample-timing")).toEqual([
     expect.objectContaining({ cache: "hit", messagesMs: 0 }),
   ]);
@@ -401,7 +477,7 @@ test("an empty Memory index does not hide missing page labels from sidebar warmu
   expect(await fixtureRequests(page, "held-pages")).toHaveLength(0);
 });
 
-async function prepareOffscreenChannel(page: Page) {
+async function prepareOffscreenChannel(page: Page, options: { inlinePageRef?: boolean } = {}) {
   const id = "channel-below-fold";
   const text = "The linked change below the fold.";
   const target = buildChannelRow(id, "below-fold", 120_000, 2, 5);
@@ -410,9 +486,14 @@ async function prepareOffscreenChannel(page: Page) {
     ...Array.from({ length: 48 }, (_, i) => buildChannelRow("channel-before-" + i, "before-" + i, (i + 1) * 1000, 0, 1)),
     target,
   ];
+  const messages = buildSwitchMessages(id, text).map((message, index) => (
+    options.inlinePageRef === false && index === 0
+      ? { ...message, body: "Follow up on the linked spec." }
+      : message
+  ));
   const history = {
     channelId: id, historyHeadSequence: 2, hasMore: false, contentAuthority: target.contentAuthority,
-    messages: buildSwitchMessages(id, text),
+    messages,
   };
   await routeHumanSocket(page);
   await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels });
@@ -432,43 +513,83 @@ async function prepareOffscreenChannel(page: Page) {
   return { id, text, batches, pane, row, history };
 }
 
-async function prepareCappedBundle(page: Page, pending: boolean) {
+async function prepareCappedBundle(page: Page, missing: "edit base" | "manual link document", pending: boolean) {
   const { id, text, history, pane, row } = await prepareOffscreenChannel(page);
-  const { pageRevisions, ...bundle } = buildSwitchBundle(id);
-  // The full document supplies r2. The historical revision budget can
-  // run out after the edit index is known but before r1 is included.
-  const base = Object.values(pageRevisions).find(doc => doc.revision === 1)!;
+  const { pageRevisions, pageDocuments, ...bundle } = buildSwitchBundle(id);
+  // Vary just the missing dependency. A manual link retains its source
+  // after an edit. Its two immutable diff endpoints cannot supply the live document.
+  const needsBase = missing === "edit base";
+  const openBundle = needsBase ? { ...bundle, pageDocuments } : {
+    ...bundle, pageRevisions, linkedPages: bundle.linkedPages.map(link => ({ ...link, source: "manual" })),
+  };
+  const doc = needsBase ? Object.values(pageRevisions).find(rev => rev.revision === 1)! : Object.values(pageDocuments)[0]!;
   await fixtureRule(page, {
     id: "capped-open", pattern: "**/api/xmatrix/channels/open",
-    responder: { kind: "static", forChannelId: id, json: { history, openBundle: bundle } },
+    responder: { kind: "static", forChannelId: id, json: { history, openBundle } },
   });
   await fixtureRule(page, {
-    id: "edit-base", pattern: `**/api/xmatrix/spaces/*/pages/${base.pageId}?revision=1`,
-    responder: { kind: pending ? "deferred" : "static", json: { page: base } },
+    id: "missing-document", pattern: `**/api/xmatrix/spaces/*/pages/${doc.pageId}${needsBase ? "?revision=1" : ""}`,
+    responder: { kind: pending ? "deferred" : "static", json: { page: doc } },
   });
   await pane.evaluate(el => { el.scrollTop = el.scrollHeight; });
   await expect(row).toBeInViewport();
   await expect.poll(() => fixtureRequests(page, "capped-open")).toHaveLength(1);
-  await expect.poll(() => fixtureRequests(page, "edit-base"), { timeout: 3000 }).toHaveLength(1);
+  await expect.poll(() => fixtureRequests(page, "missing-document"), { timeout: 3000 }).toHaveLength(1);
   await deferAllChannelReads(page, id);
   return { id, text, row };
 }
 
-test("a capped opening bundle warms the missing edit base before the press", async ({ page }) => {
-  const { id, text } = await prepareCappedBundle(page, false);
-  await clickAndVerifyWarmFrame(page, id, text);
-  expect(await fixtureRequests(page, "held-pages")).toHaveLength(0);
-});
+for (const missing of ["edit base", "manual link document"] as const) {
+  test(`a capped opening bundle warms the missing ${missing} before the press`, async ({ page }) => {
+    const { id, text } = await prepareCappedBundle(page, missing, false);
+    await clickAndVerifyWarmFrame(page, id, text);
+    expect(await fixtureRequests(page, "held-pages")).toHaveLength(0);
+  });
 
-test("a press joins a pending edit base as a preload without rereading the window", async ({ page }) => {
-  const { id, text, row } = await prepareCappedBundle(page, true);
-  await releaseFixture(page, "edit-base", "pointerup");
-  await row.click();
-  await assertSwitchVisible(page, id, text);
-  await expect.poll(() => fixtureRequestBodies(page, "sample-timing")).toEqual([
-    expect.objectContaining({ cache: "preload", messagesMs: 0, visibleMs: expect.any(Number) }),
-  ]);
-  await assertNoReplacementOpen(page, id);
+  test(`a press joins a pending ${missing} as a preload without rereading the window`, async ({ page }) => {
+    const { id, text, row } = await prepareCappedBundle(page, missing, true);
+    await releaseFixture(page, "missing-document", "pointerup");
+    await row.click();
+    await assertSwitchVisible(page, id, text);
+    const { timing } = await completedSwitchTiming(page);
+    expect(timing).toMatchObject({ cache: "preload", messagesMs: 0 });
+    await assertNoReplacementOpen(page, id);
+    expect(await fixtureRequests(page, "held-pages")).toHaveLength(0);
+  });
+}
+
+test("an inline edit-linked Memory window warms its missing head-1 diff baseline before the press", async ({ page }) => {
+  const { id, text, history, pane, row } = await prepareOffscreenChannel(page, { inlinePageRef: false });
+  const full = buildSwitchBundle(id);
+  const { pageRevisions, ...rest } = full;
+  const base = Object.values(pageRevisions).find(doc => doc.revision === 1)!;
+  // Simulate an older edit-linked section outside the 40-message pageEdits tail where
+  // openBundle returns headRevision=2 without pageRevisions: FlowLinkedMemoryStrip mounts
+  // MemoryLiveBlockWindow which requires revision 1 for auto-diff before clearing layoutPending.
+  const bundleWithoutDiffBaseline = {
+    ...rest,
+    pageEdits: { spaceId: E2E_SPACE.id, messageIds: [`${id}-m2`], edits: [] },
+  };
+  await fixtureRule(page, {
+    id: "inline-diff-open", pattern: "**/api/xmatrix/channels/open",
+    responder: { kind: "static", forChannelId: id, json: { history, openBundle: bundleWithoutDiffBaseline } },
+  });
+  await fixtureRule(page, {
+    id: "inline-diff-base", pattern: `**/api/xmatrix/spaces/*/pages/${base.pageId}?revision=1`,
+    responder: { kind: "static", json: { page: base } },
+  });
+  await pane.evaluate(el => { el.scrollTop = el.scrollHeight; });
+  await expect(row).toBeInViewport();
+  await expect.poll(() => fixtureRequests(page, "inline-diff-open")).toHaveLength(1);
+  await expect.poll(() => fixtureRequests(page, "inline-diff-base"), { timeout: 3000 }).toHaveLength(1);
+  await deferAllChannelReads(page, id);
+  await clickAndVerifyWarmFrame(page, id, text, async () => {
+    const message = page.locator(`[id="message:${id}-m2"]`).getByText(text);
+    await expect(message).toBeVisible();
+    await expect(message).toBeInViewport();
+    await expect(page.locator("[data-testid='memory-live-window']").first()).toBeVisible();
+    await expect(page.getByText(SWITCH_SLICE_TEXT).first()).toBeVisible();
+  });
   expect(await fixtureRequests(page, "held-pages")).toHaveLength(0);
 });
 

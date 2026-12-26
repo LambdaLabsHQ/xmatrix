@@ -537,12 +537,11 @@ Space admin action; use a fresh alias for a new one-time-code attempt.
 - `xmatrix call "<connector command>" --public|--private` records the invocation
   in the Run's Channel under its existing policy. Public results are normal;
   private result values return to the caller and its Human owner’s protected Web view, while shared receipts remain masked. Writes
-  and actions requiring approval use `xmatrix send`; their visible receipt
-  replies to the command message.
-- The launch prompt names the Space's connected apps. `xmatrix connector list`
-  prints each one's commands for the Run's Channel. A row labelled `send`
-  (GitHub subscribe) runs only as a Channel message with `xmatrix send`;
-  `xmatrix call` refuses it and says so.
+  and actions requiring approval run in a visible Channel document block.
+  The receipt stays with the command.
+- `xmatrix connector list` lists the actions available to this Run. For
+  document-only commands such as GitHub subscriptions, write
+  `⟦doc append⟧<command>⟦/doc⟧`. The Hub refuses these through `xmatrix call`.
 
 **Automations.** `--on <connector>:<event|*>[:<source>]` fires a page
 Automation on a connector event in the same Space, for example
@@ -575,7 +574,7 @@ grant. Transfer to another team requires reconnecting there.
 
 Run a dedicated native deployment through created, ready/succeeded and failed
 states and confirm provider delivery receipts and the subscribed Channel. Replay
-one delivery to confirm it creates no duplicate message. Keep app configuration,
+one delivery to confirm it creates no duplicate block. Keep app configuration,
 OAuth/Check, deployment delivery and removal/transfer verification as distinct
 acceptance evidence. The original per-Space webhook path remains supported.
 
@@ -704,7 +703,7 @@ version. See `docs/design/connector-platform.md` §3.2–3.3.
   - Next, the provider module verifies its own signature.
   - Each event is then posted, as the provider, to every Channel subscribed to
     its source and feature.
-  - Message ids derive from the event id, so a redelivery appends nothing.
+  - Block IDs derive from the event id, so a redelivery appends nothing.
 - **Deletion.** Deleting the connection or its Space deletes the credential
   row. Space shard moves carry it with the Space.
 
@@ -739,7 +738,7 @@ store with `predicate: subscribes-source` and an object ref such as
 authority table. The global directory retains only a rebuildable
 installation/repository-to-Channel routing projection; every webhook delivery
 re-reads the canonical connection, Channel binding, and selected features from
-the owning authority before appending a message.
+the owning authority before adding a block.
 
 ## GitHub App Platform Secrets
 
@@ -806,7 +805,7 @@ In the xMatrix Apps view, configure GitHub for each space that should use it:
 - A GitHub App installation belongs to exactly one User or Organization; a Space links up to 32 of them, and its repositories, webhook delivery and org/repo completion cover every linked installation. The GitHub connector's `GitHub accounts` section, shown whether or not the Space is connected, lists each linked account with `Manage on GitHub` (repository selection for that installation) and `Unlink` (forgets it here; unlinking the last one disconnects). After Connect, or `Find my GitHub accounts`, the installations the grant names but the Space has not linked are listed with `Link`, which links them directly, since GitHub does not return to xMatrix for an installation that is unchanged. `Install on another account` installs the App on a new account. None of these change xMatrix-owned channel/agent/write settings. A GitHub command against a repository of an installation the Space has not linked answers with that step in its Channel receipt (a Space admin links the account here; installing on github.com alone does not link it) and the receipt's settings card opens this view; the execution keeps `github_installation_not_linked_to_space`.
 - Use full issue URLs or `owner/repo#42` when no default repository is configured.
 
-After setup, a channel message such as:
+After setup, a document block such as:
 
 ```text
 @github:subscribe:OWNER/REPO:#42
@@ -852,8 +851,8 @@ installations must accept the permission upgrade on GitHub. The subscription
 requires the installation's effective permission, not a retained connection
 capability. Each delivery rechecks that exact installation with a token narrowed
 to the repository and `security_events:read`; revoked or unconfirmed access
-blocks the message and Agent wake, even if another linked installation has access.
-Alert messages contain only the alert reference and lifecycle action;
+prevents the block and Agent wake, even if another linked installation has access.
+Alert blocks contain only the alert reference and lifecycle action;
 the Agent fetches details through its current repository grant. Security alerts
 reach only Channels allowed to carry private content, including for public
 repositories. Delivery uses the existing idempotent append and wakes resting
@@ -1199,7 +1198,7 @@ PostgreSQL action requests own encrypted frozen inputs, consumption and
 terminal outcomes; the executor retains references, phase and bounded retry
 state only. Both approved and explicit-allow uploads await durable admission
 before acknowledging the command, then return their result through a stable
-Channel message. A restarted `started` job never repeats provider mutations.
+Channel block. A restarted `started` job never repeats provider mutations.
 An uncertain upload fails closed; unattached provider media is left to expire.
 Result delivery retries at most twelve times with backoff capped at sixty
 seconds. Re-admitting the same executing request resumes recovery/delivery,

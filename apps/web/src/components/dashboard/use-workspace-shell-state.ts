@@ -19,7 +19,7 @@ import {
 import { createRecentFlowEditSyncPool, prefetchVerifiedOpeningPageEdits } from "./departed-flow-edits";
 import {
   hasOpeningContext, hasOpeningMemory, openingContextStatus, openingEditIds,
-  openingInlineLinkedPageIds, openingTailEdits,
+  openingInlineDiffBaselines, openingInlineLinkedPageIds, openingTailEdits,
 } from "./channel-opening-context";
 import {
   needsHistoryPrefix, startChannelHistoryRead, type ChannelHistoryReadContext,
@@ -33,8 +33,8 @@ import { createFastChannelSwitchStore } from "./fast-channel-switch-stage";
 import { useMachineDaemonLoad } from "./use-machine-daemon-load";
 import {
   advanceOpeningFrameVisit, applyChannelOpenBundleToCaches,
-  prefetchMissingLinkedPageDocuments, prefetchMissingPageEditSnapshots,
-  hydrateMissingWindowLayoutDeps, invalidateChannelOpenBundleSidecars,
+  completeOpeningContextDependencies,
+  hydrateMissingWindowLayoutDeps, invalidateChannelOpenBundleSidecars, isStalePageMessageEditsQuery,
   needsMoreOpeningRows, seedBundledPageEdits, seedEmptyConversationMemory, purgeProvisionalChannelSidecars,
   type PinnedOpeningFrameVisit,
 } from "./channel-open-bundle-cache";
@@ -292,6 +292,32 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     return { channel, spaceMetadata };
   }, [channelsRef, realtimeChannels]);
 
+  const prefetchOpenBundleFollowUps = useCallback((
+    channelId: string,
+    page: Awaited<ReturnType<typeof fetchChannelHistory>>,
+    spaceId: string | null | undefined,
+    accessToken: string,
+    latestContext: ReturnType<typeof openingContextForChannel>,
+    signal?: AbortSignal,
+    continueLane?: () => boolean,
+  ) => {
+    if (!authenticatedUserId || !spaceId || page.messages.length === 0 || historyBook.get(channelId)?.provisional) return;
+    const edits = page.contentRevision !== undefined && page.openBundle?.pageEdits?.spaceId === spaceId
+      ? openingTailEdits(queryClient, authenticatedUserId, channelId, page, latestContext)
+      : undefined;
+    void completeOpeningContextDependencies({
+      queryClient,
+      userId: authenticatedUserId,
+      spaceId,
+      token: accessToken,
+      edits,
+      linkedPageIds: openingInlineLinkedPageIds(queryClient, authenticatedUserId, spaceId, channelId, page, latestContext),
+      getDiffBaselines: () => openingInlineDiffBaselines(queryClient, authenticatedUserId, spaceId, channelId, page, latestContext),
+      signal,
+      continueLane,
+    });
+  }, [authenticatedUserId, historyBook, queryClient]);
+
   const preloadChannelHistory = useCallback((channelId: string, priority: RequestInit["priority"] = "high") => {
     const heldWindow = historyBook.get(channelId);
     const catalogVersion = mergeChannelHighWater(channelId, undefined);
@@ -313,9 +339,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     });
     if (plan.action === "skip" || !token || !authenticatedUserId) return;
     if (plan.action === "warm_from_held" && heldWindow) {
-      if (plan.prefetchMissingEdits && edits) {
-        void prefetchMissingPageEditSnapshots(queryClient, authenticatedUserId, channelSpaceId, token, edits);
-      } else if (plan.prefetchVerifiedEdits && heldWindow.contentRevision !== undefined) {
+      if (!plan.prefetchMissingEdits && plan.prefetchVerifiedEdits && heldWindow.contentRevision !== undefined) {
         prefetchVerifiedOpeningPageEdits({
           client: queryClient, userId: authenticatedUserId, spaceId: channelSpaceId,
           channelId, revision: heldWindow.contentRevision, ids: openingEditIds(heldWindow, openingContext), token,
@@ -326,12 +350,15 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
           userId: authenticatedUserId, token, channelId, messages: heldWindow.messages,
         });
       }
-      const linkedPageIds = openingInlineLinkedPageIds(
-        queryClient, authenticatedUserId, channelSpaceId, channelId, heldWindow, openingContext,
-      );
-      if (linkedPageIds.length > 0) {
-        void prefetchMissingLinkedPageDocuments(queryClient, authenticatedUserId, channelSpaceId, token, linkedPageIds);
-      }
+      void completeOpeningContextDependencies({
+        queryClient,
+        userId: authenticatedUserId,
+        spaceId: channelSpaceId,
+        token,
+        edits: plan.prefetchMissingEdits ? edits : undefined,
+        linkedPageIds: openingInlineLinkedPageIds(queryClient, authenticatedUserId, channelSpaceId, channelId, heldWindow, openingContext),
+        getDiffBaselines: () => openingInlineDiffBaselines(queryClient, authenticatedUserId, channelSpaceId, channelId, heldWindow, openingContext),
+      });
       return;
     }
     const started = historyPreloadRef.current.start(key, async (signal, warmup) => {
@@ -346,37 +373,12 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
         queryClient, userId: authenticatedUserId, spaceId, channelId, token, messages: page.messages,
         channel: latestContext.channel, spaceMetadata: latestContext.spaceMetadata, signal,
       });
-      if (page.messages.length > 0 && spaceId && !historyBook.get(channelId)?.provisional) {
-        const linkedPageIds = openingInlineLinkedPageIds(
-          queryClient, authenticatedUserId, spaceId, channelId, page, latestContext,
-        );
-        if (linkedPageIds.length > 0) {
-          if (selectedChannelIdRef.current === channelId || priority !== "auto") {
-            void prefetchMissingLinkedPageDocuments(queryClient, authenticatedUserId, spaceId, token, linkedPageIds, signal);
-          } else if (!warmup) {
-            void prefetchMissingLinkedPageDocuments(
-              queryClient, authenticatedUserId, spaceId, token, linkedPageIds,
-              signal, () => canPrefetchInBackground() && selectedChannelIdRef.current !== channelId
-                && !historyBook.hasLocalChanges(channelId) && !isCachedHistoryStaleForChannel(page, mergeChannelHighWater(channelId, undefined)),
-            );
-          }
-        }
-      }
-      if (page.messages.length > 0 && spaceId && page.contentRevision !== undefined
-        && page.openBundle?.pageEdits?.spaceId === spaceId && !historyBook.get(channelId)?.provisional) {
-        const tailEdits = openingTailEdits(queryClient, authenticatedUserId, channelId, page, latestContext);
-        if (selectedChannelIdRef.current === channelId || priority !== "auto") {
-          // Foreground /open hit Hub's historical revision cap: start parallel
-          // base fetches immediately so PageEditCard joins them instead of
-          // starting a serial Wave-2 waterfall after React mounts.
-          void prefetchMissingPageEditSnapshots(queryClient, authenticatedUserId, spaceId, token, tailEdits, signal);
-        } else if (!warmup) {
-          void prefetchMissingPageEditSnapshots(
-            queryClient, authenticatedUserId, spaceId, token, tailEdits,
-            signal, () => canPrefetchInBackground() && selectedChannelIdRef.current !== channelId
-              && !historyBook.hasLocalChanges(channelId) && !isCachedHistoryStaleForChannel(page, mergeChannelHighWater(channelId, undefined)),
-          );
-        }
+      const keepBackgroundWarming = () => canPrefetchInBackground() && selectedChannelIdRef.current !== channelId
+        && !historyBook.hasLocalChanges(channelId) && !isCachedHistoryStaleForChannel(page, mergeChannelHighWater(channelId, undefined));
+      if (selectedChannelIdRef.current === channelId || priority !== "auto") {
+        prefetchOpenBundleFollowUps(channelId, page, spaceId, token, latestContext, signal);
+      } else if (!warmup) {
+        prefetchOpenBundleFollowUps(channelId, page, spaceId, token, latestContext, signal, keepBackgroundWarming);
       }
       if (page.messages.length > 0 && selectedChannelIdRef.current !== channelId) {
         prewarmTimelineHandlerRef.current?.(channelId, page.messages);
@@ -390,7 +392,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     ) {
       setSelectedOpeningPreloadTick((tick) => tick + 1);
     }
-  }, [applyFetchedChannelSidecars, realtimeChannels, historyBook, authenticatedUserId, mergeChannelHighWater, historyPreloadKey, openingContextForChannel, queryClient, token]);
+  }, [applyFetchedChannelSidecars, realtimeChannels, historyBook, authenticatedUserId, mergeChannelHighWater, historyPreloadKey, openingContextForChannel, prefetchOpenBundleFollowUps, queryClient, token]);
 
   const authoritativeHistoryHeadRef = useRef<Map<string, number>>(new Map());
   const noteAuthoritativeHistoryHead = useCallback((channelId: string, headSequence: number | undefined) => {
@@ -470,12 +472,8 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
           messages: page.messages, channel: latestContext.channel, spaceMetadata: latestContext.spaceMetadata,
           prepending: scope.isOlderPageQuery && channelSwitchTimingRef.current?.channelId !== channelId, signal,
         });
-        if (!scope.isOlderPageQuery && authenticatedUserId && spaceId && page.messages.length > 0
-          && page.contentRevision !== undefined && page.openBundle?.pageEdits?.spaceId === spaceId) {
-          void prefetchMissingPageEditSnapshots(
-            queryClient, authenticatedUserId, spaceId, accessToken,
-            openingTailEdits(queryClient, authenticatedUserId, channelId, page, latestContext), signal,
-          );
+        if (!scope.isOlderPageQuery) {
+          prefetchOpenBundleFollowUps(channelId, page, spaceId, accessToken, latestContext, signal);
         }
         return page;
       },
@@ -512,7 +510,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       ));
     }
     return page;
-  }, [applyFetchedChannelSidecars, realtimeChannels, authenticatedUserId, historyBook, mergeChannelHighWater, historyPreloadKey, noteAuthoritativeHistoryHead, openingContextForChannel, queryClient]);
+  }, [applyFetchedChannelSidecars, realtimeChannels, authenticatedUserId, historyBook, mergeChannelHighWater, historyPreloadKey, noteAuthoritativeHistoryHead, openingContextForChannel, prefetchOpenBundleFollowUps, queryClient]);
 
   const timelineActiveRef = useRef(true);
   const timelinePinnedToBottomRef = useRef(true);
@@ -950,10 +948,13 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       prevRevision: prevRevision ?? 0, hasNextRevision: typeof contentRevision === "number",
       nextRevision: typeof contentRevision === "number" ? contentRevision : 0,
     });
-    if (plan.invalidateOpenBundle && authenticatedUserId) invalidateChannelOpenBundleSidecars(queryClient, authenticatedUserId, channelId);
+    const staleBelowRevision = typeof contentRevision === "number" ? contentRevision : undefined;
+    if (plan.invalidateOpenBundle && authenticatedUserId) {
+      invalidateChannelOpenBundleSidecars(queryClient, authenticatedUserId, channelId, staleBelowRevision);
+    }
     if (plan.invalidatePageMessageEdits) {
       void queryClient.invalidateQueries({
-        predicate: (query) => Array.isArray(query.queryKey) && query.queryKey.includes("page-message-edits") && query.queryKey.includes(channelId),
+        predicate: (query) => Array.isArray(query.queryKey) && isStalePageMessageEditsQuery(query.queryKey, channelId, staleBelowRevision),
       });
     }
   }, [authenticatedUserId, queryClient]);

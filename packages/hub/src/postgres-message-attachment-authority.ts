@@ -58,9 +58,9 @@ export async function postgresMessageAttachmentAuthorityRequest(
     return postgresAuthorityJson(result);
   } catch (error) {
     if (error instanceof MessageAuthorityError) return postgresControlErrorResponse(error);
-    console.error("PostgreSQL message attachment authority failed", error);
+    console.error("PostgreSQL block attachment authority failed", error);
     return postgresAuthorityJson({
-      error: "Message attachment authority is unavailable",
+      error: "Block attachment authority is unavailable",
       code: "postgres_message_attachment_unavailable",
       retryable: true,
     }, 503);

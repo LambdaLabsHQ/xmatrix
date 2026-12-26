@@ -1,13 +1,16 @@
-# Agent message send recovery
+# Recover an Agent document write
 
-Agent `send` and `channel send` commands use the current daemon Run capability
-to save a private operation before submitting a message. The record contains
-the original message ID, body and uploaded attachment bindings. It does not
+Read the current document with `xmatrix channel doc read <channel-id>`. Check the
+original receipt before retrying a write whose outcome is uncertain.
+
+The compatibility `send` and `channel send` commands use the current daemon Run capability
+to save a private operation before submitting a block. The record contains
+the original block ID, body and uploaded attachment bindings. It does not
 contain the transport token or execution key. If that journal path returns
 `unauthorized` for this Run, the CLI submits the same body with the already
 resolved Agent Run token instead of the launching Human's session.
 
-After a send response is lost, the daemon checks the original Hub receipt.
+After a write response is lost, the daemon checks the original Hub receipt.
 A matching submission fingerprint confirms publication without another append.
 If the Hub reports `not_found`, a transport failure or timeout permits one
 automatic retry using the saved ID and content. An explicit HTTP rejection does
@@ -18,9 +21,9 @@ To recover a saved operation explicitly, run this inside its original live Agent
 Run:
 
 ```sh
-xmatrix send <channel-url-or-id> --recover <message-id>
+xmatrix send <channel-url-or-id> --recover <block-id>
 # Equivalent:
-xmatrix channel send <channel-url-or-id> --recover <message-id>
+xmatrix channel send <channel-url-or-id> --recover <block-id>
 ```
 
 Recovery cannot be combined with a new body, `--final-for`, `--file`, `--attachment`, `--stdin`,
@@ -35,65 +38,67 @@ and current access checks.
 For a read-only check, including when the original Run is no longer active:
 
 ```sh
-xmatrix diagnose <channel-url-or-id> --receipt <message-id> --json
+xmatrix diagnose <channel-url-or-id> --receipt <block-id> --json
 ```
 
 This diagnostic uses the caller's current permissions. Recovery does not switch
 to the launching Human's credentials or reactivate a terminal Run. The current
 receipt API supports exact channel-instance Runs; broader management sends may
-remain unrecoverable through this API. A receipt proves message publication,
-not completion of the requested work or of a workflow triggered by that message.
+remain unrecoverable through this API. A receipt proves block publication,
+not completion of the requested work or of a workflow triggered by that block.
 After recovering an existing receipt, the CLI explicitly leaves workflow
 completion unconfirmed. A local receipt-write failure after a confirmed Hub
-commit does not turn publication into a failed send.
+commit does not turn publication into a failed write.
 
 Deploy the Hub's Agent submission fingerprint support before the new daemon and
 CLI. Older daemons reject the dedicated recovery route; callers do not fall
-back to a new send. Attachment upload interruptions happen before this journal
+back to a second write. Attachment upload interruptions happen before this journal
 and are not recovered by these commands. Recovery after Run termination remains
 separate work.
 
 ## Explicit final replies
 
-For work with a runtime execution reference, publish its final reply with:
+Mark the final document edit with `final`, for example `⟦doc edit:self final⟧Result⟦/doc⟧`.
+When recovering a workflow using the older command interface, the corresponding
+original submission would be
 
 ```sh
 xmatrix send <channel-url-or-id> --final-for <execution-uuid> "Result"
 ```
 
 Codex, Claude and ACP prompts include this reference when the wrapper has a
-message-associated execution. Ordinary progress messages omit `--final-for`.
+block-associated execution. Ordinary progress blocks omit `--final-for`.
 The option requires an authenticated Agent Run and a canonical lowercase UUID;
 the sender never guesses the execution from whichever request is active later.
 
 The daemon stores the final intent with the original operation. Its v2
-submission fingerprint includes the execution UUID; ordinary sends keep their
+submission fingerprint includes the execution UUID; other writes keep their
 v1 encoding. Recovery replays that saved intent, without accepting a new UUID.
 Publish the additive `0051_expand_message_final_reply` migration and compatible
 Hub before updating the CLI/daemon. Older servers reject the new field instead
 of silently treating a requested final reply as ordinary progress.
 
-Message authority commits the intent alongside the message and binds it to the
+The Hub commits the intent alongside the block and binds it to the
 authenticated Profile, Run and Instance. The invocation query confirms final
 publication only after joining a matching authenticated runtime execution.
 A reply may arrive before the execution report; the intent alone cannot create
-an execution or turn a failed result into success. Edits, recalls and deletions
+an execution or turn a failed result into success. Edits and removals
 invalidate its original publication evidence; reactions preserve it. When
 multiple explicit final replies exist for one execution, the latest unchanged,
 visible publication is shown. Missing execution reports remain unconfirmed.
 
-The evidence is a nullable Message-owned column with a bounded partial index;
-it follows existing Message deletion, retention and schema-aware shard movement.
+The evidence is a nullable block-owned column with a bounded partial index;
+it follows existing block deletion, retention and schema-aware shard movement.
 Legacy imports clear the column. Runtime execution evidence still expires after
 30 days, so this is an operational status contract rather than a permanent work
 completion ledger.
 
-## In-message reply recovery
+## Recover from a mention
 
 When an invoking `@` has a terminal execution, a live original Run, and no
 confirmed final reply, the mention details can recover the saved reply. The
 page sends only the Channel, execution binding, a request ID and an optional
-saved message ID. It never reconstructs a body. The Hub rechecks current
+saved block ID. It never reconstructs a body. The Hub rechecks current
 Channel access and that the caller owns the original Run, then issues a
 `recover_reply` Machine command. The original daemon inspects its private send
 journal, checks the Hub receipt first, and only then retries the saved
@@ -110,7 +115,7 @@ original machine cannot recover the reply.
 
 ## Execution observation recovery
 
-Managed wrappers also keep message-associated execution observations in the
+Managed wrappers also keep block-associated execution observations in the
 profile's private `execution-outbox` directory. This is separate from reply
 content and its send journal. Each execution has its own atomic, owner-only
 record; advancing the eight-entry runtime snapshot does not evict pending

@@ -461,6 +461,40 @@ test("extractBundleWindowTargets filtering/caps, finishChannelOpenBundle single-
   assert.equal(bundle?.pageDocuments?.["pg-handbook"]?.headRevision, 430);
   assert.equal(bundle?.pageSummaries?.["pg-handbook"]?.sections?.status, "Status");
 
+  // Counterexample: a section-scoped edit page link outside the 40-message pageEdits tail
+  // and outside memoryCursorTrail must still request head-1 in trailEditedPageIds so
+  // MemoryLiveBlockWindow never stalls Frame 0 on a post-mount diff-baseline read.
+  const editLinkCalls = [];
+  const makeLink = (linkId, pageId, blockId, source) => ({
+    linkId, spaceId: "sp-1", pageId, blockId, conversationId: "ch-older-edit-link", source,
+    firstSeenAt: "2026-12-15T00:00:00.000Z", lastSeenAt: "2026-12-15T00:00:00.000Z",
+  });
+  await finishChannelOpenBundle({}, {
+    channelId: "ch-older-edit-link", actorUserId: "u1", historyContentRevision: 4,
+    historyMessages: [{ messageId: "m-user", from: { kind: "user", identityId: "user:u1", label: "Daniel" }, body: "Follow up" }],
+    parallelReads: {
+      route: Promise.resolve({ placement: ACTIVE_PLACEMENT, fromCache: true }), regionOnly: false,
+      evaluationTraces: Promise.resolve([]), pendingCrossSpaceReads: Promise.resolve([]), connectorActionRequests: Promise.resolve([]),
+      memoryContext: Promise.resolve({
+        entries: [],
+        links: [
+          makeLink("lnk-sec-edit", "pg-sec-edit", "status", "edit"),
+          makeLink("lnk-whole-edit", "pg-whole-edit", "", "edit"),
+          makeLink("lnk-sec-read", "pg-sec-read", "status", "read"),
+        ],
+      }),
+    },
+  }, {
+    pageRepo: {
+      readOpenBundleEditsAndPages: async (args) => {
+        editLinkCalls.push(args);
+        return { pageDocuments: {}, pageRevisions: {}, summaries: [], pageEdits: undefined };
+      },
+    },
+  });
+  assert.equal(editLinkCalls.length, 1);
+  assert.deepEqual(editLinkCalls[0].trailEditedPageIds, ["pg-sec-edit"]);
+
   // Parallel memoryContextWallMs across history overlap
   for (const [memoryMs, historyMs, expectedMs] of [[100, 180, 100], [180, 100, 180], [100, 100, 100]]) {
     const clock = createControlledClock();
@@ -714,4 +748,59 @@ test("openBundle skips space live-source page refs, strips read-only section Pag
     edits: [],
   });
   assert.deepEqual(pureConnectorBundle?.agentLaunches?.sourceMessageIds, ["m-user-conn", "m-agent-conn"]);
+
+  // Counterexample (SSOT parity with Web openingInlineLinkedPageIds):
+  // When >12 links exist and read/reference/jev/resolved-quote links precede edit/manual links,
+  // and a reading cursor-trail entry has a blockId, Hub must NOT let read-only trails or
+  // non-inline links starve edit/manual/editing-trail pages out of `linkedCandidates`/`trailBlockPageIds`.
+  const parityCalls = [];
+  const baseTs = "2026-12-26T00:00:00.000Z";
+  const noiseLinks = Array.from({ length: 12 }, (_, idx) => ({
+    linkId: `lnk-noise-${idx}`,
+    conversationId: "ch-parity",
+    pageId: `pg-noise-${idx}`,
+    blockId: idx % 2 === 0 ? "sec-1" : "",
+    source: idx < 4 ? "read" : idx < 8 ? "reference" : idx < 10 ? "jev" : "read",
+    createdAt: baseTs,
+    lastSeenAt: baseTs,
+    ...(idx >= 10 ? { anchor: { quote: "old quote", from: 0, to: 9 }, resolvedAt: baseTs } : {}),
+  }));
+  await finishChannelOpenBundle({}, {
+    channelId: "ch-parity",
+    actorUserId: "u1",
+    historyContentRevision: 9,
+    historyMessages: [{ messageId: "m-1", from: { kind: "user", identityId: "user:u1" }, body: "check parity" }],
+    parallelReads: {
+      route: Promise.resolve({ placement: ACTIVE_PLACEMENT, fromCache: true }),
+      regionOnly: false,
+      evaluationTraces: Promise.resolve([]),
+      pendingCrossSpaceReads: Promise.resolve([]),
+      connectorActionRequests: Promise.resolve([]),
+      memoryContext: Promise.resolve({
+        entries: [
+          { eventId: "ev-r", conversationId: "ch-parity", pageId: "pg-read-trail", pageTitle: "ReadTrail", headRevision: 2, blockId: "sec-r", actorKind: "agent", actorId: "agent:a1", actorName: "a1", verb: "reading", scope: "section", revision: 2, baseRevision: null, charOffset: null, charEnd: null, focusText: null, createdAt: baseTs },
+          { eventId: "ev-e", conversationId: "ch-parity", pageId: "pg-edit-trail", pageTitle: "EditTrail", headRevision: 3, blockId: "sec-e", actorKind: "agent", actorId: "agent:a1", actorName: "a1", verb: "editing", scope: "section", revision: 3, baseRevision: 2, charOffset: null, charEnd: null, focusText: null, createdAt: baseTs },
+        ],
+        links: [
+          ...noiseLinks,
+          { linkId: "lnk-edit", conversationId: "ch-parity", pageId: "pg-edit-link", blockId: "sec-edit", source: "edit", createdAt: baseTs, lastSeenAt: baseTs },
+          { linkId: "lnk-manual", conversationId: "ch-parity", pageId: "pg-manual-link", blockId: "sec-manual", source: "manual", createdAt: baseTs, lastSeenAt: baseTs },
+        ],
+      }),
+    },
+  }, {
+    pageRepo: {
+      readOpenBundleEditsAndPages: async (args) => {
+        parityCalls.push(args);
+        return { pageDocuments: {}, pageRevisions: {}, summaries: [] };
+      },
+    },
+  });
+  assert.equal(parityCalls.length, 1);
+  assert.deepEqual(parityCalls[0].linkedCandidates, [
+    { pageId: "pg-edit-link", alwaysInclude: true },
+    { pageId: "pg-manual-link", alwaysInclude: true },
+  ]);
+  assert.deepEqual(parityCalls[0].trailBlockPageIds, ["pg-edit-trail"]);
+  assert.deepEqual(parityCalls[0].trailEditedPageIds.sort(), ["pg-edit-link", "pg-edit-trail"]);
 });

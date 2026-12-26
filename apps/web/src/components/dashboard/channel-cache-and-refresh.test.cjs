@@ -2,7 +2,7 @@
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { QueryClient } = require("@tanstack/react-query");
+const { QueryClient, QueryObserver } = require("@tanstack/react-query");
 const { installTypeScriptRequire } = require("./typescript-require.cjs");
 const { createTestClock, flushMicrotasks } = require("./test-fixtures.cjs");
 
@@ -11,6 +11,7 @@ installTypeScriptRequire();
 const { decideChannelFrame } = require("@xmatrix/core-mbt");
 const { XMatrixApiError } = require("../../lib/query/api-client.ts");
 const { flowLayoutRetention } = require("../../lib/query/flow-layout-retention.ts");
+const { xmatrixQueryKeys } = require("../../lib/query/query-keys.ts");
 const { pageReferenceSummaryQueryKey } = require("../../lib/pages/page-document-query.ts");
 const { privateConnectorResultQueryKey } = require("../../lib/private-connector-result.ts");
 const { pageApi } = require("../../lib/pages/page-client.ts");
@@ -25,12 +26,14 @@ const {
   canApplyChannelOpenBundleSidecars,
   channelEvaluationTracesQueryKey,
   channelOutlineQueryKey,
+  completeOpeningContextDependencies,
   hasBundledAgentLaunches,
   hasMissingWindowLayoutDeps,
   hasVerifiedOpeningPageEdits,
   hydrateMissingWindowLayoutDeps,
   invalidateChannelOpenBundleSidecars,
   needsMoreOpeningRows,
+  prefetchMissingInlineDiffBaselines,
   prefetchMissingLinkedPageDocuments,
   prefetchMissingPageEditSnapshots,
   purgeProvisionalChannelSidecars,
@@ -49,7 +52,9 @@ const {
   hasOpeningMemory,
   openingContextStatus,
   openingEditIds,
+  openingInlineDiffBaselines,
   openingInlineLinkedPageIds,
+  openingTailEdits,
 } = require("./channel-opening-context.ts");
 const { pageReferenceSnapshot } = require("./page-reference-snapshot.ts");
 const {
@@ -1055,4 +1060,394 @@ test("openingContextStatus requires current page-document for edit/manual/quote 
   // Once the fresh headRevision=2 document arrives, context is "ready" again without fetching readPageId.
   assert.deepEqual(fetchedIds, [editPageId]);
   assert.equal(openingContextStatus(qc, userId, spaceId, channelId, held), "ready");
+});
+
+test("openingContextStatus requires inline MemoryLiveBlockWindow diff baselines and editing cursor-trail docs", async () => {
+  const userId = "user-inline-diff-ctx";
+  const spaceId = "space-inline-diff-ctx";
+  const channelId = "ch-inline-diff-ctx";
+  const editPageId = "44444444-4444-4444-8444-444444444444";
+  const trailEditPageId = "55555555-5555-4555-8555-555555555555";
+  const wholePageId = "66666666-6666-4666-8666-666666666666";
+  const readingTrailPageId = "77777777-7777-4777-8777-777777777777";
+  const nowIso = "2026-12-26T09:46:39Z";
+  const messages = [{
+    messageId: "m-inline-diff-1",
+    channelId,
+    sequence: 1,
+    body: "Updated the section in Memory.",
+    from: { kind: "user", identityId: "user:u1", label: "Daniel" },
+    sentAt: nowIso,
+  }];
+  const held = { messages, contentRevision: 9, historyHeadSequence: 1, hasOlderMessages: false };
+  const editDocV3 = { pageId: editPageId, title: "Spec", body: "# Spec\n\n## Status\nv3", headRevision: 3 };
+  const editDocV2 = { pageId: editPageId, title: "Spec", body: "# Spec\n\n## Status\nv2", headRevision: 3 };
+  const trailDocV2 = { pageId: trailEditPageId, title: "Trail", body: "# Trail\n\n## Notes\nv2", headRevision: 2 };
+  const trailDocV1 = { pageId: trailEditPageId, title: "Trail", body: "# Trail\n\n## Notes\nv1", headRevision: 2 };
+  const wholeDocV2 = { pageId: wholePageId, title: "Whole", body: "# Whole\nv2", headRevision: 2 };
+
+  const qc = new QueryClient();
+  // Bundle has current head docs for editPageId (r3) and wholePageId (r2), but omits
+  // editPageId:r2 (diff baseline for MemoryLiveBlockWindow) and omits trailEditPageId doc + r1.
+  // readingTrailPageId is a read-only trail entry and must never block Frame 0.
+  applyChannelOpenBundleToCaches(qc, userId, {
+    channelId,
+    spaceId,
+    linkedPages: [
+      { linkId: "l-sec-edit", conversationId: channelId, pageId: editPageId, blockId: "status", source: "edit", createdAt: nowIso, lastSeenAt: nowIso },
+      { linkId: "l-whole-edit", conversationId: channelId, pageId: wholePageId, blockId: "", source: "edit", createdAt: nowIso, lastSeenAt: nowIso },
+    ],
+    memoryCursorTrail: [
+      { eventId: "ev-edit", conversationId: channelId, pageId: trailEditPageId, pageTitle: "Trail", blockId: "notes", verb: "editing", scope: "section", actorKind: "agent", actorId: "a1", actorName: "codex", createdAt: nowIso },
+      { eventId: "ev-read", conversationId: channelId, pageId: readingTrailPageId, pageTitle: "ReadOnly", blockId: "notes", verb: "reading", scope: "section", actorKind: "agent", actorId: "a1", actorName: "codex", createdAt: nowIso },
+    ],
+    pageSummaries: {
+      [editPageId]: { pageId: editPageId, title: "Spec", headRevision: 3, sections: { status: "Status" } },
+      [wholePageId]: { pageId: wholePageId, title: "Whole", headRevision: 2 },
+    },
+    pageDocuments: { [editPageId]: editDocV3, [wholePageId]: wholeDocV2 },
+    pageEdits: { spaceId, messageIds: [], edits: [] },
+  }, 9);
+
+  // Counterexample 1: missing editing cursor-trail page document and missing r2 diff baseline
+  // must report "missing" (never false "ready" that stalls Frame 0 at stage="frame").
+  assert.deepEqual(openingInlineLinkedPageIds(qc, userId, spaceId, channelId, held), [editPageId, wholePageId, trailEditPageId]);
+  assert.equal(openingContextStatus(qc, userId, spaceId, channelId, held), "missing");
+
+  const reads = [];
+  const origRead = pageApi.read;
+  const resolvers = new Map();
+  pageApi.read = (_spaceId, requestedPageId, _token, revision) => {
+    const key = `${requestedPageId}:${revision ?? "head"}`;
+    reads.push(key);
+    return new Promise((resolve) => { resolvers.set(key, resolve); });
+  };
+  try {
+    // Step 1: prefetch missing trail editing document; still missing diff baselines after doc lands.
+    const docFetch = prefetchMissingLinkedPageDocuments(qc, userId, spaceId, "tok", openingInlineLinkedPageIds(qc, userId, spaceId, channelId, held));
+    resolvers.get(`${trailEditPageId}:head`)({ page: trailDocV2 });
+    await docFetch;
+    assert.deepEqual(reads, [`${trailEditPageId}:head`]);
+
+    // Now both editPageId (r3 -> baseline r2) and trailEditPageId (r2 -> baseline r1) need baselines,
+    // while wholePageId (blockId: "") and readingTrailPageId do NOT.
+    const baselines = openingInlineDiffBaselines(qc, userId, spaceId, channelId, held);
+    assert.deepEqual(baselines, [
+      { pageId: editPageId, revision: 2 },
+      { pageId: trailEditPageId, revision: 1 },
+    ]);
+    assert.equal(openingContextStatus(qc, userId, spaceId, channelId, held), "missing");
+
+    // Step 2: prefetch baselines -> "pending" while in flight -> "ready" when settled, with flowLayoutRetention.
+    const baseFetch = prefetchMissingInlineDiffBaselines(qc, userId, spaceId, "tok", baselines);
+    assert.equal(openingContextStatus(qc, userId, spaceId, channelId, held), "pending");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    resolvers.get(`${editPageId}:2`)({ page: editDocV2 });
+    resolvers.get(`${trailEditPageId}:1`)({ page: trailDocV1 });
+    await baseFetch;
+    assert.equal(openingContextStatus(qc, userId, spaceId, channelId, held), "ready");
+    assert.deepEqual(reads, [`${trailEditPageId}:head`, `${editPageId}:2`, `${trailEditPageId}:1`]);
+    // Fetching a diff baseline must also seed page-document-revision so PageEditCard reuses it without a duplicate read.
+    assert.equal(qc.getQueryData(xmatrixQueryKeys.domain({ userId }, "page-document-revision", [spaceId, editPageId, 2]))?.body, editDocV2.body);
+    assert.equal(qc.getQueryData(xmatrixQueryKeys.domain({ userId }, "page-document-revision", [spaceId, trailEditPageId, 1]))?.body, trailDocV1.body);
+
+    // Counterexample 3: if page-document-revision is already in flight (via prefetchMissingPageEditSnapshots),
+    // prefetchMissingInlineDiffBaselines must NOT fire a duplicate ?revision=N request.
+    const editSnapKey = xmatrixQueryKeys.domain({ userId }, "page-document-revision", [spaceId, editPageId, 2]);
+    qc.removeQueries({ queryKey: editSnapKey, exact: true });
+    qc.removeQueries({ queryKey: xmatrixQueryKeys.domain({ userId }, "page-document-revision-body", [spaceId, editPageId, 2]), exact: true });
+    const readsBefore = reads.length;
+    const editSnapPromise = prefetchMissingPageEditSnapshots(qc, userId, spaceId, "tok", [
+      { messageId: "m-inline-diff-1", pageId: editPageId, title: "Spec", revisions: [{ revision: 3, basedOnRevision: 2 }] },
+    ]);
+    assert.equal(reads.length, readsBefore + 1);
+    await prefetchMissingInlineDiffBaselines(qc, userId, spaceId, "tok", [{ pageId: editPageId, revision: 2 }]);
+    assert.equal(reads.length, readsBefore + 1);
+    resolvers.get(`${editPageId}:2`)({ page: editDocV2 });
+    await editSnapPromise;
+    assert.equal(openingContextStatus(qc, userId, spaceId, channelId, held), "ready");
+  } finally {
+    pageApi.read = origRead;
+    qc.clear();
+  }
+});
+
+test("invalidateChannelOpenBundleSidecars and purgeStaleChannelPageEdits preserve sidecars at or above staleBelowRevision", () => {
+  const userId = "user-rev-sidecar-preserve";
+  const spaceId = "space-rev-sidecar-preserve";
+  const channelId = "ch-rev-sidecar-preserve";
+  const pageId = "88888888-8888-4888-8888-888888888888";
+  const qc = new QueryClient();
+  const edit = {
+    messageId: "m1",
+    pageId,
+    title: "Spec",
+    revisions: [{ revision: 2, basedOnRevision: 1 }],
+  };
+
+  applyChannelOpenBundleToCaches(qc, userId, {
+    channelId,
+    spaceId,
+    linkedPages: [],
+    memoryCursorTrail: [],
+    pageEdits: { spaceId, messageIds: ["m1"], edits: [edit] },
+    agentLaunches: { sourceMessageIds: ["m1"], page: { launches: [], nextCursor: null } },
+  }, 11);
+  qc.setQueryData(pageEditsScopeKey(userId, channelId), { revision: 11, messageIds: ["m1"] });
+  qc.setQueryData(pageEditsQueryKey(userId, channelId, 10, ["m1"]), { contentRevision: 10, edits: [] });
+  qc.setQueryData(pageEditsQueryKey(userId, channelId, 11, ["m1"]), { contentRevision: 11, edits: [edit] });
+  qc.setQueryData(pageEditsQueryKey(userId, channelId, undefined, ["m1"]), { contentRevision: null, edits: [] });
+
+  // Advancing historyBook from rev 10 -> rev 11 after /open already seeded rev 11 sidecars must
+  // NOT destroy the freshly-seeded rev 11 bundledPageEdits, bundledLaunches, or pageEditsScope.
+  invalidateChannelOpenBundleSidecars(qc, userId, channelId, 11);
+  assert.equal(hasBundledAgentLaunches(qc, userId, channelId), true);
+  assert.equal(readBundledPageEdits(qc, userId, channelId, ["m1"], 11)?.edits.length, 1);
+  assert.deepEqual(qc.getQueryData(pageEditsScopeKey(userId, channelId)), { revision: 11, messageIds: ["m1"] });
+
+  // Revision-bounded stale purge keeps rev 11 while removing rev 10 and unversioned entries.
+  purgeStaleChannelPageEdits(qc, userId, channelId, 11);
+  assert.equal(hasBundledAgentLaunches(qc, userId, channelId), true);
+  assert.equal(readBundledPageEdits(qc, userId, channelId, ["m1"], 11)?.edits.length, 1);
+  assert.equal(qc.getQueryData(pageEditsQueryKey(userId, channelId, 10, ["m1"])), undefined);
+  assert.equal(qc.getQueryData(pageEditsQueryKey(userId, channelId, undefined, ["m1"])), undefined);
+  assert.equal(qc.getQueryData(pageEditsQueryKey(userId, channelId, 11, ["m1"]))?.edits.length, 1);
+
+  // Advancing to rev 12 removes all rev 11 sidecars and queries.
+  purgeStaleChannelPageEdits(qc, userId, channelId, 12);
+  assert.equal(hasBundledAgentLaunches(qc, userId, channelId), false);
+  assert.equal(readBundledPageEdits(qc, userId, channelId, ["m1"], 11), undefined);
+  assert.equal(qc.getQueryData(pageEditsScopeKey(userId, channelId)), undefined);
+  assert.equal(qc.getQueryData(pageEditsQueryKey(userId, channelId, 11, ["m1"])), undefined);
+
+  // Unbounded invalidation (no revision) continues to fail closed and clear everything.
+  applyChannelOpenBundleToCaches(qc, userId, {
+    channelId,
+    spaceId,
+    pageEdits: { spaceId, messageIds: ["m1"], edits: [edit] },
+    agentLaunches: { sourceMessageIds: ["m1"], page: { launches: [], nextCursor: null } },
+  }, 12);
+  invalidateChannelOpenBundleSidecars(qc, userId, channelId);
+  assert.equal(hasBundledAgentLaunches(qc, userId, channelId), false);
+  assert.equal(readBundledPageEdits(qc, userId, channelId, ["m1"], 12), undefined);
+  qc.clear();
+});
+
+test("openingContextStatus reports pending while page-message-edits is in flight for held revision", async () => {
+  const userId = "user-pending-edits-ctx";
+  const spaceId = "space-pending-edits-ctx";
+  const channelId = "ch-pending-edits-ctx";
+  const manualPageId = "99999999-9999-4999-8999-999999999999";
+  const nowIso = "2026-12-26T10:04:47Z";
+  const held = {
+    messages: [{
+      messageId: "m-agent-1",
+      channelId,
+      sequence: 1,
+      body: "Agent reply.",
+      from: { kind: "agent", identityId: "agent:codex", label: "codex" },
+      sentAt: nowIso,
+    }],
+    contentRevision: 9,
+    historyHeadSequence: 1,
+    hasOlderMessages: false,
+  };
+  const qc = new QueryClient();
+  seedEmptyConversationMemory(qc, userId, spaceId, channelId);
+
+  // Before page-message-edits starts, openingContextStatus is "missing".
+  assert.equal(openingContextStatus(qc, userId, spaceId, channelId, held), "missing");
+
+  const key = pageEditsQueryKey(userId, channelId, 9, ["m-agent-1"]);
+  let resolveEdits;
+  const fetchPromise = qc.prefetchQuery({
+    queryKey: key,
+    queryFn: () => new Promise((resolve) => { resolveEdits = resolve; }),
+  });
+  assert.equal(openingContextStatus(qc, userId, spaceId, channelId, held), "pending");
+
+  // If an inline linked page doc is also missing and NOT fetching, stay "missing" rather than "pending".
+  qc.setQueryData(xmatrixQueryKeys.domain({ userId }, "conversation-page-links", [spaceId, channelId]), [
+    { linkId: "l-manual", conversationId: channelId, pageId: manualPageId, blockId: "", source: "manual", createdAt: nowIso, lastSeenAt: nowIso },
+  ]);
+  assert.equal(openingContextStatus(qc, userId, spaceId, channelId, held), "missing");
+
+  // Once the linked page doc is present, pending page-message-edits reports "pending", then "ready" on settlement.
+  qc.setQueryData(xmatrixQueryKeys.domain({ userId }, "page-document", [spaceId, manualPageId]), {
+    pageId: manualPageId, title: "Manual", body: "# Manual", headRevision: 1,
+  });
+  assert.equal(openingContextStatus(qc, userId, spaceId, channelId, held), "pending");
+
+  resolveEdits({ contentRevision: 9, edits: [] });
+  await fetchPromise;
+  assert.equal(openingContextStatus(qc, userId, spaceId, channelId, held), "ready");
+  qc.clear();
+});
+
+function holdPageRead(t, page) {
+  const started = Promise.withResolvers();
+  const gate = Promise.withResolvers();
+  const read = t.mock.method(pageApi, "read", async (_space, _page, _token, _revision, signal) => {
+    started.resolve(signal);
+    await gate.promise;
+    signal.throwIfAborted();
+    return { page };
+  });
+  return { started: started.promise, release: gate.resolve, read };
+}
+
+test("inline baselines and edit cards share the same pending revision in either order", async (t) => {
+  const { pageRecentDiffBaselinePrefetchOptions } = require("../pages/page-recent-changes.tsx");
+  const pageId = "overlapping-diff";
+  const userId = "reader";
+  const spaceId = "sp-1";
+  const docKey = (revision) => xmatrixQueryKeys.domain({ userId }, "page-document-revision", [spaceId, pageId, revision]);
+  for (const first of ["sidebar", "card", "inline"]) {
+    await t.test(first + " starts the read", async (t) => {
+      const qc = makeClient();
+      t.after(() => qc.clear());
+      const base = makeDoc(pageId, 3, "Earlier text", { revision: 2 });
+      qc.setQueryData(docKey(3), makeDoc(pageId, 3));
+      const { started, release, read } = holdPageRead(t, base);
+      const options = pageRecentDiffBaselinePrefetchOptions(userId, spaceId, pageId, "tok", 2);
+      const card = () => prefetchMissingPageEditSnapshots(qc, userId, spaceId, "tok", [makeEdit("edit", pageId, 2, 3)]);
+      const inline = () => qc.fetchQuery(options);
+      const lane = new AbortController();
+      const sidebar = () => prefetchMissingInlineDiffBaselines(qc, userId, spaceId, "tok", [{ pageId, revision: 2 }], lane.signal);
+      const pending = { sidebar, card, inline }[first]();
+      await started;
+      const joined = first === "card" ? inline() : card();
+      const visible = first === "sidebar" ? inline() : undefined;
+      await new Promise(resolve => setImmediate(resolve));
+      // Leaving the warming lane cannot cancel a read now needed by the card.
+      if (first === "sidebar") lane.abort();
+      release();
+      await Promise.all([pending, joined, visible]);
+      assert.deepEqual(read.mock.calls.map(call => call.arguments[3]), [2]);
+      assert.equal(qc.getQueryData(options.queryKey), base.body);
+      assert.deepEqual(qc.getQueryData(docKey(2)), base);
+    });
+  }
+});
+
+for (const cancel of ["last card unmount", "explicit revision cancellation"]) {
+  test(`an inline diff settles after ${cancel}`, async (t) => {
+    const { pageRevisionQuery, pageRecentDiffBaselinePrefetchOptions } = require("../../lib/pages/page-revision-query.ts");
+    const client = makeClient();
+    t.after(() => client.clear());
+    const args = ["reader", "sp-1", "shared", "tok", 2];
+    const base = makeDoc("shared", 3, "Earlier text", { revision: 2 });
+    const { started, release, read } = holdPageRead(t, base);
+    const body = pageRecentDiffBaselinePrefetchOptions(...args);
+    const pending = client.fetchQuery(body);
+    const signal = await started;
+    const revision = pageRevisionQuery(...args);
+    if (cancel === "last card unmount") {
+      // A virtualized row can mount and scroll away while the diff stays visible.
+      const leave = new QueryObserver(client, revision).subscribe(() => {});
+      leave();
+      release();
+      assert.equal(await pending, base.body);
+      assert.deepEqual(client.getQueryData(revision.queryKey), base);
+    } else {
+      const rejected = assert.rejects(pending);
+      await client.cancelQueries({ queryKey: revision.queryKey });
+      release();
+      await rejected;
+      assert.equal(signal.aborted, true);
+      assert.equal(client.getQueryData(body.queryKey), undefined);
+    }
+    assert.equal(client.getQueryState(body.queryKey).fetchStatus, "idle");
+    assert.equal(read.mock.callCount(), 1);
+    assert.equal(client.getQueryCache().find({ queryKey: revision.queryKey }).getObserversCount(), 0);
+  });
+}
+
+test("leaving the sidebar stops the next linked page without aborting a visible page", async (t) => {
+  const { currentPageDocumentQuery } = require("../../lib/pages/page-document-query.ts");
+  const client = makeClient();
+  t.after(() => client.clear());
+  const lane = new AbortController();
+  const doc = makeDoc("visible", 2);
+  const { started, release, read } = holdPageRead(t, doc);
+  const warming = prefetchMissingLinkedPageDocuments(
+    client, "reader", "sp-1", "tok", ["visible", "next"], lane.signal, () => true,
+  );
+  await started;
+  const query = currentPageDocumentQuery({ userId: "reader" }, "sp-1", "visible", "tok");
+  const page = new QueryObserver(client, query);
+  t.after(page.subscribe(() => {}));
+  lane.abort();
+  release();
+  await warming;
+  assert.deepEqual(page.getCurrentResult().data, doc);
+  assert.deepEqual(read.mock.calls.map(call => call.arguments[1]), ["visible"]);
+});
+
+test("protocol SSOT parity: >12 links rank edit/manual above read/resolved noise and completeOpeningContextDependencies deduplicates shared revisions", async (t) => {
+  const client = makeClient();
+  t.after(() => client.clear());
+  const userId = "u-ssot";
+  const spaceId = "sp-1";
+  const channelId = "ch-ssot";
+  const ts = "2026-12-26T00:00:00.000Z";
+  const noiseLinks = Array.from({ length: 12 }, (_, idx) => ({
+    linkId: `lnk-noise-${idx}`,
+    conversationId: channelId,
+    pageId: `pg-noise-${idx}`,
+    blockId: idx % 2 === 0 ? "sec-1" : "",
+    source: idx < 6 ? "read" : idx < 10 ? "reference" : "read",
+    createdAt: ts,
+    lastSeenAt: ts,
+    ...(idx >= 10 ? { anchor: { quote: "resolved", from: 0, to: 8 }, resolvedAt: ts } : {}),
+  }));
+  const editPageId = "pg-edit-ssot";
+  const manualPageId = "pg-manual-ssot";
+  applyChannelOpenBundleToCaches(client, userId, {
+    channelId,
+    spaceId,
+    memoryCursorTrail: [],
+    linkedPages: [
+      ...noiseLinks,
+      { linkId: "lnk-edit", conversationId: channelId, pageId: editPageId, blockId: "sec-e", source: "edit", createdAt: ts, lastSeenAt: ts },
+      { linkId: "lnk-manual", conversationId: channelId, pageId: manualPageId, blockId: "", source: "manual", createdAt: ts, lastSeenAt: ts },
+    ],
+    pageEdits: {
+      spaceId,
+      messageIds: ["m-agent"],
+      edits: [{ messageId: "m-agent", pageId: editPageId, title: "Edited", revisions: [{ revision: 3, basedOnRevision: 2 }] }],
+    },
+    pageDocuments: {
+      [editPageId]: makeDoc(editPageId, 3),
+    },
+  }, 5);
+  const held = {
+    messages: [{ id: "m-agent", messageId: "m-agent", sequence: 1, from: { kind: "agent", label: "a" }, body: "updated" }],
+    contentRevision: 5,
+    hasOlderMessages: false,
+  };
+  assert.deepEqual(openingInlineLinkedPageIds(client, userId, spaceId, channelId, held), [editPageId, manualPageId]);
+  assert.equal(openingContextStatus(client, userId, spaceId, channelId, held), "missing");
+
+  const read = t.mock.method(pageApi, "read", async (_sp, pageId, _tok, revision) => ({
+    page: makeDoc(pageId, revision ?? 2),
+  }));
+  await completeOpeningContextDependencies({
+    queryClient: client,
+    userId,
+    spaceId,
+    token: "tok",
+    edits: openingTailEdits(client, userId, channelId, held),
+    linkedPageIds: openingInlineLinkedPageIds(client, userId, spaceId, channelId, held),
+    getDiffBaselines: () => openingInlineDiffBaselines(client, userId, spaceId, channelId, held),
+  });
+  assert.equal(openingContextStatus(client, userId, spaceId, channelId, held), "ready");
+  // Revision 2 of editPageId is shared by both PageEditCard and MemoryLiveBlockWindow auto-diff: must fetch ONCE.
+  const rev2Calls = read.mock.calls.filter((c) => c.arguments[1] === editPageId && c.arguments[3] === 2);
+  assert.equal(rev2Calls.length, 1);
+  // Manual page fetched once; none of the 12 read/reference/resolved links fetched.
+  assert.deepEqual(
+    read.mock.calls.map((c) => `${c.arguments[1]}@${c.arguments[3] ?? "head"}`).sort(),
+    [`${editPageId}@2`, `${manualPageId}@head`],
+  );
 });

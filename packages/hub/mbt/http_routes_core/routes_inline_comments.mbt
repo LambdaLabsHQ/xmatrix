@@ -25,7 +25,7 @@ pub fn plan_inline_message_precheck(
     }
   }
   if has_principal && !has_instance_id {
-    return plan_err(403, "Agent message requires its exact live Instance identity")
+    return plan_err(403, "Agent write requires its exact live Instance identity")
   }
   plan_ok("{}")
 }

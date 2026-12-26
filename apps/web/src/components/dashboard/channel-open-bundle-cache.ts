@@ -15,7 +15,7 @@ import {
   cobcPlanReadBundledPageEdits,
   cobcShouldRecordSidecarRevision,
 } from "#mbt/cache_history_models";
-import { coldStartOpenBundleAdmission } from "@xmatrix/core-mbt";
+import { coldStartOpenBundleAdmission, openingSharedReadContinue } from "@xmatrix/core-mbt";
 import {
   initialPageEditsFromWiderScope,
   pageEditsQueryKey,
@@ -24,12 +24,20 @@ import {
 } from "./page-message-edits-hold";
 import { flowLayoutRetention } from "@/lib/query/flow-layout-retention";
 import { pageReferenceSnapshot } from "./page-reference-snapshot";
-import { currentPageDocumentQuery, olderPageHead, pageReferenceSummaryQueryKey } from "@/lib/pages/page-document-query";
+import {
+  currentPageDocumentQuery,
+  olderPageHead,
+  pageReferenceSummaryQueryKey,
+  pageRevisionBodyQueryKey,
+} from "@/lib/pages/page-document-query";
+import { pageRecentDiffBaselinePrefetchOptions, pageRevisionQuery } from "@/lib/pages/page-revision-query";
 import type { PersistedChannelOpenBundle } from "@/lib/relay-v2/product-tail-cache";
 import type { QueryClient } from "@tanstack/react-query";
 import {
+  deriveOpeningInlineMemoryRequirements,
   isLiveOverviewTimeline,
   isSpaceLiveSourceMetadata,
+  MAX_CONVERSATION_LINKED_PAGES,
   MAX_FOLD_EXPANDED_HISTORY_LIMIT,
   messageReferenceSpans,
   pageEditRevisionNumbers,
@@ -45,7 +53,7 @@ import {
   type PageMessageEdit,
 } from "@xmatrix/protocol";
 import { openingTailRowTarget } from "./mobile-dock-policy";
-import { pageApi, type PageDocument } from "@/lib/pages/page-client";
+import type { PageDocument } from "@/lib/pages/page-client";
 import {
   hasMissingPrivateConnectorResults,
   prefetchChannelPrivateConnectorResults,
@@ -684,6 +692,33 @@ export function hasVerifiedOpeningPageEdits(...args: Parameters<typeof verifiedO
 const MAX_PREFETCHED_EDIT_REVISIONS = 12;
 
 /**
+ * Runs a list of shared-read prefetch items either in parallel (foreground/explicit
+ * callers) or sequentially under a speculative background lane (`continueLane`),
+ * delegating stop/continue admission to the Z3-proved `openingSharedReadContinue`.
+ */
+async function runOpeningPrefetchItems<T>(
+  items: readonly T[],
+  runItem: (item: T) => Promise<unknown>,
+  signal?: AbortSignal,
+  continueLane?: () => boolean,
+): Promise<void> {
+  if (items.length === 0) return;
+  if (!continueLane) {
+    await Promise.all(items.map(runItem));
+    return;
+  }
+  for (const item of items) {
+    const policy = openingSharedReadContinue({
+      laneAborted: Boolean(signal?.aborted),
+      continueLane: continueLane(),
+      activeReaders: 1,
+    });
+    if (!policy.startNextInLane) return;
+    await runItem(item);
+  }
+}
+
+/**
  * Background-prefetches immutable historical PageDocument snapshots referenced by newly
  * verified `PageMessageEdit`s so switching back to a Flow renders diff cards without Wave-2 waits.
  */
@@ -715,29 +750,21 @@ export async function prefetchMissingPageEditSnapshots(
     }
   }
   const refs = cobcPlanPrefetchEditSnapshots(candidatePageIds, candidateRevs, cachedKeys, MAX_PREFETCHED_EDIT_REVISIONS);
-  const fetchRevision = ({ pageId, revision }: typeof refs[number]) => {
-    const revKey = xmatrixQueryKeys.domain(identity, "page-document-revision", [spaceId, pageId, revision]);
-    const bodyKey = xmatrixQueryKeys.domain(identity, "page-document-revision-body", [spaceId, pageId, revision]);
-    return queryClient.prefetchQuery<PageDocument>({
-      ...flowLayoutRetention,
-      queryKey: revKey,
-      staleTime: Infinity,
-      retry: false,
-      queryFn: async ({ signal: querySignal }) => {
-        const { page } = await pageApi.read(spaceId, pageId, token, revision, signal ?? querySignal);
-        queryClient.setQueryData<string>(bodyKey, page.body, { updatedAt: Date.now() });
+  // The lane signal stops subsequent reads. Only QueryClient can cancel a
+  // shared read already joined by a card or another Flow.
+  await runOpeningPrefetchItems(refs, ({ pageId, revision }) => {
+    const snapshot = pageRevisionQuery(userId, spaceId, pageId, token, revision);
+    return queryClient.prefetchQuery({
+      ...snapshot,
+      queryFn: async (context) => {
+        const page = await snapshot.queryFn(context);
+        const bodyKey = pageRevisionBodyQueryKey(userId, spaceId, pageId, revision);
+        ensureFlowSeededQueryRetention(queryClient, bodyKey);
+        queryClient.setQueryData<string>(bodyKey, page.body);
         return page;
       },
     });
-  };
-  if (!continueLane) {
-    await Promise.all(refs.map(fetchRevision));
-    return;
-  }
-  for (const ref of refs) {
-    if (signal?.aborted || !continueLane()) return;
-    await fetchRevision(ref);
-  }
+  }, signal, continueLane);
 }
 
 /**
@@ -771,48 +798,162 @@ export async function prefetchMissingLinkedPageDocuments(
     if (state?.status === "error" && state.fetchStatus !== "fetching") continue;
     missing.push(pageId);
   }
-  if (!missing.length) return;
-  const fetchDocument = (pageId: string) => {
+  await runOpeningPrefetchItems(missing, (pageId) => {
     const query = currentPageDocumentQuery(identity, spaceId, pageId, token);
     return queryClient.prefetchQuery<PageDocument>({
       ...query,
       ...flowLayoutRetention,
       staleTime: 0,
       retry: false,
-      ...(signal
-        ? {
-            queryFn: ({ client, signal: querySignal }) =>
-              query.queryFn({ client, signal: AbortSignal.any([signal, querySignal]) }),
-          }
-        : {}),
+      queryFn: async (context) => {
+        // The lane controls the next read. A mounted window may already
+        // depend on this one, so only the shared query owns its signal.
+        const page = await query.queryFn(context);
+        context.signal.throwIfAborted();
+        if (page.headRevision > 0) {
+          const now = Date.now();
+          const revKey = xmatrixQueryKeys.domain(identity, "page-document-revision", [spaceId, pageId, page.headRevision]);
+          const bodyKey = pageRevisionBodyQueryKey(userId, spaceId, pageId, page.headRevision);
+          ensureFlowSeededQueryRetention(queryClient, revKey);
+          queryClient.setQueryData<PageDocument>(revKey, page, { updatedAt: now });
+          ensureFlowSeededQueryRetention(queryClient, bodyKey);
+          queryClient.setQueryData<string>(bodyKey, page.body, { updatedAt: now });
+        }
+        return page;
+      },
     });
-  };
-  if (!continueLane) {
-    await Promise.all(missing.map(fetchDocument));
-    return;
-  }
-  for (const pageId of missing) {
-    if (signal?.aborted || !continueLane()) return;
-    await fetchDocument(pageId);
-  }
+  }, signal, continueLane);
 }
 
-/** Clears message-scoped sidecar bundle caches for `channelId` after a new or edited message arrives. */
+/**
+ * Prefetches missing immutable `headRevision - 1` markdown bodies required by
+ * inline `MemoryLiveBlockWindow` auto-diff (`previousPageQuery`), sharing the exact
+ * `page-document-revision-body` key and `flowLayoutRetention` with `MemoryLiveBlockWindow`.
+ */
+export async function prefetchMissingInlineDiffBaselines(
+  queryClient: QueryClient,
+  userId: string | null | undefined,
+  spaceId: string | null | undefined,
+  token: string | null | undefined,
+  baselines: ReadonlyArray<{ readonly pageId: string; readonly revision: number }> | undefined,
+  signal?: AbortSignal,
+  continueLane?: () => boolean,
+): Promise<void> {
+  if (!userId || !spaceId || !token || !baselines?.length || signal?.aborted) return;
+  const identity = { userId };
+  const missing: Array<{ readonly pageId: string; readonly revision: number }> = [];
+  const seen = new Set<string>();
+  for (const baseline of baselines) {
+    if (!baseline.pageId || baseline.revision < 1) continue;
+    const key = `${baseline.pageId}:${baseline.revision}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const bodyKey = pageRevisionBodyQueryKey(userId, spaceId, baseline.pageId, baseline.revision);
+    const bodyState = queryClient.getQueryState<string>(bodyKey);
+    if (bodyState?.data !== undefined) continue;
+    const revState = queryClient.getQueryState<PageDocument>(
+      xmatrixQueryKeys.domain(identity, "page-document-revision", [spaceId, baseline.pageId, baseline.revision]),
+    );
+    if (typeof revState?.data?.body === "string") {
+      ensureFlowSeededQueryRetention(queryClient, bodyKey);
+      queryClient.setQueryData<string>(bodyKey, revState.data.body, { updatedAt: Date.now() });
+      continue;
+    }
+    if (revState?.fetchStatus === "fetching") continue;
+    if (bodyState?.status === "error" && bodyState.fetchStatus !== "fetching") continue;
+    missing.push(baseline);
+  }
+  await runOpeningPrefetchItems(
+    missing,
+    ({ pageId, revision }) => queryClient.prefetchQuery(
+      pageRecentDiffBaselinePrefetchOptions(userId, spaceId, pageId, token, revision),
+    ),
+    signal,
+    continueLane,
+  );
+}
+
+/**
+ * Single canonical orchestrator for completing any missing opening-context
+ * dependencies after `/open` or from a held window (used by foreground opens,
+ * hover preloads, and background sidebar warmup lanes):
+ * 1. Starts edit-card revision snapshots FIRST so `page-document-revision` is
+ *    already in flight before diff baselines inspect it (zero duplicate reads).
+ * 2. Prefetches missing linked / editing-trail full `PageDocument`s.
+ * 3. Recomputes and prefetches any missing `headRevision - 1` inline diff baselines.
+ */
+export async function completeOpeningContextDependencies(input: {
+  readonly queryClient: QueryClient;
+  readonly userId: string | null | undefined;
+  readonly spaceId: string | null | undefined;
+  readonly token: string | null | undefined;
+  readonly edits?: readonly PageMessageEdit[];
+  readonly linkedPageIds: readonly string[];
+  readonly getDiffBaselines: () => ReadonlyArray<{ readonly pageId: string; readonly revision: number }>;
+  readonly signal?: AbortSignal;
+  readonly continueLane?: () => boolean;
+}): Promise<void> {
+  const { queryClient, userId, spaceId, token, edits, linkedPageIds, getDiffBaselines, signal, continueLane } = input;
+  if (!userId || !spaceId || !token || signal?.aborted) return;
+  const editsPromise = edits?.length
+    ? prefetchMissingPageEditSnapshots(queryClient, userId, spaceId, token, edits, signal, continueLane)
+    : Promise.resolve();
+  const linkedAndBaselines = async () => {
+    if (linkedPageIds.length > 0) {
+      await prefetchMissingLinkedPageDocuments(queryClient, userId, spaceId, token, linkedPageIds, signal, continueLane);
+    }
+    const baselines = getDiffBaselines();
+    if (baselines.length > 0) {
+      await prefetchMissingInlineDiffBaselines(queryClient, userId, spaceId, token, baselines, signal, continueLane);
+    }
+  };
+  if (continueLane) {
+    await editsPromise;
+    await linkedAndBaselines();
+    return;
+  }
+  await Promise.all([editsPromise, linkedAndBaselines()]);
+}
+
+/** True when a `page-message-edits` React Query key for `channelId` is unversioned or strictly behind `staleBelowRevision`. */
+export function isStalePageMessageEditsQuery(
+  queryKey: readonly unknown[],
+  channelId: string,
+  staleBelowRevision?: number,
+): boolean {
+  const domainIdx = queryKey.indexOf("page-message-edits");
+  if (domainIdx < 0 || queryKey[domainIdx + 1] !== channelId) return false;
+  if (staleBelowRevision === undefined) return true;
+  const revTag = queryKey[domainIdx + 2];
+  if (typeof revTag !== "string" || !revTag.startsWith("rev:")) return true;
+  const parsed = Number(revTag.slice(4));
+  return !Number.isSafeInteger(parsed) || parsed < staleBelowRevision;
+}
+
+/**
+ * Clears message-scoped sidecar bundle caches for `channelId` after a new or edited message arrives.
+ * When `staleBelowRevision` is provided, sidecars already stamped at `>= staleBelowRevision` are preserved
+ * so applying a fresher `/open` history page does not destroy the sidecars that the same `/open` just seeded.
+ */
 export function invalidateChannelOpenBundleSidecars(
   queryClient: QueryClient,
   userId: string,
   channelId: string,
+  staleBelowRevision?: number,
 ): void {
   if (!userId || !channelId) return;
   const cache = queryClient.getQueryCache();
-  for (const queryKey of [
-    bundledLaunchesKey(userId, channelId),
-    bundledPageEditsKey(userId, channelId),
-    pageEditsScopeKey(userId, channelId),
-  ]) {
+  const removeIfStale = (queryKey: readonly unknown[], cachedRevision: number | undefined) => {
+    if (staleBelowRevision !== undefined && cachedRevision !== undefined && cachedRevision >= staleBelowRevision) return;
     const query = cache.get(queryClient.defaultQueryOptions({ queryKey }).queryHash);
     if (query) cache.remove(query);
-  }
+  };
+  const launchesKey = bundledLaunchesKey(userId, channelId);
+  removeIfStale(launchesKey, queryClient.getQueryData<CachedBundledLaunches>(launchesKey)?.contentRevision);
+  const editsKey = bundledPageEditsKey(userId, channelId);
+  removeIfStale(editsKey, queryClient.getQueryData<CachedBundledPageEdits>(editsKey)?.contentRevision);
+  const scopeKey = pageEditsScopeKey(userId, channelId);
+  removeIfStale(scopeKey, queryClient.getQueryData<{ revision?: number }>(scopeKey)?.revision);
 }
 
 /**
@@ -823,18 +964,26 @@ export function purgeStaleChannelPageEdits(
   queryClient: QueryClient,
   userId: string | null | undefined,
   channelId: string,
+  staleBelowRevision?: number,
 ): void {
   if (!channelId) return;
   if (userId) {
-    invalidateChannelOpenBundleSidecars(queryClient, userId, channelId);
-    queryClient.removeQueries({ queryKey: xmatrixQueryKeys.domain({ userId }, "page-message-edits", [channelId]) });
+    invalidateChannelOpenBundleSidecars(queryClient, userId, channelId, staleBelowRevision);
+    const prefix = xmatrixQueryKeys.domain({ userId }, "page-message-edits", [channelId]);
+    if (staleBelowRevision === undefined) {
+      queryClient.removeQueries({ queryKey: prefix });
+      return;
+    }
+    queryClient.removeQueries({
+      queryKey: prefix,
+      predicate: (query) => Array.isArray(query.queryKey) && isStalePageMessageEditsQuery(query.queryKey, channelId, staleBelowRevision),
+    });
     return;
   }
   queryClient.removeQueries({
     predicate: (query) =>
       Array.isArray(query.queryKey)
-      && query.queryKey.includes("page-message-edits")
-      && query.queryKey.includes(channelId),
+      && isStalePageMessageEditsQuery(query.queryKey, channelId, staleBelowRevision),
   });
 }
 
@@ -949,23 +1098,13 @@ export async function hydrateMissingWindowLayoutDeps(
       tasks.push(
         docRequest
           .then(async (doc) => {
-            if (!doc || doc.headRevision <= 1) return;
+            if (signal?.aborted || !doc || doc.headRevision <= 1) return;
             const latestInChannel = Boolean(doc.revisionInfo?.conversationIds?.includes(channelId));
             if (!latestInChannel) return;
             const prevRev = doc.headRevision - 1;
-            const prevBodyKey = xmatrixQueryKeys.domain(identity, "page-document-revision-body", [
-              spaceId,
-              pageId,
-              prevRev,
-            ]);
-            if (queryClient.getQueryData<string>(prevBodyKey) !== undefined) return;
-            await queryClient.fetchQuery<string>({
-              queryKey: prevBodyKey,
-              staleTime: Infinity,
-              retry: false,
-              queryFn: ({ signal: querySignal }) =>
-                pageApi.read(spaceId, pageId, token, prevRev, signal ?? querySignal).then((res) => res.page.body),
-            }).catch(() => undefined);
+            await queryClient.prefetchQuery(
+              pageRecentDiffBaselinePrefetchOptions(userId, spaceId, pageId, token, prevRev),
+            );
           })
           .catch(() => undefined),
       );
@@ -1054,11 +1193,19 @@ export function snapshotPersistedOpenBundleFromCaches(input: {
     }
   }
 
+  const inlineReqs = deriveOpeningInlineMemoryRequirements({
+    channelId,
+    isLiveOverview: false,
+    links: linkedPages,
+    trail: memoryCursorTrail,
+    maxLinkedPages: MAX_CONVERSATION_LINKED_PAGES,
+  });
+  const inlineReqIds = new Set(inlineReqs.map((r) => r.pageId));
   const refPlan = cobcPlanPersistedBundleRefs(
     (linkedPages ?? []).map((l) => l.pageId),
-    (linkedPages ?? []).map((l) => l.source !== "read" || Boolean(l.anchor?.quote)),
+    (linkedPages ?? []).map((l) => inlineReqIds.has(l.pageId)),
     (memoryCursorTrail ?? []).map((e) => e.pageId),
-    (memoryCursorTrail ?? []).map((e) => Boolean(e.blockId?.trim())),
+    (memoryCursorTrail ?? []).map((e) => e.verb === "editing" && Boolean(e.blockId?.trim())),
     (pageEdits?.edits ?? []).map((e) => e.pageId),
     editRevPageIds,
     editRevs,

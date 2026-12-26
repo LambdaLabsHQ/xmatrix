@@ -536,7 +536,7 @@ pub fn view_plan_click_link(
   if button != 0 || !selection_collapsed {
     return { action: "consume_only" }
   }
-  if protocol == "http:" || protocol == "https:" || protocol == "mailto:" || protocol == "tel:" {
+  if protocol == "http:" || protocol == "https:" || protocol == "mailto:" || protocol == "tel:" || protocol == "channel:" || protocol == "page:" || protocol == "xmatrix:" {
     return { action: "open_link" }
   }
   { action: "consume_only" }

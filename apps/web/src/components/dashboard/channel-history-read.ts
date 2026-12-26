@@ -14,7 +14,7 @@ import {
 import { isMessageBeforePositionCursor } from "./older-history-prefetch";
 import { requireSnapshot, snapshotFields, type HistorySnapshot } from "./channel-history-input";
 import { historyRevisionFloor, type HistoryBook, type HistoryWindow } from "./channel-history-book";
-import { type ChannelCatalogVersion, isCachedHistoryStaleForChannel } from "./channel-history-warmup";
+import { channelCatalogContentRevision, type ChannelCatalogVersion, isCachedHistoryStaleForChannel } from "./channel-history-warmup";
 import { hasOpeningContext } from "./channel-opening-context";
 import { needsMoreOpeningRows, purgeStaleChannelPageEdits } from "./channel-open-bundle-cache";
 import type { ChannelHistoryPreload } from "./channel-history-preload";
@@ -163,7 +163,7 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
       queueChannelTimelineScroll(channelId);
       if (cachedStale) {
         if (!preserveEdits) historyBook.delete(channelId);
-        purgeStaleChannelPageEdits(queryClient, userId, channelId);
+        purgeStaleChannelPageEdits(queryClient, userId, channelId, channelCatalogContentRevision(getCatalogChannel?.(channelId)));
       }
       if (!cachedHistory?.messages.length || cachedStale) {
         // Entering an uncached or catalog-stale Channel: hold loading state
@@ -378,43 +378,50 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
           tailContiguity.forget(channelId);
         }
         const markFullTailRead = replacement?.mark ?? beginHistoryTailRead();
-        const onlinePage = replacement?.page ?? await fetchChannelHistoryQuery(accessToken, channelId, {
-          limit: INITIAL_HISTORY_LIMIT,
-          ...(authoritativeRebuild ? { freshWindow: true } : {}),
-        });
-        if (!readStillCurrent(read)) return false;
-        // A rejected response cannot certify a contiguous tail or release the disk barrier.
-        const floor = historyRevisionFloor(historyBook.get(channelId));
-        if (floor !== undefined && (onlinePage.contentRevision === undefined || onlinePage.contentRevision < floor)) return false;
-        if (!rebuildAuthoritativeWindow && caughtUpRows.length && base.acceptsDelta(onlinePage)) {
-          adoptIncrementalHistory(channelId, caughtUpRows, markFullTailRead);
-        }
-        let snapshot = requireSnapshot(onlinePage);
-        // Check the displayed window *after* the fetch. Prepending may have
-        // reached the start while the network tail was still in flight.
-        if (needsHistoryPrefix(historyBook.get(channelId), snapshot)) {
-          for (let i = 0; i < MAX_INCREMENTAL_CATCH_UP_PAGES && snapshotFields(snapshot).hasMore; i++) {
-            const cursor = earliestPositionCursor(snapshotFields(snapshot).messages);
-            if (!cursor?.beforeMessageId) return false;
-            const older = await fetchChannelHistoryQuery(accessToken, channelId, {
-              limit: OLDER_HISTORY_LIMIT, ...cursor, extendSnapshot: snapshot, signal: read,
-            });
-            if (!readStillCurrent(read) || !older.snapshot) return false;
-            // A socket edit or removal may have advanced the floor during pagination.
-            const currentFloor = historyRevisionFloor(historyBook.get(channelId));
-            if (currentFloor !== undefined && (onlinePage.contentRevision ?? -1) < currentFloor) return false;
-            snapshot = older.snapshot;
+        const releaseOpeningHold = !replacement && !authoritativeRebuild && hasPreload
+          ? historyPreloadRef.current.holdOpening?.(historyPreloadKey(accessToken, channelId))
+          : undefined;
+        try {
+          const onlinePage = replacement?.page ?? await fetchChannelHistoryQuery(accessToken, channelId, {
+            limit: INITIAL_HISTORY_LIMIT,
+            ...(authoritativeRebuild ? { freshWindow: true } : {}),
+          });
+          if (!readStillCurrent(read)) return false;
+          // A rejected response cannot certify a contiguous tail or release the disk barrier.
+          const floor = historyRevisionFloor(historyBook.get(channelId));
+          if (floor !== undefined && (onlinePage.contentRevision === undefined || onlinePage.contentRevision < floor)) return false;
+          if (!rebuildAuthoritativeWindow && caughtUpRows.length && base.acceptsDelta(onlinePage)) {
+            adoptIncrementalHistory(channelId, caughtUpRows, markFullTailRead);
           }
+          let snapshot = requireSnapshot(onlinePage);
+          // Check the displayed window *after* the fetch. Prepending may have
+          // reached the start while the network tail was still in flight.
+          if (needsHistoryPrefix(historyBook.get(channelId), snapshot)) {
+            for (let i = 0; i < MAX_INCREMENTAL_CATCH_UP_PAGES && snapshotFields(snapshot).hasMore; i++) {
+              const cursor = earliestPositionCursor(snapshotFields(snapshot).messages);
+              if (!cursor?.beforeMessageId) return false;
+              const older = await fetchChannelHistoryQuery(accessToken, channelId, {
+                limit: OLDER_HISTORY_LIMIT, ...cursor, extendSnapshot: snapshot, signal: read,
+              });
+              if (!readStillCurrent(read) || !older.snapshot) return false;
+              // A socket edit or removal may have advanced the floor during pagination.
+              const currentFloor = historyRevisionFloor(historyBook.get(channelId));
+              if (currentFloor !== undefined && (onlinePage.contentRevision ?? -1) < currentFloor) return false;
+              snapshot = older.snapshot;
+            }
+          }
+          applyChannelHistory(snapshot, rebuildAuthoritativeWindow ? "rebuild" : "merge", base);
+          ctx.onChannelSwitchMessages?.(channelId);
+          productTailCacheGapRef.current.delete(channelId);
+          // This window is now network-authoritative; the hydration stamp
+          // barrier only guards windows still made of disk bytes.
+          productTailCacheHydratedStampsRef.current.delete(channelId);
+          markFullTailRead(channelId);
+          historyFailure = null;
+          return true;
+        } finally {
+          releaseOpeningHold?.();
         }
-        applyChannelHistory(snapshot, rebuildAuthoritativeWindow ? "rebuild" : "merge", base);
-        ctx.onChannelSwitchMessages?.(channelId);
-        productTailCacheGapRef.current.delete(channelId);
-        // This window is now network-authoritative; the hydration stamp
-        // barrier only guards windows still made of disk bytes.
-        productTailCacheHydratedStampsRef.current.delete(channelId);
-        markFullTailRead(channelId);
-        historyFailure = null;
-        return true;
       } catch (error) {
         if (readStillCurrent(read)) historyFailure = error;
         return false;
@@ -438,7 +445,7 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
         // A read that failed says so where the messages would be, instead of
         // a skeleton that never ends; the periodic read keeps retrying.
         const failure = bridged || held().length > 0 ? null : historyFailure;
-        setHistoryError(failure ? userErrorMessage(failure, "Couldn't load messages") : null);
+        setHistoryError(failure ? userErrorMessage(failure, "Couldn't load the document") : null);
         setLoadingHistory(!bridged && !failure && held().length === 0);
       } finally {
         if (!read.aborted) {

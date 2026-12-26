@@ -865,7 +865,7 @@ export class PostgresContentRepository {
     const channelId = text(input.channelId, "channelId");
     const uniqueIds = [...new Set(input.messageIds.map(id => text(id, "messageId")))];
     if (uniqueIds.length === 0 || uniqueIds.length > 50) {
-      throw contentErr("invalid_command", 400, "messageIds must list between 1 and 50 message ids");
+      throw contentErr("invalid_command", 400, "messageIds must list between 1 and 50 block IDs");
     }
     const scopeId = restrictedChannelContentScope(channelId, input.principal.id);
     const scope = await this.resolveScope(requestId, scopeId);

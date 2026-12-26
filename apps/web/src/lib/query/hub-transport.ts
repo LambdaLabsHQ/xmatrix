@@ -1,6 +1,10 @@
 import { clientCompatibilityHeaders, DEFAULT_HUB_URL, HUB_ROUTES, normalizeHubUrl } from "@xmatrix/protocol";
 import { EDGE_HUB_PROXY_HEADER, EDGE_HUB_PROXY_PREFIX, hubTransport, webProxyHubPath } from "@xmatrix/protocol/hub-transport";
-import { admittedAppIdentity } from "../app-admission";
+import {
+  admittedAppIdentity,
+  ensureRegisteredAppCompatibility,
+  hasServerAdmittedAppCompatibility,
+} from "../app-admission";
 import { noteRejectedToken, renewLiveSessionToken, resolveLiveSessionToken } from "../auth-events";
 import { accessTokenNeedsRefresh } from "../auth-session-policy";
 import { extensionEmbedParent } from "../extension-embed-origins";
@@ -113,7 +117,7 @@ export async function fetchWithHubTransport(
   const readHopTimeoutMs = plan.mode === "hub" && plan.transport === "read"
     ? options?.readHopTimeoutMs ?? HUB_READ_HOP_TIMEOUT_MS : 0;
   const budget = readHopTimeoutMs > 0 ? AbortSignal.timeout(HUB_READ_TOTAL_MS) : undefined;
-  const web = async () => {
+  const sendWeb = async () => {
     const request = webInit(token);
     if (!budget) return send(input, request);
     const deadline = readHopDeadline(readHopTimeoutMs, budget, init.signal);
@@ -123,6 +127,25 @@ export async function fetchWithHubTransport(
     } finally {
       deadline.clear();
     }
+  };
+  const web = async () => {
+    const response = await sendWeb();
+    if (
+      response.status === 426
+      && isStringInput
+      && input.startsWith("/api/xmatrix/")
+      && !input.startsWith("/api/xmatrix/client-compatibility")
+      && (init.body == null || typeof init.body === "string")
+      && !init.signal?.aborted
+      && !hasServerAdmittedAppCompatibility()
+    ) {
+      const admitted = await ensureRegisteredAppCompatibility();
+      if (admitted && !init.signal?.aborted) {
+        void response.body?.cancel?.().catch(() => undefined);
+        return sendWeb();
+      }
+    }
+    return response;
   };
   if (plan.mode === "web" || !direct || !token || !path) return web();
 
