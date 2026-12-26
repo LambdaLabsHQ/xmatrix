@@ -1,3 +1,4 @@
+import { createPrivateKey } from "node:crypto";
 import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -10,6 +11,39 @@ const nodeRequire = createRequire(import.meta.url);
 function loadProtocol(root, name) {
   const dist = path.join(root, `packages/protocol/dist/${name}.js`);
   return nodeRequire(existsSync(dist) ? dist : path.join(root, `packages/protocol/src/${name}.ts`));
+}
+
+// Only the Hub's signing identity goes into this deployment. Provider keys
+// and the gateway's response signing key belong to the separate AI service.
+function documentAiSecrets(env) {
+  const origin = env.XMATRIX_AI_GATEWAY_URL;
+  const keyId = env.XMATRIX_AI_GATEWAY_KEY_ID;
+  const signingKey = env.XMATRIX_AI_GATEWAY_SIGNING_PRIVATE_KEY;
+  if (!origin && !keyId && !signingKey) return {};
+  if (!origin || !keyId || !signingKey) {
+    throw new Error("Incomplete production Document AI gateway configuration");
+  }
+  try {
+    const url = new URL(origin);
+    if (url.protocol !== "https:" || (origin !== url.origin && origin !== url.origin + "/") ||
+        !/^[A-Za-z0-9._-]{1,128}$/u.test(keyId)) throw new Error();
+    const encoded = signingKey.trim()
+      .replace(/^-----BEGIN PRIVATE KEY-----([\s\S]+)-----END PRIVATE KEY-----$/u, "$1")
+      .replace(/\s+/gu, "");
+    const der = Buffer.from(atob(encoded), "binary");
+    const key = createPrivateKey({ key: der, type: "pkcs8", format: "der" });
+    if (key.asymmetricKeyType !== "ed25519" || !key.export({ type: "pkcs8", format: "der" }).equals(der)) {
+      throw new Error();
+    }
+  } catch {
+    // URL and OpenSSL errors can include parts of the supplied values.
+    throw new Error("Invalid production Document AI gateway configuration");
+  }
+  return {
+    XMATRIX_AI_GATEWAY_URL: origin,
+    XMATRIX_AI_GATEWAY_KEY_ID: keyId,
+    XMATRIX_AI_GATEWAY_SIGNING_PRIVATE_KEY: signingKey,
+  };
 }
 
 /**
@@ -26,6 +60,7 @@ export function buildProductionHubSecrets(env = process.env, root = env.GITHUB_W
   if (payload.XMATRIX_SECRET_CATALOG_KEY.trim().length < 32) {
     throw new Error("Production catalog key must contain at least 32 characters");
   }
+  Object.assign(payload, documentAiSecrets(env));
   if (env.APPLE_SUBSCRIPTIONS_CONFIG) {
     loadProtocol(root, "apple-billing-config").parseAppleSubscriptionConfig(env.APPLE_SUBSCRIPTIONS_CONFIG);
     payload.APPLE_SUBSCRIPTIONS_CONFIG = env.APPLE_SUBSCRIPTIONS_CONFIG;

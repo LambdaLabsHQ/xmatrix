@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { generateKeyPairSync } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import test from "node:test";
@@ -47,6 +48,41 @@ test("catalog key is required and minimum length is enforced", () => {
   assert.equal(ok.status, 0, ok.stderr);
   assert.equal(JSON.parse(ok.stdout).XMATRIX_SECRET_CATALOG_KEY, value);
   for (const bad of ["short", "   "]) assertFailsRedacted({ XMATRIX_SECRET_CATALOG_KEY: bad }, [], /at least 32 characters/);
+});
+
+test("production Document AI forwards only a complete HTTPS and Ed25519 configuration", () => {
+  const { privateKey } = generateKeyPairSync("ed25519");
+  const der = privateKey.export({ format: "der", type: "pkcs8" });
+  const fields = {
+    XMATRIX_AI_GATEWAY_URL: "https://gateway.example.test",
+    XMATRIX_AI_GATEWAY_KEY_ID: "hub-1",
+    XMATRIX_AI_GATEWAY_SIGNING_PRIVATE_KEY: der.toString("base64"),
+  };
+  const wrongKey = generateKeyPairSync("x25519").privateKey.export({ format: "pem", type: "pkcs8" });
+  const invalidKey = "bad-private-signing-key";
+  const badUrl = "https://gateway.example.test/?value=private";
+  assertCompleteGroup(fields, {
+    wire: true,
+    pattern: /production Document AI gateway configuration/,
+    secrets: [...Object.values(fields), invalidKey, wrongKey, badUrl],
+    invalidOverrides: [
+      { XMATRIX_AI_GATEWAY_URL: "http://gateway.example.test" },
+      { XMATRIX_AI_GATEWAY_URL: "https://user@gateway.example.test" },
+      { XMATRIX_AI_GATEWAY_URL: badUrl },
+      { XMATRIX_AI_GATEWAY_URL: "invalid host" },
+      { XMATRIX_AI_GATEWAY_KEY_ID: "hub-1; t=0" },
+      { XMATRIX_AI_GATEWAY_SIGNING_PRIVATE_KEY: invalidKey },
+      { XMATRIX_AI_GATEWAY_SIGNING_PRIVATE_KEY: wrongKey },
+      { XMATRIX_AI_GATEWAY_SIGNING_PRIVATE_KEY: Buffer.concat([der, der]).toString("base64") },
+    ],
+  });
+  const pem = privateKey.export({ format: "pem", type: "pkcs8" });
+  const withPem = { ...fields, XMATRIX_AI_GATEWAY_SIGNING_PRIVATE_KEY: pem };
+  const result = run({ ...withPem, XMATRIX_AI_OPENAI_API_KEY: "not-for-hub", XMATRIX_AI_VERTEX_SERVICE_ACCOUNT_JSON: "not-for-hub" });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), { ...base, ...withPem });
+  const blank = Object.fromEntries(Object.keys(fields).map((key) => [key, ""]));
+  assert.deepEqual(JSON.parse(run(blank).stdout), base);
 });
 
 test("Stripe billing rotation enforces complete live config and rejects test keys or bad prices", () => {
