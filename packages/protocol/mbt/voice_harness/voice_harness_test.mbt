@@ -1022,6 +1022,33 @@ test "harness_management inventory, actions, versions, and commands" {
       "unknown",
     ),
   )
+  // An update recipe is enough for the switch, including when upstream is
+  // automatic and publishes no control. No recipe and no control is not.
+  // Unsupported never grows a switch.
+  assert_true(
+    @voice_harness.harness_action_available_core(
+      false, true, false, false, false, false, "", false, "automatic", false,
+      "auto_update_on",
+    ),
+  )
+  assert_true(
+    @voice_harness.harness_action_available_core(
+      false, true, false, false, false, false, "", false, "automatic", false,
+      "auto_update_off",
+    ),
+  )
+  assert_false(
+    @voice_harness.harness_action_available_core(
+      false, false, false, false, false, false, "", false, "unknown", false,
+      "auto_update_on",
+    ),
+  )
+  assert_false(
+    @voice_harness.harness_action_available_core(
+      true, true, true, false, false, false, "", true, "unsupported", true,
+      "auto_update_on",
+    ),
+  )
 
   // Version comparison, tooOld, displayVersion, command label/line
   assert_eq(@voice_harness.compare_harness_versions("v1.2.3", "1.2.3"), Some(0))

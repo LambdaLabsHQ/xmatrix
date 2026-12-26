@@ -835,15 +835,17 @@ pub fn harness_action_available_core(
   } else if action == "quota_reset" {
     quota_reset
   } else if action == "auto_update_on" || action == "auto_update_off" {
-    has_auto_update_controls ||
+    // A native control, or an update recipe xMatrix runs itself. Upstream
+    // having no switch does not hide the switch: automatic harnesses with a
+    // recipe (Cursor, Trae) are included. Unsupported, and a harness with
+    // neither a control nor a recipe, stay off.
     (
-      (
-        auto_update_behavior == "notify" ||
-        auto_update_behavior == "manual" ||
-        auto_update_behavior == "unknown"
-      ) &&
-      has_update
-    )
+      auto_update_behavior == "automatic" ||
+      auto_update_behavior == "notify" ||
+      auto_update_behavior == "manual" ||
+      auto_update_behavior == "unknown"
+    ) &&
+    (has_auto_update_controls || has_update)
   } else {
     false
   }
