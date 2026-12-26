@@ -158,7 +158,7 @@ async function runUnifiedTransactionCore(env: Env, input: UnifiedTransactionExec
   }));
 
   try {
-    return await withPostgresMessageRequestScope(env, async (scope) => {
+    const committed = await withPostgresMessageRequestScope(env, async (scope) => {
       const db = input.authorityDatabase ?? scope.recoveryDatabase;
       const route = await postgresCachedMessageRoute(env, hostChannelId, requestId, { database: db }).catch(beforeCommitFailure);
       const spaceId = route.placement.spaceId;
@@ -452,14 +452,11 @@ async function runUnifiedTransactionCore(env: Env, input: UnifiedTransactionExec
         Date.now() + 8_000,
       ).catch(beforeCommitFailure);
 
-      if (txResponse.reused) return txResponse;
-      if (effects.publishAppend) await effects.publishAppend();
+      if (txResponse.reused) return { txResponse, effects, reanchoredCommentMessages: [] as Record<string, unknown>[] };
 
-      const sideEffects: Promise<unknown>[] = [];
+      const reanchoredCommentMessages: Record<string, unknown>[] = [];
       if (effects.flowCommitResult && effects.flowChannelId) {
-        if (effects.movedComments) sideEffects.push(publishDocumentCommentsChanged(env, effects.flowChannelId));
         const edits = effects.flowCommitResult.editedMessages;
-        const reanchoredCommentMessages: Record<string, unknown>[] = [];
         for (const { message, previousBody } of Array.isArray(edits) ? edits : []) {
           if (typeof message.body !== "string" || previousBody === message.body) continue;
           reanchoredCommentMessages.push(...await reanchorTargetInlineComments(db, {
@@ -467,48 +464,58 @@ async function runUnifiedTransactionCore(env: Env, input: UnifiedTransactionExec
             targetParentMessageId: message.parentMessageId, previousBody, nextBody: message.body, editedAt: message.editedAt,
           }));
         }
-        sideEffects.push(
-          deliverDocumentPatchBatchSideEffects(
-            env, effects.flowChannelId, { ...effects.flowCommitResult, reanchoredCommentMessages },
-            actor.principal, scope,
-            {
-              ...(input.session?.launch === false ? { skipLaunchDispatch: true } : {}),
-              ...(input.session ? { skipDocumentExternalSync: true } : {}),
-            },
-          ).then(async ({ editPostCommits }) => {
-            if (!editPostCommits.length) return;
-            if (input.scheduleBackground) {
-              for (const epc of editPostCommits) input.scheduleBackground(dispatchProductMessageEditPostCommit({ env, ...epc }).catch(() => undefined));
-            } else {
-              await Promise.all(editPostCommits.map((epc) => dispatchProductMessageEditPostCommit({ env, ...epc }).catch(() => undefined)));
-            }
-          }),
-        );
-        if (actor.principal.kind === "user" && effects.flowRecalledChunkIds?.length) {
-          const committedAt = typeof effects.flowCommitResult.committedAt === "string" ? effects.flowCommitResult.committedAt : undefined;
-          for (const chunkId of effects.flowRecalledChunkIds) {
-            sideEffects.push(dispatchProductMessageTombstonePostCommit({
-              env, channelId: effects.flowChannelId, messageId: chunkId, actorUserId: actor.principal.id, ...(committedAt ? { committedAt } : {}),
-            }).catch(() => undefined));
-          }
-        }
       }
-      for (const committedPage of effects.committedPages) {
-        if (env.RELAY_PAGE_SESSION) {
-          sideEffects.push((async () => {
-            const payload = { principal: sessionPrincipal(authUser, hostChannelId) };
-            let lastError: unknown;
-            for (let attempt = 0; attempt < 2; attempt += 1) {
-              try { const res = await sessionCall(env, committedPage.spaceId, committedPage.pageId, "/internal/reload", payload); if (res.ok) return; lastError = new Error(`page session reload returned ${res.status}`); }
-              catch (error) { lastError = error; }
-            }
-            captureServerErrorDiagnostic("document.transaction.page_reload", lastError, { spaceId: committedPage.spaceId, pageId: committedPage.pageId });
-          })());
-        }
-      }
-      if (sideEffects.length) await Promise.all(sideEffects);
-      return txResponse;
+      return { txResponse, effects, reanchoredCommentMessages };
     });
+
+    const { txResponse, effects, reanchoredCommentMessages } = committed;
+    if (txResponse.reused) return txResponse;
+    if (effects.publishAppend) await effects.publishAppend();
+
+    const sideEffects: Promise<unknown>[] = [];
+    if (effects.flowCommitResult && effects.flowChannelId) {
+      if (effects.movedComments) sideEffects.push(publishDocumentCommentsChanged(env, effects.flowChannelId));
+      sideEffects.push(
+        deliverDocumentPatchBatchSideEffects(
+          env, effects.flowChannelId, { ...effects.flowCommitResult, reanchoredCommentMessages },
+          actor.principal, undefined,
+          {
+            ...(input.session?.launch === false ? { skipLaunchDispatch: true } : {}),
+            ...(input.session ? { skipDocumentExternalSync: true } : {}),
+          },
+        ).then(async ({ editPostCommits }) => {
+          if (!editPostCommits.length) return;
+          if (input.scheduleBackground) {
+            for (const epc of editPostCommits) input.scheduleBackground(dispatchProductMessageEditPostCommit({ env, ...epc }).catch(() => undefined));
+          } else {
+            await Promise.all(editPostCommits.map((epc) => dispatchProductMessageEditPostCommit({ env, ...epc }).catch(() => undefined)));
+          }
+        }),
+      );
+      if (actor.principal.kind === "user" && effects.flowRecalledChunkIds?.length) {
+        const committedAt = typeof effects.flowCommitResult.committedAt === "string" ? effects.flowCommitResult.committedAt : undefined;
+        for (const chunkId of effects.flowRecalledChunkIds) {
+          sideEffects.push(dispatchProductMessageTombstonePostCommit({
+            env, channelId: effects.flowChannelId, messageId: chunkId, actorUserId: actor.principal.id, ...(committedAt ? { committedAt } : {}),
+          }).catch(() => undefined));
+        }
+      }
+    }
+    for (const committedPage of effects.committedPages) {
+      if (env.RELAY_PAGE_SESSION) {
+        sideEffects.push((async () => {
+          const payload = { principal: sessionPrincipal(authUser, hostChannelId) };
+          let lastError: unknown;
+          for (let attempt = 0; attempt < 2; attempt += 1) {
+            try { const res = await sessionCall(env, committedPage.spaceId, committedPage.pageId, "/internal/reload", payload); if (res.ok) return; lastError = new Error(`page session reload returned ${res.status}`); }
+            catch (error) { lastError = error; }
+          }
+          captureServerErrorDiagnostic("document.transaction.page_reload", lastError, { spaceId: committedPage.spaceId, pageId: committedPage.pageId });
+        })());
+      }
+    }
+    if (sideEffects.length) await Promise.all(sideEffects);
+    return txResponse;
   } catch (error) {
     throw normalizeTransactionError(error);
   }

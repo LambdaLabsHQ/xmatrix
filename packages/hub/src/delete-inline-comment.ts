@@ -46,12 +46,12 @@ export async function deleteInlineComment(env: Env, input: {
   if (entries[0]?.id !== commentId || ids.length !== entries.length || ids.includes(thread.parsed.targetMessageId)
     || ids.some(id => !expected.has(id))) throw changed();
 
-  return withPostgresMessageRequestScope(env, async scope => {
+  const result = await withPostgresMessageRequestScope(env, async scope => {
     const db = scope.recoveryDatabase;
     const requestId = crypto.randomUUID();
     const { placement } = await postgresCachedMessageRoute(env, channelId, requestId, { database: db });
     const requestDigest = await sha256Hex(JSON.stringify({ channelId, commentId, principal, entries }));
-    const result = await db.transaction({ requestId, operation: "document.transaction", placement }, tx =>
+    return db.transaction({ requestId, operation: "document.transaction", placement }, tx =>
       postgresPrepareAndCommitDocumentPatchInTx(env, tx, {
         requestId, commandId, requestDigest, spaceId: placement.spaceId, channelId, actor: principal,
         messages: new PostgresMessageRepository(db),
@@ -59,13 +59,13 @@ export async function deleteInlineComment(env: Env, input: {
         channelId, principal, expectedContentRevision: revision, forceRecordBlockRevision: true,
         operations: ids.map(chunkId => ({ kind: "recall", chunkId, expectedEntityVersion: expected.get(chunkId) })),
       }));
-    if (!result.reused) {
-      await deliverDocumentPatchBatchSideEffects(env, channelId, result, principal, scope);
-      await Promise.all(ids.map(messageId => dispatchProductMessageTombstonePostCommit({
-        env, channelId, messageId, actorUserId: principal.id,
-        ...(typeof result.committedAt === "string" ? { committedAt: result.committedAt } : {}),
-      }).catch(() => undefined)));
-    }
-    return { ok: true, removed: true };
   });
+  if (!result.reused) {
+    await deliverDocumentPatchBatchSideEffects(env, channelId, result, principal);
+    await Promise.all(ids.map(messageId => dispatchProductMessageTombstonePostCommit({
+      env, channelId, messageId, actorUserId: principal.id,
+      ...(typeof result.committedAt === "string" ? { committedAt: result.committedAt } : {}),
+    }).catch(() => undefined)));
+  }
+  return { ok: true, removed: true };
 }
