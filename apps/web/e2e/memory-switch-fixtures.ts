@@ -230,10 +230,12 @@ export async function openWithPendingMemory(page: Page, shape?: SwitchShape, col
       id: "open-delta", pattern: "**/api/xmatrix/channels/open",
       responder: { kind: "static", forChannelId: id, forOpenCursor: { afterSequence: head }, json: { history: empty } },
     });
+    // A region-only response has no Channel-wide Memory. With no older
+    // messages there are no edits, launches or page references to bundle.
     if (history.hasMore) await fixtureRule(page, {
       id: "open-older", pattern: "**/api/xmatrix/channels/open",
       responder: { kind: "static", forChannelId: id, forOpenCursor: { beforeMessageId: `${id}-note-0` },
-        json: { history: empty, openBundle: buildSwitchBundle(id) } },
+        json: { history: empty, openBundle: { channelId: id, spaceId: E2E_SPACE.id } } },
     });
   }
   await fixtureRule(page, {

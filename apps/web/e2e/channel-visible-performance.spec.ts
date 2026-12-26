@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "./fixtures";
-import { assertSwitchVisible, buildChannelRow, buildSwitchBundle, buildSwitchMessages, completedSwitchTiming, deferAllChannelReads, openWithPendingMemory, recordSwitchTiming, SWITCH_SLICE_TEXT } from "./memory-switch-fixtures";
+import { assertSwitchVisible, buildChannelRow, buildSwitchBundle, buildSwitchMessages, completedSwitchTiming, deferAllChannelReads, openWithPendingMemory, recordSwitchTiming, SAMPLE_TAIL_LIMIT, SWITCH_SLICE_TEXT } from "./memory-switch-fixtures";
 import { paintedTimelineFrames, recordPaintedTimelineFrames } from "./painted-timeline-frames";
 import {
   E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_NOW, E2E_SPACE, E2E_USER_SENDER,
@@ -414,6 +414,23 @@ test("a short sampled history with a sequence gap paints on its first active fra
   await page.waitForTimeout(600);
   await deferAllChannelReads(page, id);
   await clickAndVerifyWarmFrame(page, id, text);
+});
+
+// Check the response independently of when the tested build schedules lookahead.
+// An early cursor read in a reference build must not supply the pending tail.
+test("the release probe keeps tail dependencies out of an empty older page", async ({ page }) => {
+  const { id, history } = await openWithPendingMemory(page, {
+    count: SAMPLE_TAIL_LIMIT + 1, lengths: Array(SAMPLE_TAIL_LIMIT).fill(32),
+  });
+  const older = await page.evaluate(async ({ channelId, beforeMessageId }) => {
+    const response = await fetch("/api/xmatrix/channels/open", {
+      method: "POST",
+      body: JSON.stringify({ channelId, beforeMessageId, beforePosition: "V", includeOpenBundle: true }),
+    });
+    return response.json();
+  }, { channelId: id, beforeMessageId: history.messages[0]!.messageId });
+  expect(older.history.messages).toEqual([]);
+  expect(older.openBundle).toEqual({ channelId: id, spaceId: E2E_SPACE.id });
 });
 
 // A truncated batch can cover the viewport before the full /open arrives.
