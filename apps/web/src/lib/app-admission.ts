@@ -10,6 +10,9 @@ export type CompatibilityResult = { identity: ClientCompatibilityIdentity; decis
 type PageAdmission = {
   cache: ClientAdmissionCache<CompatibilityResult>;
   accepted?: { identity: ClientCompatibilityIdentity; advisory?: ClientCompatibilityAdvisory };
+  /** True only once `POST /api/client-compatibility` succeeded in this window (setting the HttpOnly compatibility cookie). */
+  serverAdmitted?: boolean;
+  ensureCompatibility?: () => Promise<boolean>;
 };
 
 // Both the in-flight check and its decision belong to this page. A server
@@ -23,6 +26,24 @@ export function appAdmission(): PageAdmission {
   const page = { cache: new ClientAdmissionCache<CompatibilityResult>() };
   pages.set(window, page);
   return page;
+}
+
+export function hasServerAdmittedAppCompatibility(): boolean {
+  return appAdmission().serverAdmitted === true;
+}
+
+export function registerAppCompatibilityEnsurer(ensure: () => Promise<boolean>): () => void {
+  if (typeof window === "undefined") return () => {};
+  const admission = appAdmission();
+  admission.ensureCompatibility = ensure;
+  return () => {
+    if (admission.ensureCompatibility === ensure) admission.ensureCompatibility = undefined;
+  };
+}
+
+export function ensureRegisteredAppCompatibility(): Promise<boolean> {
+  const ensure = appAdmission().ensureCompatibility;
+  return ensure ? ensure() : Promise.resolve(false);
 }
 
 export function acceptedAppCompatibilityAdvisory(): ClientCompatibilityAdvisory | undefined {

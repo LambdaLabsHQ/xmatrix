@@ -10,7 +10,8 @@ const { patchGlobals } = require("../test-fixtures.cjs");
 
 require("../../components/dashboard/typescript-require.cjs").installTypeScriptRequire();
 
-const { admitAppCompatibility } = require("../app-client-compatibility.ts");
+const { registerAppCompatibilityEnsurer } = require("../app-admission.ts");
+const { admitAppCompatibility, ensureAppCompatibilityAdmitted } = require("../app-client-compatibility.ts");
 const { registerLiveSessionTokenBridge } = require("../auth-events.ts");
 const { EXTENSION_EMBED_ORIGINS } = require("../extension-embed-origins.ts");
 const { userErrorMessage } = require("../user-facing-error.ts");
@@ -764,4 +765,51 @@ test("query-runtime bounds idle Flow layout, rotates queryMountKey, retries drop
     { cwd: __dirname, encoding: "utf8", timeout: 10_000 },
   );
   assert.equal(sub.status, 0, sub.stderr || sub.error?.message);
+});
+
+test("fetchWithHubTransport admits compatibility once and retries a cold 426 proxy read without bypassing true upgrade walls", async (t) => {
+  // 1. Fresh/expired-cookie browser hits 426 on /api/xmatrix/spaces, runs single-flight admission, then retries once.
+  setupBrowser(t);
+  const unregister = registerAppCompatibilityEnsurer(ensureAppCompatibilityAdmitted);
+  t.after(unregister);
+  let cookieSet = false;
+  const reqs = serveFetch(t, (url) => {
+    if (url === "/api/client-compatibility") {
+      cookieSet = true;
+      return Response.json(evaluateClientCompatibility(IDENTITY));
+    }
+    if (!cookieSet) {
+      return Response.json({ compatible: false, code: "client_upgrade_required" }, { status: 426 });
+    }
+    return Response.json({ spaces: [{ id: "sp-1" }] });
+  });
+  const ok = await xmatrixApiRequest({ url: "/api/xmatrix/spaces", token: "token-1" });
+  assert.deepEqual(ok, { spaces: [{ id: "sp-1" }] });
+  assert.deepEqual(reqs.map((r) => r.url), [
+    "/api/xmatrix/spaces",
+    "/api/client-compatibility",
+    "/api/xmatrix/spaces",
+  ]);
+
+  // 2. Truly incompatible client returns 426 without retrying /api/xmatrix/spaces.
+  setupBrowser(t);
+  const unregisterBad = registerAppCompatibilityEnsurer(ensureAppCompatibilityAdmitted);
+  t.after(unregisterBad);
+  const badReqs = serveFetch(t, (url) => {
+    if (url === "/api/client-compatibility") {
+      return Response.json(
+        evaluateClientCompatibility({ component: "app", version: "0.0.1", protocolVersion: 1 }),
+        { status: 426 },
+      );
+    }
+    return Response.json({ compatible: false, code: "client_upgrade_required" }, { status: 426 });
+  });
+  await assert.rejects(
+    xmatrixApiRequest({ url: "/api/xmatrix/spaces", token: "token-1" }),
+    (err) => err.status === 426 && err.code === "client_upgrade_required",
+  );
+  assert.deepEqual(badReqs.map((r) => r.url), [
+    "/api/xmatrix/spaces",
+    "/api/client-compatibility",
+  ]);
 });

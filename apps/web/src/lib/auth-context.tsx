@@ -9,6 +9,8 @@ import {
 } from "@/lib/auth-events";
 import { withCurrentSignupSource } from "@/lib/signup-source";
 import { sendSignupSource } from "@/lib/signup-source-send";
+import { hasServerAdmittedAppCompatibility, registerAppCompatibilityEnsurer } from "@/lib/app-admission";
+import { ensureAppCompatibilityAdmitted } from "@/lib/app-client-compatibility";
 import { subscribeResume } from "@/lib/connectivity/connectivity";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useRouter } from "@/web/navigation";
@@ -401,6 +403,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       getToken: () => stateRef.current.session?.access_token ?? null,
       renewToken,
     });
+    const unregisterCompatibility = registerAppCompatibilityEnsurer(ensureAppCompatibilityAdmitted);
     function refreshAfterRejection() {
       void renewToken(stateRef.current.session?.access_token ?? "", { forceRefresh: true }).catch(() => undefined);
     }
@@ -417,6 +420,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true;
       unregisterBridge();
+      unregisterCompatibility();
       if (transientRetryTimer !== undefined) window.clearTimeout(transientRetryTimer);
       window.removeEventListener(AUTH_TOKEN_REJECTED_EVENT, refreshAfterRejection);
       stopResume();
@@ -459,6 +463,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         await xmatrixApiRequest({ url: WEB_PROXY_ROUTES.me_diagnostics, token, method: "PUT", body: { choice } });
       },
     });
+    let cancelled = false;
     const pathname = typeof window === "undefined" ? "" : window.location.pathname;
     if (
       isSignedInAppRoute(pathname)
@@ -466,8 +471,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       || pathname.startsWith("/workspace/")
       || Boolean(extensionEmbedParent())
     ) {
-      void refreshDiagnosticsConsent();
+      const admit = hasServerAdmittedAppCompatibility()
+        ? Promise.resolve(true)
+        : ensureAppCompatibilityAdmitted();
+      void admit.then((admitted) => {
+        if (admitted && !cancelled) return refreshDiagnosticsConsent();
+      });
     }
+    return () => {
+      cancelled = true;
+    };
   }, [diagnosticsAccountId]);
 
   const signInWithOtp = async (email: string) => {
