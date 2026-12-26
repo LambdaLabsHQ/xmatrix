@@ -16,12 +16,12 @@ import { ToolDetailSection, ToolSettingRow } from "./tool-split";
 const labels = {
   en: {
     setup: ["Agents and computers (restart setup)", "Disable your agents in this Space and remove all your computers. Tasks on these computers stop across all Spaces. The desktop app reconnects this computer if listed. Other computers stay disconnected."],
-    work: ["Flows and Memory", "Permanently delete the listed flows, messages, pages and version history for everyone. Page programs stop. Welcome and governance pages stay. Finish active work first."],
+    work: ["Flows and Memory", "Permanently delete the listed flows, pages and version history for everyone. Page programs stop. Welcome and governance pages stay. Finish active work first."],
     apps: ["App connections", "Remove selected connections, stored credentials and subscriptions for everyone in this Space. External accounts stay."],
   },
   zh: {
     setup: ["Agent 和电脑（重新开始引导）", "停用你在当前 Space 的 Agent，移除你账号下的所有电脑。这些电脑在所有 Space 的任务都会停止。桌面端会自动重新接入清单中的本机，其他电脑保持断开。"],
-    work: ["Flow 和 Memory", "永久删除清单中的 Flow、消息、页面和版本历史，停止页面上的程序，影响所有成员。保留欢迎对话和治理页。请先结束运行中的任务。"],
+    work: ["Flow 和 Memory", "永久删除清单中的 Flow、页面和版本历史，停止页面上的程序，影响所有成员。保留欢迎对话和治理页。请先结束运行中的任务。"],
     apps: ["应用连接器", "移除所选连接、保存的凭据和来源订阅，影响此 Space 全体成员。保留外部账号。"],
   },
 };

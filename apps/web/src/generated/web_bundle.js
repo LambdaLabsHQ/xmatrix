@@ -5297,7 +5297,7 @@ var _M0FP37xmatrix8web__mbt12shell__state33ss__plan__switch__checkpoint__armN6re
 var _M0FP37xmatrix8web__mbt12shell__state35ss__plan__channel__switch__completeN6recordS27678 = new _M0TP37xmatrix8web__mbt12shell__state21MbtSwitchCompletePlan(false, false, 0);
 var _M0FP37xmatrix8web__mbt12shell__state35ss__plan__channel__switch__completeN6recordS27679 = new _M0TP37xmatrix8web__mbt12shell__state21MbtSwitchCompletePlan(true, false, 0);
 var _M0FP37xmatrix8web__mbt12shell__state33ss__plan__reborn__message__senderN6recordS27579 = new _M0TP37xmatrix8web__mbt12shell__state19MbtRebornSenderPlan("ignore", "", "", "", false, 0);
-var _M0FP37xmatrix8web__mbt12shell__state33ss__plan__reborn__message__senderN6recordS27580 = new _M0TP37xmatrix8web__mbt12shell__state19MbtRebornSenderPlan("error", "This message sender cannot be reborn.", "", "", false, 0);
+var _M0FP37xmatrix8web__mbt12shell__state33ss__plan__reborn__message__senderN6recordS27580 = new _M0TP37xmatrix8web__mbt12shell__state19MbtRebornSenderPlan("error", "This block's author cannot be reborn.", "", "", false, 0);
 var _M0FP37xmatrix8web__mbt12shell__state33ss__validate__save__agent__configN7_2abindS27635 = "ignore";
 var _M0FP37xmatrix8web__mbt12shell__state33ss__validate__save__agent__configN7_2abindS27636 = "";
 var _M0FP37xmatrix8web__mbt12shell__state33ss__validate__save__agent__configN7_2abindS27637 = "";
@@ -40061,7 +40061,7 @@ function _M0FP37xmatrix8web__mbt17dashboard__models35resolve__connection__retry_
     section.kind = "error";
     section.timestamp = record.timestamp;
     const primary = error.length > 0 ? error : section.body;
-    section.body = primary.length > 0 ? `${primary}\nResend the message to retry.` : "Resend the message to retry.";
+    section.body = primary.length > 0 ? `${primary}\nRetry the block to continue.` : "Retry the block to continue.";
     return true;
   }
   if (_M0FP37xmatrix8web__mbt17dashboard__models19trace__record__kind(record) === "error") {
@@ -44616,7 +44616,7 @@ function _M0FP37xmatrix8web__mbt9lib__core25classify__non__api__error(action, sp
     }
   }
   if (is_send_deadline) {
-    return new _M0TP37xmatrix8web__mbt9lib__core22MbtNonApiErrorDecision(false, new _M0TP37xmatrix8web__mbt9lib__core18MbtUserFacingError("Couldn't confirm the message was sent. It may or may not have been written; sending it again is safe.", true, false, undefined, undefined));
+    return new _M0TP37xmatrix8web__mbt9lib__core22MbtNonApiErrorDecision(false, new _M0TP37xmatrix8web__mbt9lib__core18MbtUserFacingError("Couldn't confirm the block was saved. It may or may not have been written; retrying is safe.", true, false, undefined, undefined));
   }
   return new _M0TP37xmatrix8web__mbt9lib__core22MbtNonApiErrorDecision(true, new _M0TP37xmatrix8web__mbt9lib__core18MbtUserFacingError(`${headline} ${_M0FP37xmatrix8web__mbt9lib__core22client__defect__reason}`, true, false, undefined, undefined));
 }
@@ -46293,9 +46293,9 @@ function _M0FP37xmatrix8web__mbt9lib__core30compute__relative__time__parts(has_t
 }
 function _M0FP37xmatrix8web__mbt9lib__core26get__problem__copy__static(locale) {
   if (locale === "zh") {
-    return new _M0TP37xmatrix8web__mbt9lib__core20MbtProblemCopyStatic("怎么修复", "详情", "运行程序没有提供具体错误。", "复制", "已复制", "重试", "正在重试…", "你的消息已重新交给它。", "消息没能重新发出，请再发一次。", "打开这台电脑", "没有 Agent 启动", "xMatrix 尝试启动 Agent 时，电脑处于离线状态。", "要重试，请在原文里用 @ 点名一个 Agent。", "这是 Space 里其他人的电脑。请对方让它重新上线，或者换一个 Agent。", "怎么恢复", "在这台电脑上打开 xMatrix 桌面 App。", "在这台电脑上打开 xMatrix 桌面 App，或者在它的终端里运行：", "重新上线后，再发送一次消息。", "等它重新上线…", "重试", "正在重试…", "Windows 不允许 xMatrix 注册后台服务", "这台电脑的权限设置拦住了 xMatrix 创建登录时自动启动的任务，公司或学校管理的电脑上很常见。注册成功之前，Agent 在这台电脑上起不来。", ["退出 xMatrix，右键它的图标选择「以管理员身份运行」，再点「重试」。", "没有管理员权限？请 IT 允许你的账户创建计划任务，或者换一台电脑接入。"], "旧版 xMatrix 还在运行，挡住了更新", "xMatrix 没能替换命令行工具：旧版本的后台服务还占着这个文件。", ["完全退出 xMatrix：菜单 xMatrix → Quit，或者关闭它的所有窗口。", "打开「任务管理器」，在「详细信息」里找到所有 xmatrix.exe，逐个「结束任务」。", "重新打开 xMatrix，点「重试」。"], "后台服务在启动过程中被关掉了", "Windows 从外部结束了它，通常是安装过程中正在替换旧的服务。", ["点「重试」，第二次一般就能起来。", "如果反复出现，重启电脑后再打开 xMatrix。"], "它使用的服务商账号没有剩余额度或余额，这一轮无法继续。", ["等服务商额度重置后（预付费账号要先充值），再让这个 Agent 继续。", "需要尽快继续的话，交给还有额度的其他 Agent 接手。"], "服务商暂时拒绝了更多请求（HTTP 429），这一轮没有做完。", ["等几分钟，再回复它让它接着做。", "如果是订阅额度用完了，要等额度重置；着急的话换一个 Agent 接手。"], "服务商返回了 401 或 403：通常是登录过期、账号受限，或者所在的网络被拦截。", ["在运行它的电脑上重新登录。", "如果那台电脑用了代理或公司网络，确认它能访问服务商。", "然后回复它让它接着做。"], "Agent 长时间没有新输出，或等待的本地后台命令卡住，xMatrix 已中止并重置这一轮（并非网络或代理问题）。", ["检查运行它的电脑上是否有卡住的测试或后台命令。", "回复它让它接着做。"], "运行它的电脑和服务商之间的网络出了问题（超时或连接被断开）。", ["检查那台电脑的网络和代理。", "恢复后回复它让它接着做。"], "运行它的程序意外退出，这一轮没有做完。", ["回复它重试。", "如果反复出现，在运行它的电脑上更新它。"], "服务商没有返回 HTTP 状态或错误码，这一轮停在了当时的位置。", ["回复它，让它接着做。"], "", ["回复它重试。"], "接着做", "该 Agent 仍处于运行中，但长时间没有新的输出或工具进展。", "接下来可以", ["如果正在执行耗时步骤，可以再稍等一会儿。", "直接在这里或右侧协作者面板停止它，或换其他 Agent 接手。"], "停止", "正在停止…", "过程", "当前已不在停滞态", "接下来可以", "xMatrix 的原始记录");
+    return new _M0TP37xmatrix8web__mbt9lib__core20MbtProblemCopyStatic("怎么修复", "详情", "运行程序没有提供具体错误。", "复制", "已复制", "重试", "正在重试…", "你的请求已重新交给它。", "没能自动重试，请再触发一次。", "打开这台电脑", "没有 Agent 启动", "xMatrix 尝试启动 Agent 时，电脑处于离线状态。", "要重试，请在原文里用 @ 点名一个 Agent。", "这是 Space 里其他人的电脑。请对方让它重新上线，或者换一个 Agent。", "怎么恢复", "在这台电脑上打开 xMatrix 桌面 App。", "在这台电脑上打开 xMatrix 桌面 App，或者在它的终端里运行：", "重新上线后，再触发一次。", "等它重新上线…", "重试", "正在重试…", "Windows 不允许 xMatrix 注册后台服务", "这台电脑的权限设置拦住了 xMatrix 创建登录时自动启动的任务，公司或学校管理的电脑上很常见。注册成功之前，Agent 在这台电脑上起不来。", ["退出 xMatrix，右键它的图标选择「以管理员身份运行」，再点「重试」。", "没有管理员权限？请 IT 允许你的账户创建计划任务，或者换一台电脑接入。"], "旧版 xMatrix 还在运行，挡住了更新", "xMatrix 没能替换命令行工具：旧版本的后台服务还占着这个文件。", ["完全退出 xMatrix：菜单 xMatrix → Quit，或者关闭它的所有窗口。", "打开「任务管理器」，在「详细信息」里找到所有 xmatrix.exe，逐个「结束任务」。", "重新打开 xMatrix，点「重试」。"], "后台服务在启动过程中被关掉了", "Windows 从外部结束了它，通常是安装过程中正在替换旧的服务。", ["点「重试」，第二次一般就能起来。", "如果反复出现，重启电脑后再打开 xMatrix。"], "它使用的服务商账号没有剩余额度或余额，这一轮无法继续。", ["等服务商额度重置后（预付费账号要先充值），再让这个 Agent 继续。", "需要尽快继续的话，交给还有额度的其他 Agent 接手。"], "服务商暂时拒绝了更多请求（HTTP 429），这一轮没有做完。", ["等几分钟，再回复它让它接着做。", "如果是订阅额度用完了，要等额度重置；着急的话换一个 Agent 接手。"], "服务商返回了 401 或 403：通常是登录过期、账号受限，或者所在的网络被拦截。", ["在运行它的电脑上重新登录。", "如果那台电脑用了代理或公司网络，确认它能访问服务商。", "然后回复它让它接着做。"], "Agent 长时间没有新输出，或等待的本地后台命令卡住，xMatrix 已中止并重置这一轮（并非网络或代理问题）。", ["检查运行它的电脑上是否有卡住的测试或后台命令。", "回复它让它接着做。"], "运行它的电脑和服务商之间的网络出了问题（超时或连接被断开）。", ["检查那台电脑的网络和代理。", "恢复后回复它让它接着做。"], "运行它的程序意外退出，这一轮没有做完。", ["回复它重试。", "如果反复出现，在运行它的电脑上更新它。"], "服务商没有返回 HTTP 状态或错误码，这一轮停在了当时的位置。", ["回复它，让它接着做。"], "", ["回复它重试。"], "接着做", "该 Agent 仍处于运行中，但长时间没有新的输出或工具进展。", "接下来可以", ["如果正在执行耗时步骤，可以再稍等一会儿。", "直接在这里或右侧协作者面板停止它，或换其他 Agent 接手。"], "停止", "正在停止…", "过程", "当前已不在停滞态", "接下来可以", "xMatrix 的原始记录");
   }
-  return new _M0TP37xmatrix8web__mbt9lib__core20MbtProblemCopyStatic("To fix it", "Details", "The program did not report a specific error.", "Copy", "Copied", "Try again", "Retrying…", "Your message went to it again.", "Your message could not be sent again. Send it once more.", "Open this computer", "No agent started", "The computer was offline when xMatrix tried to start an agent.", "To try again, mention an agent with @ in the original block.", "This computer belongs to someone else in this Space. Ask them to bring it back, or address another agent.", "To bring it back", "Open the xMatrix desktop app on it.", "Open the xMatrix desktop app on it, or run this in its terminal:", "When it's back online, send your message again.", "Waiting for it to come back…", "Try again", "Trying again…", "Windows didn't let xMatrix register its background service", "This computer's permissions blocked creating the task that starts xMatrix when you sign in. This is common on computers a company or school manages. Agents can't start here until it's registered.", ["Quit xMatrix, right-click its icon and choose Run as administrator, then click Try again.", "No administrator rights? Ask your IT team to allow creating a scheduled task for your account, or connect another computer instead."], "An older xMatrix is still running and blocked the update", "xMatrix couldn't replace its command-line tool because a background service from an earlier version still has the file open.", ["Quit xMatrix completely: xMatrix menu → Quit, or close all its windows.", "Open Task Manager, find every xmatrix.exe under Details, and choose End task.", "Open xMatrix again and click Try again."], "The background service was stopped while it was starting", "Windows ended it from outside, which usually happens when an older service is being replaced during setup.", ["Click Try again; it usually starts the second time.", "If it keeps happening, restart the computer and open xMatrix again."], "Its provider account has no usage or balance left, so this turn could not finish.", ["Wait for the provider quota to reset, or top up a prepaid account, before asking this agent to continue.", "To continue sooner, hand the work to another agent with available quota."], "The provider turned down more requests for now (HTTP 429), so this turn didn't finish.", ["Wait a few minutes, then reply to it to continue.", "If its subscription quota is used up, it can continue once the quota resets; in a hurry, hand the work to another agent."], "The provider answered 401 or 403: usually an expired sign-in, a restricted account, or a network that blocks it.", ["Sign it in again on the computer it runs on.", "If that computer uses a proxy or a company network, make sure it can reach the provider.", "Then reply to it to continue."], "The agent went silent for too long or waited on a stuck local command, so xMatrix stopped and reset this turn (not a network or proxy issue).", ["Check whether a local test or background command got stuck.", "Reply to it to continue."], "The network between the computer it runs on and its provider failed (a timeout or a dropped connection).", ["Check that computer's network and proxy.", "Then reply to it to continue."], "The program running it exited unexpectedly, so this turn didn't finish.", ["Reply to it to try again.", "If it keeps happening, update it on the computer it runs on."], "This turn stopped without an HTTP status or an error code from the provider.", ["Reply to it to continue."], "", ["Reply to it to try again."], "To continue", "It is still running without new output or tool progress.", "What you can do", ["Wait a little longer if it is running a slow step.", "Stop it directly here or from the Collaborators panel, or ask another agent to take over."], "Stop", "Stopping…", "Trace", "No longer running stalled", "What you can do", "What xMatrix recorded");
+  return new _M0TP37xmatrix8web__mbt9lib__core20MbtProblemCopyStatic("To fix it", "Details", "The program did not report a specific error.", "Copy", "Copied", "Try again", "Retrying…", "Your request went to it again.", "Your request could not be retried. Try once more.", "Open this computer", "No agent started", "The computer was offline when xMatrix tried to start an agent.", "To try again, mention an agent with @ in the original block.", "This computer belongs to someone else in this Space. Ask them to bring it back, or address another agent.", "To bring it back", "Open the xMatrix desktop app on it.", "Open the xMatrix desktop app on it, or run this in its terminal:", "When it's back online, retry your block.", "Waiting for it to come back…", "Try again", "Trying again…", "Windows didn't let xMatrix register its background service", "This computer's permissions blocked creating the task that starts xMatrix when you sign in. This is common on computers a company or school manages. Agents can't start here until it's registered.", ["Quit xMatrix, right-click its icon and choose Run as administrator, then click Try again.", "No administrator rights? Ask your IT team to allow creating a scheduled task for your account, or connect another computer instead."], "An older xMatrix is still running and blocked the update", "xMatrix couldn't replace its command-line tool because a background service from an earlier version still has the file open.", ["Quit xMatrix completely: xMatrix menu → Quit, or close all its windows.", "Open Task Manager, find every xmatrix.exe under Details, and choose End task.", "Open xMatrix again and click Try again."], "The background service was stopped while it was starting", "Windows ended it from outside, which usually happens when an older service is being replaced during setup.", ["Click Try again; it usually starts the second time.", "If it keeps happening, restart the computer and open xMatrix again."], "Its provider account has no usage or balance left, so this turn could not finish.", ["Wait for the provider quota to reset, or top up a prepaid account, before asking this agent to continue.", "To continue sooner, hand the work to another agent with available quota."], "The provider turned down more requests for now (HTTP 429), so this turn didn't finish.", ["Wait a few minutes, then reply to it to continue.", "If its subscription quota is used up, it can continue once the quota resets; in a hurry, hand the work to another agent."], "The provider answered 401 or 403: usually an expired sign-in, a restricted account, or a network that blocks it.", ["Sign it in again on the computer it runs on.", "If that computer uses a proxy or a company network, make sure it can reach the provider.", "Then reply to it to continue."], "The agent went silent for too long or waited on a stuck local command, so xMatrix stopped and reset this turn (not a network or proxy issue).", ["Check whether a local test or background command got stuck.", "Reply to it to continue."], "The network between the computer it runs on and its provider failed (a timeout or a dropped connection).", ["Check that computer's network and proxy.", "Then reply to it to continue."], "The program running it exited unexpectedly, so this turn didn't finish.", ["Reply to it to try again.", "If it keeps happening, update it on the computer it runs on."], "This turn stopped without an HTTP status or an error code from the provider.", ["Reply to it to continue."], "", ["Reply to it to try again."], "To continue", "It is still running without new output or tool progress.", "What you can do", ["Wait a little longer if it is running a slow step.", "Stop it directly here or from the Collaborators panel, or ask another agent to take over."], "Stop", "Stopping…", "Trace", "No longer running stalled", "What you can do", "What xMatrix recorded");
 }
 function _M0FP37xmatrix8web__mbt9lib__core25format__problem__template(locale, kind, arg) {
   const zh = locale === "zh";
@@ -76985,7 +76985,7 @@ function _M0FP37xmatrix8web__mbt10ui__models38invocation__instance__call__view__
   const failure = _M0FP37xmatrix8web__mbt10ui__models13obj__get__str(obj, "failure");
   const now_ms = _M0MPC16option6Option10unwrap__orGdE(_M0FP37xmatrix8web__mbt10ui__models13obj__get__num(obj, "now"), 0);
   const exec = _M0FP37xmatrix8web__mbt10ui__models13obj__get__obj(obj, "execution");
-  const sent_step = _M0FP37xmatrix8web__mbt10ui__models16make__step__json("Message sent", "done", undefined, undefined);
+  const sent_step = _M0FP37xmatrix8web__mbt10ui__models16make__step__json("Block saved", "done", undefined, undefined);
   let taken_step;
   if (exec === undefined) {
     taken_step = undefined;
@@ -77132,7 +77132,7 @@ function _M0FP37xmatrix8web__mbt10ui__models33invocation__failure__stage__label(
       return "Sending connection confirmation";
     }
     case "relay.bind_delivery": {
-      return "Binding message delivery";
+      return "Binding document delivery";
     }
     case "relay.publish_presence": {
       return "Publishing connection state";
@@ -81267,7 +81267,7 @@ function _M0FP37xmatrix8web__mbt24voice__workspace__models27svd__format__unwatch
 function _M0FP37xmatrix8web__mbt24voice__workspace__models28svd__plan__send__stage__json(active_surface_kind, active_surface_id, active_surface_title, active_channel_id, focused_block_id, directive_text, channels_json) {
   const channel_id = active_surface_kind === "channel" ? active_surface_id : active_channel_id;
   if (channel_id.length === 0) {
-    return "{\"ok\":false,\"message\":\"No active Channel is open to send that message.\"}";
+    return "{\"ok\":false,\"message\":\"No active Flow is open to write that draft.\"}";
   }
   let channel_title;
   if (active_surface_kind === "channel") {
@@ -81326,7 +81326,7 @@ function _M0FP37xmatrix8web__mbt24voice__workspace__models28svd__plan__send__sta
   _M0MPB3Map3setGsRPC14json4JsonE(out, "draft", new _M0DTPC14json4Json6Object(draft));
   const _p = `Confirm send to #${channel_title}`;
   _M0MPB3Map3setGsRPC14json4JsonE(out, "statusLabel", new _M0DTPC14json4Json6String(_p));
-  const _p$2 = `Staged message draft for #${channel_title} awaiting explicit user confirmation in the Voice dock (not sent yet): ${directive_text}`;
+  const _p$2 = `Staged draft for #${channel_title} awaiting explicit user confirmation in the Voice dock (not written yet): ${directive_text}`;
   _M0MPB3Map3setGsRPC14json4JsonE(out, "reply", new _M0DTPC14json4Json6String(_p$2));
   return _M0MPC14json4Json17stringify_2einner(new _M0DTPC14json4Json6Object(out), false, 0, undefined);
 }
@@ -81841,7 +81841,7 @@ function _M0FP37xmatrix8web__mbt24voice__workspace__models35svc__format__channel
   _M0MPC15array5Array14rev__in__placeGsE(full_blocks);
   const sections = new _M0TPB5ArrayGsE([], 0);
   if (oldest_included > 0) {
-    const outline = new _M0TPB5ArrayGsE([`Earlier messages overview (1..${_M0MPC13int3Int18to__string_2einner(oldest_included, 10)} of ${_M0MPC13int3Int18to__string_2einner(n, 10)}):`], 1);
+    const outline = new _M0TPB5ArrayGsE([`Earlier blocks overview (1..${_M0MPC13int3Int18to__string_2einner(oldest_included, 10)} of ${_M0MPC13int3Int18to__string_2einner(n, 10)}):`], 1);
     const rem_raw = token_budget - used_tokens | 0;
     const remaining_budget = rem_raw > 250 ? rem_raw : 250;
     if (0 >= outline.len) {
@@ -81874,7 +81874,7 @@ function _M0FP37xmatrix8web__mbt24voice__workspace__models35svc__format__channel
           const line = `  #${_M0MPC13int3Int18to__string_2einner(seq, 10)} [${author}]: ${_M0FP37xmatrix8web__mbt24voice__workspace__models17vw__compact__text(raw_body, 110)}`;
           const line_cost = _M0FP37xmatrix8web__mbt24voice__workspace__models31svc__estimate__realtime__tokens(line) + 2 | 0;
           if ((outline_tokens + line_cost | 0) > remaining_budget) {
-            _M0MPC15array5Array4pushGRP37xmatrix8web__mbt17dashboard__models18MbtOwnedGitHubLinkE(outline, `  … (${_M0MPC13int3Int18to__string_2einner(oldest_included - i | 0, 10)} more earlier messages; call [[read_channel:${channel_id}]] if needed)`);
+            _M0MPC15array5Array4pushGRP37xmatrix8web__mbt17dashboard__models18MbtOwnedGitHubLinkE(outline, `  … (${_M0MPC13int3Int18to__string_2einner(oldest_included - i | 0, 10)} more earlier blocks; call [[read_channel:${channel_id}]] if needed)`);
             break;
           }
           _M0MPC15array5Array4pushGRP37xmatrix8web__mbt17dashboard__models18MbtOwnedGitHubLinkE(outline, line);
@@ -83466,7 +83466,7 @@ function _M0FP37xmatrix8web__mbt24voice__workspace__models28pa__activation__funn
       break;
     }
   }
-  const _p = new _M0TPB5ArrayGRPC14json4JsonE([_M0FP37xmatrix8web__mbt24voice__workspace__models28pa__activation__funnel__jsonN10make__stepS32167("registered", "Registered", registered), _M0FP37xmatrix8web__mbt24voice__workspace__models28pa__activation__funnel__jsonN10make__stepS32167("space", "Joined or made a Space", space), _M0FP37xmatrix8web__mbt24voice__workspace__models28pa__activation__funnel__jsonN10make__stepS32167("machine", "Connected a Machine", machine), _M0FP37xmatrix8web__mbt24voice__workspace__models28pa__activation__funnel__jsonN10make__stepS32167("agent", "Added an Agent", agent), _M0FP37xmatrix8web__mbt24voice__workspace__models28pa__activation__funnel__jsonN10make__stepS32167("message", "Sent a message of their own", message), _M0FP37xmatrix8web__mbt24voice__workspace__models28pa__activation__funnel__jsonN10make__stepS32167("active", "Active in the last 7 days", active)], 6);
+  const _p = new _M0TPB5ArrayGRPC14json4JsonE([_M0FP37xmatrix8web__mbt24voice__workspace__models28pa__activation__funnel__jsonN10make__stepS32167("registered", "Registered", registered), _M0FP37xmatrix8web__mbt24voice__workspace__models28pa__activation__funnel__jsonN10make__stepS32167("space", "Joined or made a Space", space), _M0FP37xmatrix8web__mbt24voice__workspace__models28pa__activation__funnel__jsonN10make__stepS32167("machine", "Connected a Machine", machine), _M0FP37xmatrix8web__mbt24voice__workspace__models28pa__activation__funnel__jsonN10make__stepS32167("agent", "Added an Agent", agent), _M0FP37xmatrix8web__mbt24voice__workspace__models28pa__activation__funnel__jsonN10make__stepS32167("message", "Wrote to a Flow", message), _M0FP37xmatrix8web__mbt24voice__workspace__models28pa__activation__funnel__jsonN10make__stepS32167("active", "Active in the last 7 days", active)], 6);
   return _M0MPC14json4Json17stringify_2einner(new _M0DTPC14json4Json5Array(_p), false, 0, undefined);
 }
 function _M0FP37xmatrix8web__mbt24voice__workspace__models27pa__weekly__retention__json(users_json, today, cohorts) {
@@ -87608,7 +87608,7 @@ function _M0FP37xmatrix8web__mbt23workspace__view__models40wvm__build__channel__
 }
 function _M0FP37xmatrix8web__mbt23workspace__view__models37wvm__build__channel__nav__item__model(input) {
   const pin_label = input.isPinnedRoot ? `Unpin #${input.channelTitle}` : `Pin #${input.channelTitle}`;
-  const badge_title = input.hasUnreadMention ? `Unread mention in #${input.channelTitle}` : `Unread messages in #${input.channelTitle}`;
+  const badge_title = input.hasUnreadMention ? `Unread mention in #${input.channelTitle}` : `Unread updates in #${input.channelTitle}`;
   return new _M0TP37xmatrix8web__mbt23workspace__view__models22WvmChannelNavItemModel(pin_label, badge_title, `Done with #${input.channelTitle}`, input.unifiedDesktop && input.waitsOnReader, input.unifiedDesktop && (input.isPinnedRoot && !input.waitsOnReader), !input.unifiedDesktop, input.unifiedDesktop && input.linkedPeer, input.unifiedDesktop && input.waitsOnReader, input.unifiedDesktop && (!input.waitsOnReader && input.agentWorking), !input.active && input.isPinnedRoot, input.unifiedDesktop && input.pinnedSectionEnd, input.unifiedDesktop && input.waitsOnReader, input.unifiedDesktop && input.linkedPeer);
 }
 function _M0FP37xmatrix8web__mbt23workspace__view__models41wvm__mobile__pointer__exceeded__tolerance(dx, dy, tolerance) {
@@ -87640,7 +87640,7 @@ function _M0FP37xmatrix8web__mbt23workspace__view__models44wvm__should__show__mo
   return !painted_confirmed && (conversation_count === 0 && (page_loading || !pins_ready));
 }
 function _M0FP37xmatrix8web__mbt23workspace__view__models30wvm__build__mobile__row__model(channel_title, has_mention) {
-  return new _M0TP37xmatrix8web__mbt23workspace__view__models17WvmMobileRowModel(`Open #${channel_title}`, has_mention ? "Unread mention" : "Unread messages");
+  return new _M0TP37xmatrix8web__mbt23workspace__view__models17WvmMobileRowModel(`Open #${channel_title}`, has_mention ? "Unread mention" : "Unread updates");
 }
 function _M0FP37xmatrix8web__mbt23workspace__view__models41wvm__derive__mobile__channel__list__state(input) {
   const skeleton_input = !input.paintedConfirmed && (input.conversationCount === 0 && (input.pageLoading || !input.pinsReady));
@@ -89149,7 +89149,7 @@ function _M0FP37xmatrix8web__mbt23workspace__view__models39wvm__build__local__sa
     const _Some = local_failure;
     failure = _Some;
   }
-  const message_text = failure === "unconfirmed" ? "Save unconfirmed. Your draft is still here." : failure === "denied" ? "Not saved. Check access to this message." : failure === "merge" ? "Original kept. Merge not confirmed." : failure === "files" ? "Text recovered. Attach your files again before saving." : failure === "invalid" ? "Not saved. Review your changes." : has_conflicting_body ? "Another edit needs review." : recalled ? "Removal not confirmed" : "Edit not saved";
+  const message_text = failure === "unconfirmed" ? "Save unconfirmed. Your draft is still here." : failure === "denied" ? "Not saved. Check access to this block." : failure === "merge" ? "Original kept. Merge not confirmed." : failure === "files" ? "Text recovered. Attach your files again before saving." : failure === "invalid" ? "Not saved. Review your changes." : has_conflicting_body ? "Another edit needs review." : recalled ? "Removal not confirmed" : "Edit not saved";
   const conflict_summary = failure === "unconfirmed" ? "Compare with last known saved text" : "Compare with saved text";
   const show_retry = failure === "temporary" || failure === "conflict";
   const retry_label = has_conflicting_body && !recalled ? "Save my version" : "Retry";

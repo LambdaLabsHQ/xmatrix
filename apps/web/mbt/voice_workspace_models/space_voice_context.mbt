@@ -409,7 +409,7 @@ pub fn svc_format_channel_content_json(input_json : String) -> FixedArray[String
   let sections : Array[String] = []
   if oldest_included > 0 {
     let outline : Array[String] = [
-      "Earlier messages overview (1.." +
+      "Earlier blocks overview (1.." +
       oldest_included.to_string() +
       " of " +
       n.to_string() +
@@ -433,7 +433,7 @@ pub fn svc_format_channel_content_json(input_json : String) -> FixedArray[String
             outline.push(
               "  … (" +
               (oldest_included - i).to_string() +
-              " more earlier messages; call [[read_channel:" +
+              " more earlier blocks; call [[read_channel:" +
               channel_id +
               "]] if needed)",
             )

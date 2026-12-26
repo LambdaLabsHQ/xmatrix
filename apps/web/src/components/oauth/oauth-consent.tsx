@@ -12,7 +12,7 @@ import { XMatrixApiError } from "@/lib/query/api-client";
 /** What each scope lets an outside app do, in the person's terms. */
 const SCOPE_TEXT: Record<string, string> = {
   "xmatrix:read": "Read the pages and channels you can read in your Spaces",
-  "xmatrix:write": "Edit pages and send messages as you",
+  "xmatrix:write": "Edit pages and write to Flows as you",
   email: "See your email address",
   profile: "See your name and picture",
   offline_access: "Stay connected until you remove it",

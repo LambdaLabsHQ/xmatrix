@@ -1564,9 +1564,9 @@ fn resolve_connection_retry_section(
     section.timestamp = record.timestamp
     let primary = if error.length() > 0 { error } else { section.body }
     section.body = if primary.length() > 0 {
-      primary + "\nResend the message to retry."
+      primary + "\nRetry the block to continue."
     } else {
-      "Resend the message to retry."
+      "Retry the block to continue."
     }
     return true
   }

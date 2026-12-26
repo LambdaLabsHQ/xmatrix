@@ -1184,7 +1184,7 @@ export function CodexVoiceProvider({
         ?.current()
         ?.appendContext(
           "developer",
-          `[User Confirmed] Posted message to #${draft.channelTitle}: ${draft.body}`,
+          `[User Confirmed] Added block to #${draft.channelTitle}: ${draft.body}`,
         );
     } catch {
       setLastAction(`Failed to send to #${draft.channelTitle}`);
@@ -1197,12 +1197,12 @@ export function CodexVoiceProvider({
     const draft = pendingSend;
     setPendingSend(null);
     if (!draft) return;
-    setLastAction("Cancelled pending message");
+    setLastAction("Cancelled pending draft");
     void slotRef.current
       ?.current()
       ?.appendContext(
         "developer",
-        `[User Cancelled] Did not send staged message to #${draft.channelTitle}.`,
+        `[User Cancelled] Did not write staged draft to #${draft.channelTitle}.`,
       );
   }, [pendingSend]);
 

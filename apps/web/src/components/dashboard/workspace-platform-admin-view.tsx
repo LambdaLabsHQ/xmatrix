@@ -215,7 +215,7 @@ export function PlatformAdminView({ token }: { token?: string }) {
       </div>
       <AdminReadState error={overviewQuery.error} loading={overviewQuery.isFetching} hasData={Boolean(overview)}
         emptyTitle="No platform data yet"
-        emptyBody="Platform statistics appear once the hub has spaces and messages to report.">
+        emptyBody="Platform statistics appear once the hub has spaces and content to report.">
         {overview && <OverviewBody overview={overview} rangeKey={range.key} />}
       </AdminReadState>
     </div>

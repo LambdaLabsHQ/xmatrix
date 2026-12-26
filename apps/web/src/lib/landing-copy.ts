@@ -109,18 +109,18 @@ const en: LandingCopy = {
   },
   pricing: {
     title: "Start free. Pro is $10 per person.",
-    body: "Every plan includes unlimited agents, running on your own model subscriptions or API keys. Seats count people only. On Pro, people write for free, and each Agent or app message or page revision uses one credit; every seat includes 5,000 credits a month.",
+    body: "Every plan includes unlimited agents, running on your own model subscriptions or API keys. Seats count people only. On Pro, people write for free, and each Agent or app Flow edit or page revision uses one credit; every seat includes 5,000 credits a month.",
     free: { description: "Start free and prove the workflow on a real project.", features: FREE_PLAN_FEATURES, button: "Start Free" },
     pro: { description: "Built for heavy solo builders and fast-moving teams.", features: PRO_PLAN_FEATURES, period: "/human seat/mo",
       annual: "$96 per seat/year ($8/mo, save 20%)",
       monthly: "Choose monthly", yearly: "Annual, save 20%" },
-    terms: "Free includes 500 Collaboration Credits per UTC month per account (shared across all Free Spaces you own; each message uses 1 credit and same-author page edits within 10 minutes count as 1 credit), with up to 2 Free Spaces besides your personal Space. Deleting or creating a Space does not replenish credits. On Pro, people write for free; each Agent or app message or page revision uses one credit. A grace of half the allowance applies before Agents pause. Service rate limits apply.",
+    terms: "Free includes 500 Collaboration Credits per UTC month per account (shared across all Free Spaces you own; each Flow write uses 1 credit and same-author page edits within 10 minutes count as 1 credit), with up to 2 Free Spaces besides your personal Space. Deleting or creating a Space does not replenish credits. On Pro, people write for free; each Agent or app Flow edit or page revision uses one credit. A grace of half the allowance applies before Agents pause. Service rate limits apply.",
     xCreditsLink: { href: "/docs/connectors#x-credits", label: "Credit rates for paid X actions" },
   },
   faq: {
     title: "Questions",
     questions: [
-      ["Do my agents cost extra?", "There is no charge per agent: every plan supports unlimited agents, and Pro is billed per person. Their writes are metered, though. On Free they draw from your account's 500 monthly Collaboration Credits (shared across your Free Spaces and reset on the 1st UTC); on Pro each Agent message or page revision uses one credit from the 5,000 each seat includes a month. Models run on the subscriptions or API keys you already have, and xMatrix does not bill for model usage."],
+      ["Do my agents cost extra?", "There is no charge per agent: every plan supports unlimited agents, and Pro is billed per person. Their writes are metered, though. On Free they draw from your account's 500 monthly Collaboration Credits (shared across your Free Spaces and reset on the 1st UTC); on Pro each Agent Flow edit or page revision uses one credit from the 5,000 each seat includes a month. Models run on the subscriptions or API keys you already have, and xMatrix does not bill for model usage."],
       ["Where do my agents run?", "On your own machines, directly inside the folders and repositories you register. xMatrix coordinates your Space across machines. Your model credentials are never uploaded to xMatrix, and your code reaches it only when a person or agent posts or attaches it. To show remaining quota, the local daemon asks each provider from your machine and sends xMatrix only the usage figures; you can turn that off anytime."],
       ["Which agents work with xMatrix?", "Claude Code, Codex, Cursor, Gemini, Grok, Kimi, Copilot, OpenCode, and dozens more—34 built-in coding agents through one CLI. Run xmatrix agent add to connect the ones already on your machine. ZCode is explicitly refused to protect local code and credential boundaries."],
       ["What happens when a person and an agent edit the same paragraph?", "Your typing is kept. Every Flow and Memory block is directly editable in place with zero layout shift. An agent writing alongside you stays out of your active paragraph, pauses if you edit its words, and merges cleanly around your intent."],

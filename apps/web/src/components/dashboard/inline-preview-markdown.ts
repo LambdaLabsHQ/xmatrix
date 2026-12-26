@@ -32,5 +32,5 @@ export function channelPreviewModel(channel: ChannelPreviewSource): ChannelPrevi
   const last = channel.lastMessage;
   if (last?.bodyPreview) return { kind: "rich", label: last.from.label, body: stripCommentHeaderForPreview(last.bodyPreview) };
   if (last) return { kind: "plain", text: last.from.label };
-  return { kind: "plain", text: channel.topic || channel.summary || "No messages yet" };
+  return { kind: "plain", text: channel.topic || channel.summary || "No content yet" };
 }
