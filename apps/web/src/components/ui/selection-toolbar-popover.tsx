@@ -17,6 +17,7 @@ export interface SelectionToolbarFormatting {
 
 export interface SelectionToolbarAction {
   readonly label: string;
+  readonly icon?: ReactNode;
   readonly ariaLabel?: string;
   readonly title?: string;
   readonly dataAction?: string;
@@ -50,7 +51,7 @@ function SelectionFormatButton({
   );
 }
 
-function PrimaryActionButton({
+function ToolbarActionButton({
   action,
   className,
 }: {
@@ -70,7 +71,7 @@ function PrimaryActionButton({
       onClick={action.onClick}
       className={className}
     >
-      <MessageSquare aria-hidden="true" />
+      {action.icon ?? <MessageSquare aria-hidden="true" />}
       <span>{action.label}</span>
     </button>
   );
@@ -86,6 +87,7 @@ export function SelectionToolbarPopover({
   testId,
   formatting,
   primaryAction,
+  secondaryAction,
   mobileQuote,
   onDismissMobile,
   onGuardDismissMouseDown,
@@ -93,6 +95,7 @@ export function SelectionToolbarPopover({
   readonly testId?: string;
   readonly formatting?: SelectionToolbarFormatting | null;
   readonly primaryAction?: SelectionToolbarAction | null;
+  readonly secondaryAction?: SelectionToolbarAction | null;
   /** When set, renders a compact mobile-dock pill with the quoted excerpt and dismiss button. */
   readonly mobileQuote?: string | null;
   readonly onDismissMobile?: () => void;
@@ -101,7 +104,8 @@ export function SelectionToolbarPopover({
   const zh = useReaderLocale() === "zh";
   const showFormatting = Boolean(formatting);
   const showPrimary = Boolean(primaryAction);
-  if (!showFormatting && !showPrimary) return null;
+  const showSecondary = Boolean(secondaryAction);
+  if (!showFormatting && !showPrimary && !showSecondary) return null;
 
   if (mobileQuote !== undefined && mobileQuote !== null) {
     return (
@@ -112,8 +116,14 @@ export function SelectionToolbarPopover({
         className="flex max-w-[calc(100vw-2rem)] items-center gap-1.5 rounded-full py-1 pr-1.5 pl-3 text-xs text-foreground"
       >
         <span className="max-w-[11rem] truncate text-muted-foreground">“{mobileQuote}”</span>
+        {secondaryAction && (
+          <ToolbarActionButton
+            action={secondaryAction}
+            className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-full border border-border/80 bg-background/80 px-2.5 text-xs font-medium text-foreground transition active:opacity-85 [&_svg]:size-3.5"
+          />
+        )}
         {primaryAction && (
-          <PrimaryActionButton
+          <ToolbarActionButton
             action={primaryAction}
             className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-full bg-foreground px-3 text-xs font-medium text-background transition active:opacity-85 [&_svg]:size-3.5"
           />
@@ -179,7 +189,7 @@ export function SelectionToolbarPopover({
           >
             <Strikethrough />
           </SelectionFormatButton>
-          {showPrimary && (
+          {(showPrimary || showSecondary) && (
             <span
               aria-hidden="true"
               className="app-paper-popover-divider w-px self-stretch bg-[color-mix(in_oklch,var(--foreground)_12%,transparent)]"
@@ -187,8 +197,20 @@ export function SelectionToolbarPopover({
           )}
         </>
       )}
+      {secondaryAction && (
+        <ToolbarActionButton
+          action={secondaryAction}
+          className="flex h-8 cursor-pointer items-center gap-1.5 px-2.5 text-sm text-foreground transition-colors hover:bg-muted/70 [&_svg]:size-4"
+        />
+      )}
+      {showSecondary && showPrimary && (
+        <span
+          aria-hidden="true"
+          className="app-paper-popover-divider w-px self-stretch bg-[color-mix(in_oklch,var(--foreground)_12%,transparent)]"
+        />
+      )}
       {primaryAction && (
-        <PrimaryActionButton
+        <ToolbarActionButton
           action={primaryAction}
           className="flex h-8 cursor-pointer items-center gap-1.5 px-3 text-sm text-foreground transition-colors hover:bg-muted/70 [&_svg]:size-4"
         />

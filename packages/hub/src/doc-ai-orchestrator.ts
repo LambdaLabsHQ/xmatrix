@@ -60,7 +60,38 @@ export interface PreparedDocAiTurn {
   stream(): AsyncGenerator<DocAiTurnEvent>;
 }
 
+function buildSelectionEditPrompt(req: DocAiTurnRequest): DocAiGatewayMessage[] {
+  const edit = req.selectionEdit!;
+  const actionDirective: Record<typeof edit.action, string> = {
+    rewrite: "Rewrite the highlighted excerpt so it is clearer, tighter, and more natural while preserving its original meaning and tone.",
+    expand: "Expand the highlighted excerpt with concrete, well-structured detail while staying faithful to its topic and voice.",
+    summarize: "Summarize the highlighted excerpt concisely, keeping only the essential points.",
+    translate: edit.targetLocale
+      ? `Translate the highlighted excerpt into ${edit.targetLocale} accurately and naturally.`
+      : "Translate the highlighted excerpt into English if it is primarily non-English, or into Simplified Chinese if it is primarily English.",
+    custom: `Apply the user's editing instruction to the highlighted excerpt.`,
+  };
+  const systemMessage: DocAiGatewayMessage = {
+    role: "system",
+    content: [
+      `Inline Page selection transform (${edit.action}).`,
+      actionDirective[edit.action],
+      "Return ONLY the transformed replacement text for the highlighted excerpt (plain prose or Markdown matching the excerpt's style).",
+      "Do not include any preamble, explanation, quote wrapper, or outer code fences unless the excerpt itself is a code block. Do not call tools.",
+    ].join(" "),
+  };
+  const instructionLine = edit.action === "custom" ? `Instruction: ${req.prompt}\n\n` : "";
+  const userMessage: DocAiGatewayMessage = {
+    role: "user",
+    content: `${instructionLine}<selected_excerpt>\n${edit.selectedText}\n</selected_excerpt>`,
+  };
+  return [systemMessage, userMessage];
+}
+
 function buildInitialMessages(req: DocAiTurnRequest): DocAiGatewayMessage[] {
+  if (req.selectionEdit) {
+    return buildSelectionEditPrompt(req);
+  }
   // The gateway owns system instructions. Keep client-supplied surface IDs in
   // the user's message, at the same trust level as the prompt and history.
   const context = req.containerKind || req.pageId || req.channelId
@@ -134,9 +165,14 @@ export async function prepareDocAiTurn(input: DocAiTurnExecutionInput): Promise<
     }
   }
 
-  const maxStepCap = isSetupGuide ? 4 : DOC_AI_MAX_TOOL_STEPS;
+  const isSelectionEdit = Boolean(input.request.selectionEdit);
+  const maxStepCap = isSelectionEdit ? 1 : isSetupGuide ? 4 : DOC_AI_MAX_TOOL_STEPS;
   const maxSteps = Math.max(1, Math.min(maxStepCap, input.maxToolSteps ?? maxStepCap));
-  const advertisedTools = isSetupGuide ? DOC_AI_SETUP_TOOL_DEFINITIONS : DOC_AI_TOOL_DEFINITIONS;
+  const advertisedTools = isSelectionEdit
+    ? []
+    : isSetupGuide
+      ? DOC_AI_SETUP_TOOL_DEFINITIONS
+      : DOC_AI_TOOL_DEFINITIONS;
 
   async function* stream(): AsyncGenerator<DocAiTurnEvent> {
     const startedAt = Date.now();
@@ -206,7 +242,7 @@ export async function prepareDocAiTurn(input: DocAiTurnExecutionInput): Promise<
               pool: reservation.pool,
             },
             messages,
-            tools: advertisedTools,
+            ...(advertisedTools.length > 0 ? { tools: advertisedTools } : {}),
             cacheKey,
             contextHints: {
               cacheKey,
@@ -266,7 +302,7 @@ export async function prepareDocAiTurn(input: DocAiTurnExecutionInput): Promise<
         completedSteps += 1;
         stopReason = stepStopReason;
 
-        if (pendingToolCalls.length === 0) {
+        if (pendingToolCalls.length === 0 || isSelectionEdit) {
           break;
         }
 
