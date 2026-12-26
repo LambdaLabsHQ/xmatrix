@@ -292,6 +292,13 @@ export async function advanceReborn(tx: DatabaseTransaction, input: Record<strin
   const run = object(row.run_input_json), instance = object(row.instance_input_json);
   // Re-check current grants/registration/workspace through the canonical creators.
   await create(run, instance);
+  // The predecessor and Instance are locked. Move only approvals made
+  // while asleep, once, without renewing their approval timestamp.
+  if (!handoff && row.kind === "wake") {
+    await execQuery(tx, "reborn_activate_sleeping_card_approvals_v1", `UPDATE data.run_secret_approvals
+      SET run_id=$3,pending_wake=false WHERE space_id=$1 AND run_id=$2 AND pending_wake IS TRUE`,
+      [spaceId, row.source_run_id, row.successor_run_id]);
+  }
   // A NULL kind predates wakes and is a reborn or a handoff.
   if (!handoff && row.kind !== "wake") {
     await settleRebornBacklog(tx, { spaceId, channelId: String(row.channel_id),

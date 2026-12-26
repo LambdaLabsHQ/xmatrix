@@ -112,8 +112,24 @@ a card in the Run's Channel (`POST /api/secret-requests`, message kind
 `xmatrix.system.secret-request`); for a secret it may already read, nothing is
 posted. A Space admin answers it (`POST /api/secret-requests/fulfill`, under the
 admin's session): one click for a secret the Space holds, or the value for a
-new one (saved as `ask`). Either way that Run may read it at once. Nothing
-passes through the daemon, and the value never appears in the Channel.
+new one (saved as `ask`). A live Run can use it immediately. The value never
+appears in the Channel or in an Agent notification.
+
+After sleep, the Web submits the original card id with the decision. The Hub
+checks the stored card, the admin's current access, the selected aliases and
+the requesting Instance's registration. Only automatic wakes of that same
+Instance can connect a card's original Run to its current Run. An explicit
+stop, handoff or manual reborn ends that continuity. A legacy request without
+a card id still needs the original live Run.
+
+An approval made during sleep is pending until the next automatic wake. The
+Instance rebind moves only those pending approvals in its transaction, clearing
+`pending_wake` and preserving the approver and approval time. Rotation and
+membership checks still apply at use. Earlier Run grants stay behind. If
+another answer already woke the Instance, the approval goes to the current
+Run. A batch decision still changes only the selected aliases to `auto`.
+The approval transaction records one targeted inbox notification per card
+and selection so a retry cannot repeat a late grant.
 
 ## Asking a Machine's owner to sign a harness in
 

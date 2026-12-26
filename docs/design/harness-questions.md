@@ -54,5 +54,13 @@ sequence-less `channel_message_received` frame and maps its acknowledgement
 to the inbox. This allocates no document sequence and moves no read cursor.
 A person can still interrupt the turn by typing a new instruction.
 
+A sleeping or interrupted Instance receives its answer through the same targeted
+wake used by other inbox work. The inbox id names the initial prompt, including
+when the Machine reconnects. Only the original Run can use the parked request
+key. A successor sees the selected values as user input, with the same id on
+replay so the wrapper can acknowledge the initial prompt's echo. It cannot
+apply a previous permission decision to a new tool request. Explicit stops
+and withdrawn cards retain their usual behavior.
+
 Code: `packages/cli-rs/crates/runtime/src/runtime_harness_questions.rs`
 (mapping and parking) and `apps/web/src/components/dashboard/questionnaire-card.tsx`.

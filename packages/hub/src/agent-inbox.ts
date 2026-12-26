@@ -4,7 +4,7 @@ import {
   type AuthorityDatabase,
   type DatabasePlacementContext,
 } from "@xmatrix/db";
-import { AGENT_INBOX_INSTRUCTIONS, extractAgentInboxWakeSpec, QUESTIONNAIRE_ANSWER_WAKE_KIND, sha256Hex } from "@xmatrix/protocol";
+import { AGENT_INBOX_INSTRUCTIONS, type AgentInstructionKind, extractAgentInboxWakeSpec, QUESTIONNAIRE_ANSWER_WAKE_KIND, sha256Hex } from "@xmatrix/protocol";
 import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
 import { relayRuntimeCellsForOwners } from "./relay-authority-locator";
 import {
@@ -12,6 +12,7 @@ import {
   postgresMessageRoute,
   withPostgresMessageRequestScope,
 } from "./postgres-message-authority";
+import { questionnaireResumePrompt } from "./questionnaire-answer";
 import { wakeRestingInstances } from "./registration-launch-dispatch";
 import type { Env } from "./types";
 
@@ -172,17 +173,30 @@ export async function issueAgentInstruction(env: Env, input: {
   }
   // A failed socket delivery leaves a durable pending entry. Only actual
   // work starts a resting Run. Its initial prompt carries this same id.
-  await Promise.all(entries.map(async entry => {
-    const instanceId = entry.targetInstanceId!;
-    const result = await deliverAgentInboxWake(env, { channelId, instanceId, wake: agentInboxFrame(entry) })
-      .catch(() => ({ delivered: false }));
-    if (!result.delivered && AGENT_INBOX_INSTRUCTIONS.kinds[spec.wakeKind] === "work") {
-      await wakeRestingInstances(env, {
-        commandId: requestId, channelId, sourceMessageId: inboxId, targetInstanceId: instanceId, prompt: entry.body,
-      });
-    }
-  }));
+  await Promise.all(entries.map(entry => deliverAgentInboxWakeOrResume(env, entry)));
   return inboxId;
+}
+
+export function inboxWakePrompt(entry: Pick<AgentInboxEntry, "wakeKind" | "payload" | "body">) {
+  return entry.wakeKind === QUESTIONNAIRE_ANSWER_WAKE_KIND ? questionnaireResumePrompt(entry.payload) : entry.body;
+}
+
+export async function deliverAgentInboxWakeOrResume(env: Env,
+  entry: Omit<AgentInboxEntry, "acknowledgedAt" | "spaceId">) {
+  const { channelId, inboxId, targetInstanceId: instanceId } = entry;
+  if (!instanceId) return false;
+  const result = await deliverAgentInboxWake(env, { channelId, instanceId, wake: agentInboxFrame(entry) })
+    .catch(() => ({ delivered: false }));
+  const work = entry.wakeKind === QUESTIONNAIRE_ANSWER_WAKE_KIND ||
+    AGENT_INBOX_INSTRUCTIONS.kinds[entry.wakeKind as AgentInstructionKind] === "work";
+  if (!result.delivered && work) {
+    const resumed = await wakeRestingInstances(env, {
+      commandId: `agent-inbox:${inboxId}`.slice(0, 200), channelId, sourceMessageId: inboxId,
+      targetInstanceId: instanceId, prompt: inboxWakePrompt(entry),
+    });
+    return resumed.woken.length > 0;
+  }
+  return result.delivered;
 }
 
 export async function currentInboxCoWrite(env: Env, channelId: string) {

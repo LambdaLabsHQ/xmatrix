@@ -58,6 +58,7 @@ integration("launch, reborn, handoff, resting wake, managed cwd, native models, 
     await applyTestMigrations(setup, LAUNCH_MIGRATIONS, rewrite);
     await sql(`ALTER TABLE data.instances ADD COLUMN IF NOT EXISTS presentation_json jsonb NOT NULL DEFAULT '{}'::jsonb;
       CREATE TABLE data.space_members (space_id text,user_id text,role text,email text);
+      CREATE TABLE data.run_secret_approvals (space_id text,run_id text,secret_ref text,PRIMARY KEY (run_id,secret_ref));
       CREATE TABLE data.spaces (space_id text PRIMARY KEY,metadata_json jsonb);
       CREATE TABLE data.pages (space_id text,page_id text);
       CREATE TABLE data.page_co_writing (space_id text,page_id text,conversation_id text,started_by_user_id text,started_at timestamptz,ended_at timestamptz);
@@ -86,6 +87,7 @@ integration("launch, reborn, handoff, resting wake, managed cwd, native models, 
       ALTER TABLE data.registration_stop_intents ALTER COLUMN host_id DROP NOT NULL;
       ALTER TABLE data.registration_stop_intents ADD COLUMN hostname text`);
 
+    await applyTestMigrations(setup, ["0351_expand_sleeping_card_approvals.sql"], rewrite);
     const key = { spaceId: "space", ownerUserId: "owner", machineId: "machine", harness: "codex" };
     const placement = { spaceId: "space", shardId: "test", placementEpoch: 1 };
     const limits = { workspaces: ["workspace"], models: ["model"], secrets: [], capabilities: [], maxConcurrent: 4 };
@@ -824,7 +826,11 @@ integration("launch, reborn, handoff, resting wake, managed cwd, native models, 
     await insertMsg(quietId, "first edit", { authorKind: "system", authorId: "xmatrix", seq: 31, ver: 2, edited: true, rawTargets: null });
     // XMATRIX-HUB-KE regression: a woken Run whose own wake intent is still 'prepared'
     // must never self-block handoff stopRestingInstances with 409 reborn_pending.
+    await sql(`INSERT INTO data.run_secret_approvals (space_id,run_id,secret_ref,pending_wake)
+      VALUES ('space',$1,'existing',NULL),('space',$1,'pending',TRUE)`, [repoSleeper.runId]);
     await reborn.advance({ intentId: repoWakeId, actorUserId: "owner", channelId: "channel" });
+    assert.deepEqual((await sql("SELECT run_id,pending_wake FROM data.run_secret_approvals ORDER BY secret_ref")).rows,
+      [{ run_id: repoSleeper.runId, pending_wake: null }, { run_id: repoWakeId, pending_wake: false }]);
     await sql("UPDATE data.agent_reborn_intents SET lease_owner='coord-1',lease_until=clock_timestamp()+interval '30 seconds' WHERE intent_id=$1", [repoWakeId]);
     await sql("UPDATE data.instances SET status='online',rest_state=NULL WHERE instance_id=$1 AND run_id=$2", [repoSleeper.instanceId, repoWakeId]);
     assert.deepEqual((await rt.stopRestingInstances({
