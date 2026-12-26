@@ -211,6 +211,11 @@ hits the historical revision cap, fetch the remaining endpoints in the same
 desktop lane, one at a time, up to the existing 12-revision prefetch limit.
 Recheck eligibility before each read. A hover can also prepare these
 snapshots. On selection the card shares the pending revision query.
+An inline diff, Page history or recent changes can request just the Markdown
+before an edit card asks for the same revision. A cached body can satisfy
+a diff, but only the complete document can supply the card. On a cache miss,
+the same user, Space, Page and revision share one document request in either
+order. Leaving a speculative reader cannot cancel another reader's request.
 
 A manual link keeps its source when the Flow edits the Page. Its inline
 view needs a current document even if the opening contains the summary
