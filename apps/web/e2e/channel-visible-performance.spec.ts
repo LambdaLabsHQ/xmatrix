@@ -432,45 +432,50 @@ async function prepareOffscreenChannel(page: Page) {
   return { id, text, batches, pane, row, history };
 }
 
-async function prepareCappedBundle(page: Page, pending: boolean) {
+async function prepareCappedBundle(page: Page, missing: "edit base" | "manual link document", pending: boolean) {
   const { id, text, history, pane, row } = await prepareOffscreenChannel(page);
-  const { pageRevisions, ...bundle } = buildSwitchBundle(id);
-  // The full document supplies r2. The historical revision budget can
-  // run out after the edit index is known but before r1 is included.
-  const base = Object.values(pageRevisions).find(doc => doc.revision === 1)!;
+  const { pageRevisions, pageDocuments, ...bundle } = buildSwitchBundle(id);
+  // Vary just the missing dependency. A manual link retains its source
+  // after an edit. Its two immutable diff endpoints cannot supply the live document.
+  const needsBase = missing === "edit base";
+  const openBundle = needsBase ? { ...bundle, pageDocuments } : {
+    ...bundle, pageRevisions, linkedPages: bundle.linkedPages.map(link => ({ ...link, source: "manual" })),
+  };
+  const doc = needsBase ? Object.values(pageRevisions).find(rev => rev.revision === 1)! : Object.values(pageDocuments)[0]!;
   await fixtureRule(page, {
     id: "capped-open", pattern: "**/api/xmatrix/channels/open",
-    responder: { kind: "static", forChannelId: id, json: { history, openBundle: bundle } },
+    responder: { kind: "static", forChannelId: id, json: { history, openBundle } },
   });
   await fixtureRule(page, {
-    id: "edit-base", pattern: `**/api/xmatrix/spaces/*/pages/${base.pageId}?revision=1`,
-    responder: { kind: pending ? "deferred" : "static", json: { page: base } },
+    id: "missing-document", pattern: `**/api/xmatrix/spaces/*/pages/${doc.pageId}${needsBase ? "?revision=1" : ""}`,
+    responder: { kind: pending ? "deferred" : "static", json: { page: doc } },
   });
   await pane.evaluate(el => { el.scrollTop = el.scrollHeight; });
   await expect(row).toBeInViewport();
   await expect.poll(() => fixtureRequests(page, "capped-open")).toHaveLength(1);
-  await expect.poll(() => fixtureRequests(page, "edit-base"), { timeout: 3000 }).toHaveLength(1);
+  await expect.poll(() => fixtureRequests(page, "missing-document"), { timeout: 3000 }).toHaveLength(1);
   await deferAllChannelReads(page, id);
   return { id, text, row };
 }
 
-test("a capped opening bundle warms the missing edit base before the press", async ({ page }) => {
-  const { id, text } = await prepareCappedBundle(page, false);
-  await clickAndVerifyWarmFrame(page, id, text);
-  expect(await fixtureRequests(page, "held-pages")).toHaveLength(0);
-});
+for (const missing of ["edit base", "manual link document"] as const) {
+  test(`a capped opening bundle warms the missing ${missing} before the press`, async ({ page }) => {
+    const { id, text } = await prepareCappedBundle(page, missing, false);
+    await clickAndVerifyWarmFrame(page, id, text);
+    expect(await fixtureRequests(page, "held-pages")).toHaveLength(0);
+  });
 
-test("a press joins a pending edit base as a preload without rereading the window", async ({ page }) => {
-  const { id, text, row } = await prepareCappedBundle(page, true);
-  await releaseFixture(page, "edit-base", "pointerup");
-  await row.click();
-  await assertSwitchVisible(page, id, text);
-  await expect.poll(() => fixtureRequestBodies(page, "sample-timing")).toEqual([
-    expect.objectContaining({ cache: "preload", messagesMs: 0, visibleMs: expect.any(Number) }),
-  ]);
-  await assertNoReplacementOpen(page, id);
-  expect(await fixtureRequests(page, "held-pages")).toHaveLength(0);
-});
+  test(`a press joins a pending ${missing} as a preload without rereading the window`, async ({ page }) => {
+    const { id, text, row } = await prepareCappedBundle(page, missing, true);
+    await releaseFixture(page, "missing-document", "pointerup");
+    await row.click();
+    await assertSwitchVisible(page, id, text);
+    const { timing } = await completedSwitchTiming(page);
+    expect(timing).toMatchObject({ cache: "preload", messagesMs: 0 });
+    await assertNoReplacementOpen(page, id);
+    expect(await fixtureRequests(page, "held-pages")).toHaveLength(0);
+  });
+}
 
 test("an inline edit-linked Memory window warms its missing head-1 diff baseline before the press", async ({ page }) => {
   const { id, text, history, pane, row } = await prepareOffscreenChannel(page);
