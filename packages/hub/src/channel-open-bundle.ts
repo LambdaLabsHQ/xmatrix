@@ -1,15 +1,18 @@
 import { PostgresPageRepository, type PostgresMessagePlacement } from "@xmatrix/db";
 import {
   CHANNEL_LOAD_PLAN_SPEC,
+  deriveOpeningInlineMemoryRequirements,
+  deriveOpeningMessagePageTargets,
   hasOperationalAgentInvocation,
   isLiveOverviewTimeline,
-  isSpaceLiveSourceMetadata,
+  linkNeedsInlinePageDocument,
+  MAX_CONVERSATION_LINKED_PAGES,
   MAX_FOLD_EXPANDED_HISTORY_LIMIT,
-  messageReferenceSpans,
   pageSectionTitles,
   parseAgentStopInvocation,
   parseAutoLaunchMentions,
   parseConnectorInvocation,
+  selectPreferredConversationPageLinks,
   visibleOwnedPrivateConnectorResultIds,
   type AgentInvocationQueryPage,
   type BlockEvaluationTraceRecord,
@@ -41,7 +44,7 @@ const MAX_BUNDLE_MESSAGE_IDS = CHANNEL_LOAD_PLAN_SPEC.envelope.maxFoldedHistoryS
 const MAX_BUNDLE_PAGE_DOCUMENTS = CHANNEL_LOAD_PLAN_SPEC.envelope.maxDocuments;
 const MAX_BUNDLE_PAGE_SUMMARIES = CHANNEL_LOAD_PLAN_SPEC.envelope.maxSummaries;
 const MAX_BUNDLE_PAGE_REVISIONS = CHANNEL_LOAD_PLAN_SPEC.envelope.maxRevisions;
-const MAX_BUNDLE_LINKED_PAGES = 12;
+const MAX_BUNDLE_LINKED_PAGES = MAX_CONVERSATION_LINKED_PAGES;
 const MAX_BATCH_TAIL_PAGE_SUMMARIES = 48;
 
 /** Only attest a version the history or edits read actually supplied. */
@@ -281,12 +284,8 @@ export function extractBundleWindowTargets(
   const launchIds: string[] = [];
   const launchQueryIds: string[] = [];
   const agentIds: string[] = [];
-  const inlineEmbedIds: string[] = [];
-  const inlineChipIds: string[] = [];
   const seenLaunch = new Set<string>();
   const seenAgent = new Set<string>();
-  const seenEmbed = new Set<string>();
-  const seenChip = new Set<string>();
 
   // Scan newest-to-oldest so windows larger than the per-query caps always
   // keep the Frame-0 visible tail messages and newest inline Memory references
@@ -329,32 +328,19 @@ export function extractBundleWindowTargets(
         agentIds.push(id);
       }
     }
-    if (!message.recalledAt && !isSpaceLiveSourceMetadata(message.metadata) && /page:/iu.test(rawBody)) {
-      for (const span of messageReferenceSpans(rawBody)) {
-        if (span.kind !== "page") continue;
-        if (span.blockId?.trim()) {
-          if (!seenEmbed.has(span.pageId)) {
-            seenEmbed.add(span.pageId);
-            inlineEmbedIds.push(span.pageId);
-          }
-        } else if (!seenChip.has(span.pageId)) {
-          seenChip.add(span.pageId);
-          inlineChipIds.push(span.pageId);
-        }
-      }
-    }
   }
   launchIds.reverse();
   launchQueryIds.reverse();
   agentIds.reverse();
   const privateIds = visibleOwnedPrivateConnectorResultIds(messages, actorUserId, MAX_BUNDLE_MESSAGE_IDS);
+  const { inlineEmbedPageIds, inlineChipOnlyPageIds } = deriveOpeningMessagePageTargets(messages);
   return {
     launchSourceMessageIds: launchIds,
     launchQueryMessageIds: launchQueryIds,
     agentMessageIds: agentIds,
     ownedPrivateResultMessageIds: privateIds,
-    inlineEmbedPageIds: inlineEmbedIds,
-    inlineChipOnlyPageIds: inlineChipIds.filter((pageId) => !seenEmbed.has(pageId)),
+    inlineEmbedPageIds: [...inlineEmbedPageIds],
+    inlineChipOnlyPageIds: [...inlineChipOnlyPageIds],
   };
 }
 
@@ -489,18 +475,32 @@ export async function finishChannelOpenBundle(
     const trailEditedPageIds: string[] = [];
     const linkedCandidates: Array<{ pageId: string; alwaysInclude: boolean }> = [];
     if (!input.parallelReads.regionOnly && !liveOverview) {
-      for (const entry of memoryContext?.entries ?? []) {
-        if (entry.verb === "editing") trailEditedPageIds.push(entry.pageId);
-        if (entry.blockId.trim().length > 0) trailBlockPageIds.push(entry.pageId);
+      // Single protocol source of truth shared with Web openingContextStatus & warmup:
+      // rank links by `selectPreferredConversationPageLinks`, keep only links needing
+      // full inline docs (`linkNeedsInlinePageDocument`), and include only `editing`
+      // cursor-trail sections so read-only trails / resolved quotes never starve `maxDocuments`.
+      const inlineRequirements = deriveOpeningInlineMemoryRequirements({
+        channelId: input.channelId,
+        isLiveOverview: false,
+        links: memoryContext?.links,
+        trail: memoryContext?.entries,
+        maxLinkedPages: MAX_BUNDLE_LINKED_PAGES,
+      });
+      for (const req of inlineRequirements) {
+        if (req.alwaysAutoDiff) trailEditedPageIds.push(req.pageId);
       }
-      for (const link of memoryContext?.links ?? []) {
-        if (link.source === "edit" && typeof link.blockId === "string" && link.blockId.trim().length > 0) {
-          trailEditedPageIds.push(link.pageId);
-        }
-        linkedCandidates.push({
-          pageId: link.pageId,
-          alwaysInclude: link.source !== "read" || Boolean(link.anchor?.quote),
-        });
+      const linkedSet = new Set<string>();
+      for (const [pageId, link] of selectPreferredConversationPageLinks(
+        memoryContext?.links ?? [],
+        input.channelId,
+        MAX_BUNDLE_LINKED_PAGES,
+      )) {
+        if (!linkNeedsInlinePageDocument(link)) continue;
+        linkedSet.add(pageId);
+        linkedCandidates.push({ pageId, alwaysInclude: true });
+      }
+      for (const req of inlineRequirements) {
+        if (!linkedSet.has(req.pageId)) trailBlockPageIds.push(req.pageId);
       }
     }
     const provenNoPageEdits =
@@ -731,23 +731,10 @@ export async function readBatchTailPageSummaries(
     readonly actorUserId: string;
   },
 ): Promise<Record<string, ChannelOpenBundlePageSummary> | undefined> {
-  const seen = new Set<string>();
-  const pageIds: string[] = [];
-  for (const tail of input.tails) {
-    for (const raw of tail.messages) {
-      if (raw.recalledAt || raw.deletedAt || isSpaceLiveSourceMetadata(raw.metadata)) continue;
-      const body = typeof raw.body === "string" ? raw.body : "";
-      if (!body || !/page:/iu.test(body)) continue;
-      for (const span of messageReferenceSpans(body)) {
-        if (span.kind !== "page" || seen.has(span.pageId)) continue;
-        seen.add(span.pageId);
-        pageIds.push(span.pageId);
-        if (pageIds.length >= MAX_BATCH_TAIL_PAGE_SUMMARIES) break;
-      }
-      if (pageIds.length >= MAX_BATCH_TAIL_PAGE_SUMMARIES) break;
-    }
-    if (pageIds.length >= MAX_BATCH_TAIL_PAGE_SUMMARIES) break;
-  }
+  const pageIds = deriveOpeningMessagePageTargets(
+    input.tails.flatMap((tail) => tail.messages),
+    { maxCitations: MAX_BATCH_TAIL_PAGE_SUMMARIES },
+  ).citationPageIds;
   if (pageIds.length === 0) return undefined;
   const pageRepo = createPageRepository(env);
   const summaries = await pageRepo.readSummaries({

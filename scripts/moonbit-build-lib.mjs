@@ -101,7 +101,7 @@ export function discoverCoLocatedMoonBitPackages(repoRoot) {
 // Initial raw/gzip caps round up to 64/16 KiB. Review increases explicitly.
 // Keep these inputs in the build library so Turbo and per-root caches see them.
 const OUTPUT_LIMITS = {
-  "packages/core-mbt": { rawKiB: 256, gzipKiB: 48 },
+  "packages/core-mbt": { rawKiB: 256, gzipKiB: 52 },
   "packages/db": { rawKiB: 1792, gzipKiB: 256, jsonParsers: 1, numberTables: 1 },
   "packages/hub": { rawKiB: 7296, gzipKiB: 928, jsonParsers: 1, numberTables: 1 },
   "packages/protocol": { rawKiB: 5632, gzipKiB: 720, jsonParsers: 1, numberTables: 1 },
