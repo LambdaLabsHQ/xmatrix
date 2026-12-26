@@ -1,6 +1,8 @@
 "use strict";
 
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
 const { performance } = require("node:perf_hooks");
 const { test } = require("node:test");
 const vm = require("node:vm");
@@ -30,6 +32,13 @@ const {
   HIGHLIGHT_INHERITANCE_ATTRIBUTE,
   HIGHLIGHT_INHERITANCE_MODE_SCRIPT,
 } = require("../ui/highlight-inheritance-mode.ts");
+const {
+  clipRangeToProseTextNodes,
+  collectRestingProseRuns,
+  restingMarkdownPoint,
+  restingProseHighlightRanges,
+} = require("./resting-markdown-point.ts");
+const { resolveMarkdownCaretOffsetInSlice } = require("./live-block-dom-helpers.ts");
 const { commitSent, editText, emptyDraft } = require("./composer-draft-algebra.ts");
 const { selectComposerReference } = require("./composer-invocation-bindings.ts");
 const {
@@ -799,4 +808,185 @@ test("command state, invocation spans, editor utils, completion position, extern
     resolveDocumentOpeningAnchor({ rows: editedMid, openRedexes: [], targetRowIndex: 0, targetSource: "preview" }),
     centerAt(0),
   );
+});
+
+test("cross-block highlight uses visible selection wash and excludes working cursors / foreign UI from endpoint mapping", () => {
+  const globalsCss = fs.readFileSync(path.resolve(__dirname, "../../app/globals.css"), "utf8");
+  const highlightRule = globalsCss.match(/::highlight\(flow-cross-select\)\s*\{[^}]*\}/u)?.[0] ?? "";
+  assert.ok(highlightRule.includes("var(--local-human-selection-bg, oklch(0.3 0 0 / 0.18))"), highlightRule);
+  assert.ok(!highlightRule.includes("var(--accent"), "flow-cross-select must not use near-paper --accent token");
+
+  const fallbackMatch = HIGHLIGHT_INHERITANCE_MODE_SCRIPT.match(/::highlight\(flow-cross-select\)\{[^}]*\}/u)?.[0] ?? "";
+  assert.ok(fallbackMatch.includes("var(--local-human-selection-bg,oklch(0.3 0 0 / 0.18))"), fallbackMatch);
+  assert.ok(!fallbackMatch.includes("var(--accent"), "fallback flow-cross-select must not use --accent");
+
+  const prevNodeFilter = globalThis.NodeFilter;
+  globalThis.NodeFilter = { SHOW_TEXT: 4 };
+  try {
+    const createMockTree = () => {
+      const textNode = (data, parent) => ({
+        nodeType: 3,
+        data,
+        length: data.length,
+        parentElement: parent,
+      });
+      const elNode = (tag, attrs = {}, parent = null) => {
+        const el = {
+          nodeType: 1,
+          tagName: tag.toUpperCase(),
+          attrs,
+          parentElement: parent,
+          children: [],
+          matches(selector) {
+            return selector.split(",").map((s) => s.trim()).some((part) => {
+              if (part.startsWith("[") && part.endsWith("]")) {
+                const inner = part.slice(1, -1);
+                const eq = inner.indexOf("=");
+                if (eq < 0) return Object.prototype.hasOwnProperty.call(this.attrs, inner);
+                const key = inner.slice(0, eq);
+                const val = inner.slice(eq + 1).replace(/^['"]|['"]$/gu, "");
+                return this.attrs[key] === val;
+              }
+              if (part.startsWith(".")) {
+                const classes = (this.attrs.class ?? "").split(/\s+/u);
+                return classes.includes(part.slice(1));
+              }
+              return this.tagName === part.toUpperCase();
+            });
+          },
+          append(...nodes) {
+            for (const n of nodes) {
+              n.parentElement = this;
+              this.children.push(n);
+            }
+            return this;
+          },
+        };
+        return el;
+      };
+      const walkText = (root, out = []) => {
+        for (const child of root.children ?? []) {
+          if (child.nodeType === 3) out.push(child);
+          else walkText(child, out);
+        }
+        return out;
+      };
+      const orderIndex = (root) => {
+        const list = [];
+        const visit = (n) => {
+          list.push(n);
+          for (const c of n.children ?? []) visit(c);
+        };
+        visit(root);
+        return list;
+      };
+      const makeRange = (root) => {
+        const range = {
+          startContainer: root,
+          startOffset: 0,
+          endContainer: root,
+          endOffset: 0,
+          setStart(node, offset) { this.startContainer = node; this.startOffset = offset; },
+          setEnd(node, offset) { this.endContainer = node; this.endOffset = offset; },
+          toString() {
+            if (this.startContainer === this.endContainer && this.startContainer.nodeType === 3) {
+              return this.startContainer.data.slice(this.startOffset, this.endOffset);
+            }
+            return "";
+          },
+          comparePoint(node, offset) {
+            const list = orderIndex(root);
+            const posOf = (n, off) => {
+              if (n.nodeType === 3) return [list.indexOf(n), off];
+              const child = n.children?.[off];
+              return child ? [list.indexOf(child), -1] : [list.indexOf(n) + 10_000, off];
+            };
+            const cmp = (a, b) => (a[0] !== b[0] ? Math.sign(a[0] - b[0]) : Math.sign(a[1] - b[1]));
+            const p = posOf(node, offset);
+            const s = posOf(this.startContainer, this.startOffset);
+            const e = posOf(this.endContainer, this.endOffset);
+            if (cmp(p, s) < 0) return -1;
+            if (cmp(p, e) > 0) return 1;
+            return 0;
+          },
+        };
+        return range;
+      };
+
+      const root = elNode("div", { "data-message-body": "b3" });
+      const doc = {
+        createTreeWalker(target) {
+          const texts = walkText(target);
+          let idx = 0;
+          return { nextNode: () => (idx < texts.length ? texts[idx++] : null) };
+        },
+        createRange: () => makeRange(root),
+      };
+      root.ownerDocument = doc;
+
+      const p = elNode("p");
+      const proseText = textNode("Echo foxtrot", p);
+      const cursorCaret = elNode("span", { "data-working-cursor-caret": "true", class: "ProseMirror-widget" });
+      const cursorFlag = elNode("span", { "data-working-cursor-flag": "true" });
+      cursorFlag.append(textNode("codex:3 · Thinking", cursorFlag));
+      cursorCaret.append(cursorFlag);
+      const foreignCard = elNode("div", { "data-pm-foreign-ui": "true" });
+      foreignCard.append(textNode("Foreign widget text", foreignCard));
+      const hiddenBadge = elNode("span", { "aria-hidden": "true" });
+      hiddenBadge.append(textNode("Swipe", hiddenBadge));
+      p.append(proseText, cursorCaret);
+      root.append(hiddenBadge, p, foreignCard);
+      return { root, p, proseText, cursorCaret, doc };
+    };
+
+    const { root, p, proseText, cursorCaret, doc } = createMockTree();
+    const collected = collectRestingProseRuns(root);
+    assert.equal(collected.text, "Echo foxtrot");
+    assert.equal(collected.runs.length, 1);
+    assert.equal(collected.runs[0].node, proseText);
+
+    // Partial end selection "Ech" on block with active Agent working cursor must stop at offset 3.
+    const endPt = restingMarkdownPoint(root, "Echo foxtrot", 3, "end");
+    assert.deepEqual(endPt, { node: proseText, offset: 3 });
+
+    const partialRanges = restingProseHighlightRanges(root, "Echo foxtrot", 0, 3);
+    assert.deepEqual(partialRanges.map((r) => r.toString()), ["Ech"]);
+
+    // Full block highlight must cover only prose and exclude working cursor + foreign UI.
+    const fullRanges = restingProseHighlightRanges(root, "Echo foxtrot", 0, "Echo foxtrot".length);
+    assert.deepEqual(fullRanges.map((r) => r.toString()), ["Echo foxtrot"]);
+
+    // Live ProseMirror boundary range spanning prose + trailing widget clips strictly to prose.
+    const fullBoundary = doc.createRange();
+    fullBoundary.setStart(p, 0);
+    fullBoundary.setEnd(p, p.children.length);
+    assert.deepEqual(clipRangeToProseTextNodes(root, fullBoundary).map((r) => r.toString()), ["Echo foxtrot"]);
+
+    const partialBoundary = doc.createRange();
+    partialBoundary.setStart(proseText, 0);
+    partialBoundary.setEnd(proseText, 3);
+    assert.deepEqual(clipRangeToProseTextNodes(root, partialBoundary).map((r) => r.toString()), ["Ech"]);
+
+    // Boundary ending inside the working cursor widget still clips cleanly to prose only.
+    const cursorBoundary = doc.createRange();
+    cursorBoundary.setStart(proseText, 5);
+    cursorBoundary.setEnd(cursorCaret, 1);
+    assert.deepEqual(clipRangeToProseTextNodes(root, cursorBoundary).map((r) => r.toString()), ["foxtrot"]);
+
+    // Trailing space boundary at offset 5 ("Echo " | "foxtrot") with active working cursor preserves offset 5.
+    const beforeSpace = doc.createRange();
+    beforeSpace.setStart(root, 0);
+    beforeSpace.setEnd(proseText, 5);
+    const afterSpace = doc.createRange();
+    afterSpace.setStart(proseText, 5);
+    afterSpace.setEnd(root, root.children.length);
+    const beforeProse = clipRangeToProseTextNodes(root, beforeSpace).map((r) => r.toString()).join("");
+    const afterProse = clipRangeToProseTextNodes(root, afterSpace).map((r) => r.toString()).join("");
+    assert.equal(beforeProse, "Echo ");
+    assert.equal(afterProse, "foxtrot");
+    assert.equal(resolveMarkdownCaretOffsetInSlice("Echo foxtrot", 0, "Echo foxtrot".length, beforeProse, afterProse), 5);
+    assert.deepEqual(restingProseHighlightRanges(root, "Echo foxtrot", 0, 5).map((r) => r.toString()), ["Echo "]);
+  } finally {
+    globalThis.NodeFilter = prevNodeFilter;
+  }
 });

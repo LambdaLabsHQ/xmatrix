@@ -737,7 +737,7 @@ html[data-highlight-inherit] :is(body, .xmatrix-app, .public-page)::highlight(pa
 
 html[data-highlight-inherit] :is(body, .xmatrix-app)::highlight(flow-discussion),
 html[data-highlight-inherit] :is(body, .xmatrix-app, .public-page)::highlight(flow-cross-select) {
-  background-color: color-mix(in oklch, var(--accent, oklch(0.62 0.16 250)) 26%, transparent);
+  background-color: var(--local-human-selection-bg, oklch(0.3 0 0 / 0.18));
 }
 
 /* Tool surface actions & monochrome sweep */
