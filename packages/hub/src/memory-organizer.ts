@@ -1,7 +1,7 @@
 import * as mbt from "#mbt/connectors_and_product_core";
 import { PostgresMachineControlRepository, PostgresPageRepository, type PagePrincipal } from "@xmatrix/db";
 import { pageBlocks, postgresJsonText, type ChannelMemberPresence, type TextTaskResult } from "@xmatrix/protocol";
-import { channelMessageHistory } from "./channel-messages";
+import { readDocumentExcerpt } from "./channel-document-window";
 import { machineDatabase } from "./machines";
 import { shieldJson, shieldText, unshieldValue } from "./mbt-json";
 import {
@@ -24,7 +24,7 @@ import type { Env } from "./types";
 
 const INPUT_MAX_BYTES = 64 * 1024, TREE_MAX_BYTES = 22 * 1024, RECONCILE_PAGE_MAX_BYTES = 34 * 1024;
 const MESSAGE_MAX_CHARS = 1_500, HISTORY_LIMIT = 60, MAX_CANDIDATE_MACHINES = 32;
-type HistoryMessage = { sequence?: unknown; sentAt?: unknown; editedAt?: unknown; body?: unknown; from?: { label?: unknown; kind?: unknown } };
+type FlowExcerpt = Awaited<ReturnType<typeof readDocumentExcerpt>>;
 export type MemoryOrganizerStart =
   | { readonly started: true; readonly requestId: string }
   | { readonly started: false; readonly reason: "defer_active_churn" | "defer_cooldown" | "defer_in_flight"; readonly retryAfterMs: number }
@@ -33,11 +33,11 @@ export type MemoryOrganizerStart =
 const pageRepository = (env: Env) => new PostgresPageRepository(createPostgresAuthorityDatabase(env, pageDatabaseOptions), pageRepositoryOptions(env));
 const chMeta = (ch: Record<string, unknown>) => (ch.metadata && typeof ch.metadata === "object" && !Array.isArray(ch.metadata) ? (ch.metadata as Record<string, unknown>) : undefined);
 
-function formatFlowMessages(messages: readonly HistoryMessage[]) {
-  const s = shieldJson(messages.map(m => ({ body: typeof m.body === "string" ? postgresJsonText(m.body) : "", sequence: Number(m.sequence), who: typeof m.from?.label === "string" ? postgresJsonText(m.from.label) : "" })));
+function formatFlowBlocks(blocks: FlowExcerpt["blocks"]) {
+  const s = shieldJson(blocks.map(b => ({ body: postgresJsonText(b.body), sequence: b.sequence, who: postgresJsonText(b.author) })));
   const res = unshieldValue(JSON.parse(mbt.memoryOrgFormatFlowMessagesJson(s.json, MESSAGE_MAX_CHARS)) as { ok: boolean; lines?: string[]; activeIndices?: number[]; throughSequence?: number; messageCount?: number; totalBodyChars?: number }, s.shielded);
   if (!res.ok) return null;
-  return { lines: res.lines!, throughSequence: res.throughSequence!, ...flowActivityWindow(res.activeIndices!.map(i => messages[i]!)), messageCount: res.messageCount!, totalBodyChars: res.totalBodyChars! };
+  return { lines: res.lines!, throughSequence: res.throughSequence!, ...flowActivityWindow(res.activeIndices!.map(i => blocks[i]!)), messageCount: res.messageCount!, totalBodyChars: res.totalBodyChars! };
 }
 
 const fitRecentLines = (header: string, lines: readonly string[]) => {
@@ -67,11 +67,11 @@ export async function startMemoryOrganizer(env: Env, input: {
   const watermarkTargets = candidates.map(m => ({ ownerUserId: m.ownerUserId, machineId: m.machineId })), machineControl = new PostgresMachineControlRepository(machineDatabase(env)), repo = pageRepository(env);
   for (const machine of candidates) {
     const owner: PagePrincipal = { kind: "user", id: machine.ownerUserId };
-    let channel: Record<string, unknown>, history: Awaited<ReturnType<typeof channelMessageHistory>>, tree: Awaited<ReturnType<typeof repo.tree>>, convPages: { pages: unknown[]; readOnlyPageIds: string[] };
+    let channel: Record<string, unknown>, history: FlowExcerpt, tree: Awaited<ReturnType<typeof repo.tree>>, convPages: { pages: unknown[]; readOnlyPageIds: string[] };
     try {
       const [chResp, h, t, cp] = await Promise.all([
         getChannel(env, { channelId: input.channelId, spaceId, principal: owner, includeQuota: false }),
-        channelMessageHistory(env, { channelId: input.channelId, limit: HISTORY_LIMIT, principal: owner }),
+        readDocumentExcerpt(env, { channelId: input.channelId, limit: HISTORY_LIMIT, principal: owner }),
         repo.tree({ requestId: crypto.randomUUID(), spaceId, principal: owner }),
         repo.conversationPages({ requestId: crypto.randomUUID(), conversationId: input.channelId, principal: owner }).catch(() => ({ spaceId, pages: [], readOnlyPageIds: [] })),
       ]);
@@ -79,11 +79,11 @@ export async function startMemoryOrganizer(env: Env, input: {
     } catch { continue; }
     if (isMemoryOrganizerExcludedChannel(chMeta(channel))) return { started: false, reason: "not_eligible" };
     const flowMode = typeof channel.mode === "string" ? channel.mode : "open";
-    const revRaw = Number((history as { contentAuthority?: { contentRevision?: unknown } }).contentAuthority?.contentRevision ?? 0);
+    const revRaw = Number(history.contentRevision ?? 0);
     const contentRevision = Number.isSafeInteger(revRaw) && revRaw >= 0 ? revRaw : 0;
     const pages = filterVisiblePages<MemoryOrganizerTreePage>(flowMode, tree.pages, [], false);
     const linkedPages = filterVisiblePages<MemoryOrganizerLinkedPage>(flowMode, convPages.pages, convPages.readOnlyPageIds, true);
-    const formatted = formatFlowMessages(Array.isArray(history.messages) ? (history.messages as HistoryMessage[]) : []);
+    const formatted = formatFlowBlocks(history.blocks);
     if (!formatted || (formatted.messageCount < 2 && formatted.totalBodyChars < MEMORY_ORGANIZER_MIN_SINGLE_MESSAGE_CHARS)) return { started: false, reason: "empty" };
     const watermark = await machineControl.textTaskWatermark({ requestId: crypto.randomUUID(), targets: watermarkTargets, commandIdPrefix: `memory-organizer:${input.channelId}:` }).catch(() => ({ hasInFlight: false, latestCompleted: null }));
     const latestCompleted = watermark.latestCompleted ? memoryOrganizerRequest(watermark.latestCompleted.commandId) : null;
@@ -127,15 +127,15 @@ async function dispatchReconcileTask(env: Env, input: {
     const machine = candidates[idx]!, owner: PagePrincipal = { kind: "user", id: machine.ownerUserId };
     const [chResp, history, pageRead] = await Promise.all([
       getChannel(env, { channelId: input.channelId, spaceId: input.spaceId, principal: owner, includeQuota: false }).catch(() => null),
-      channelMessageHistory(env, { channelId: input.channelId, limit: HISTORY_LIMIT, principal: owner }).catch(() => null),
+      readDocumentExcerpt(env, { channelId: input.channelId, limit: HISTORY_LIMIT, principal: owner }).catch(() => null),
       repo.read({ requestId: crypto.randomUUID(), spaceId: input.spaceId, pageId: input.targetPageId, principal: owner }).catch(() => null),
     ]);
     if (!chResp || !history || !pageRead) continue;
     const channel = chResp.channel as Record<string, unknown>, flowMode = typeof channel.mode === "string" ? channel.mode : "open", target = pageRead.page;
     if (isMemoryOrganizerExcludedChannel(chMeta(channel)) || !canWriteTarget(flowMode, target)) return false;
-    const formatted = formatFlowMessages(Array.isArray(history.messages) ? (history.messages as HistoryMessage[]) : []);
+    const formatted = formatFlowBlocks(history.blocks);
     if (!formatted) return false;
-    const header = [`Flow: #${String(channel.name ?? input.channelId)} (mode: ${flowMode})`, "", formatPageForReconcile({ pageId: target.pageId, title: target.title, accessMode: target.accessMode, body: target.body }, RECONCILE_PAGE_MAX_BYTES), "", "Flow messages (oldest first):"].join("\n");
+    const header = [`Flow: #${String(channel.name ?? input.channelId)} (mode: ${flowMode})`, "", formatPageForReconcile({ pageId: target.pageId, title: target.title, accessMode: target.accessMode, body: target.body }, RECONCILE_PAGE_MAX_BYTES), "", "Flow excerpt (document order, # numbers identify blocks):"].join("\n");
     const space = await getSpace(env, { spaceId: input.spaceId, principal: owner }) as { metadata?: unknown } | undefined;
     const requestId = buildMemoryOrganizerRequestId({ channelId: input.channelId, spaceId: input.spaceId, throughSequence: input.throughSequence, throughContentRevision: input.throughContentRevision, targetPageId: target.pageId, nonce: input.nonce });
     await issueTextTask(env, machine, { requestId, instruction: mbt.memoryOrgReconcileInstruction(spaceLanguage(space?.metadata)), input: fitRecentLines(header, formatted.lines) });
@@ -175,10 +175,10 @@ export async function memoryOrganizerAnswered(env: Env, task: { readonly request
   const [tree, convPages, history] = await Promise.all([
     repo.tree({ requestId: crypto.randomUUID(), spaceId: req.spaceId, principal: owner }).catch(() => null),
     repo.conversationPages({ requestId: crypto.randomUUID(), conversationId: req.channelId, principal: owner }).catch(() => ({ spaceId: req.spaceId, pages: [], readOnlyPageIds: [] })),
-    channelMessageHistory(env, { channelId: req.channelId, limit: HISTORY_LIMIT, principal: owner }).catch(() => null),
+    readDocumentExcerpt(env, { channelId: req.channelId, limit: HISTORY_LIMIT, principal: owner }).catch(() => null),
   ]);
   if (!tree) return;
-  const formatted = formatFlowMessages(Array.isArray(history?.messages) ? (history.messages as HistoryMessage[]) : []);
+  const formatted = formatFlowBlocks(history?.blocks ?? []);
   const createCheck = evaluateMemoryOrganizerCreate({
     flowMode, parentPageId: decision.parentPageId, title: decision.title,
     treePages: filterVisiblePages<MemoryOrganizerTreePage>(flowMode, tree.pages, [], false),

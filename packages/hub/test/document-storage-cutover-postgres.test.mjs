@@ -146,6 +146,12 @@ integration("new Flows start at document revision zero and preserve silent prose
       blockId: "card",
     });
     assert.equal(tombstone, null);
+    const excerpt = await windows.readDocumentExcerpt(env, { channelId, principal, limit: 10 });
+    assert.deepEqual(excerpt.blocks.map(b => [b.blockId, b.body]), [["import", "Corrected"]]);
+    assert.ok(Number.isFinite(Date.parse(excerpt.blocks[0].editedAt)));
+    await assert.rejects(windows.readDocumentExcerpt(env, {
+      channelId, principal: { kind: "user", id: "member" }, limit: 10,
+    }), e => e.status === 404);
     assert.deepEqual(
       await f.run(
         `SELECT body, metadata_json FROM data.channel_document_blocks
@@ -181,12 +187,18 @@ integration(
       });
       await appendOwnerBlock(ctx, mediaChannel, "med-2", "Appended tail block");
 
+      const excerpt = () => windows.readDocumentExcerpt(env, {
+        channelId: mediaChannel, principal: { kind: "user", id: ownerId }, limit: 2,
+      }).then(view => view.blocks.map(b => [b.blockId, b.body]));
+      const before = await excerpt();
+      assert.equal(before.length, 2);
       const beforeCutover = await readProjectedFlow(env, mediaChannel, { kind: "user", id: ownerId });
       const cutover = await storageCutover.cutoverChannelToDocumentStorage(env, {
         channelId: mediaChannel,
         principal: { kind: "user", id: ownerId },
       });
       assert.ok(cutover.backfilledBlocks >= 2);
+      assert.deepEqual(await excerpt(), before);
       assert.equal(cutover.verifiedChars, beforeCutover.view.totalChars);
 
       const cutoverRead = await storageCutover.readChannelDocumentWindowFromBlocks(env, {
@@ -599,6 +611,8 @@ integration(
         afterMessageId: "bulk-240",
       });
 
+      const excerpt = await windows.readDocumentExcerpt(env, { channelId, principal, limit: 2 });
+      assert.deepEqual(excerpt.blocks.map(b => b.blockId), ["bulk-242", "bulk-241"]);
       const afterLegacyWrites = await storageCutover.readChannelDocumentWindowFromBlocks(env, {
         channelId,
         principal,

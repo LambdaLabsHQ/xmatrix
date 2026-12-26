@@ -165,7 +165,7 @@ async function prepareContinuation(tx: DatabaseTransaction, input: Record<string
     throw new RuntimeControlError("invalid_runtime_request", 400, `${spec.label} successor binding is invalid`);
   }
   if (spec.kind === "wake" && run.invocationSource !== undefined) {
-    throw new RuntimeControlError("invalid_runtime_request", 400, "A wake answers no message");
+    throw new RuntimeControlError("invalid_runtime_request", 400, "A wake has no source block");
   }
   if (run.invocationSource !== undefined) {
     const continuation = readContinuationSource(run.invocationSource);

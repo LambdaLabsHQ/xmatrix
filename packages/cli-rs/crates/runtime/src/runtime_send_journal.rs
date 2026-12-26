@@ -150,7 +150,7 @@ fn read_record(
         || expected_fingerprint.is_some_and(|expected| record.request_fingerprint != expected)
     {
         return Err(
-            "Message ID belongs to a different send operation; existing record was retained".into(),
+            "Block ID belongs to a different write operation; existing record was retained".into(),
         );
     }
     if record

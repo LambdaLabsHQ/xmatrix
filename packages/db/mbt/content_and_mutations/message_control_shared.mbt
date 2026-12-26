@@ -81,7 +81,7 @@ pub fn check_recall_undo_author(
     gate_err(
       "forbidden",
       403,
-      "Only the original author can undo a recalled block",
+      "Only the original author can restore a removed block",
     )
   } else {
     gate_ok()
@@ -135,7 +135,7 @@ pub fn decide_mutable_message_authorization(
         "System and app blocks cannot be edited collaboratively",
       )
     }
-    return deny("forbidden", 403, "Principal cannot mutate this message")
+    return deny("forbidden", 403, "Principal cannot modify this block")
   }
   if access == "coedit_or_admin" &&
     (((principal_kind == "user" || principal_kind == "agent") && is_collaborative_prose) ||
@@ -155,7 +155,7 @@ pub fn decide_mutable_message_authorization(
       decision: "need_admin",
       code: "forbidden",
       status: 403,
-      message: "Principal cannot mutate this message",
+      message: "Principal cannot modify this block",
     }
   }
   if access == "coedit_or_admin" {
@@ -165,7 +165,7 @@ pub fn decide_mutable_message_authorization(
       "System and app blocks cannot be removed collaboratively",
     )
   }
-  deny("forbidden", 403, "Principal cannot mutate this message")
+  deny("forbidden", 403, "Principal cannot modify this block")
 }
 
 ///|

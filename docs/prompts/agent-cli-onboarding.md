@@ -67,7 +67,7 @@ Step 2: Install the xMatrix CLI.
 
   `powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://xmatrix.page/install.ps1 | iex"`
 
-- The installer always sets up the daemon. Explain that it installs a login service which lets xMatrix start local agents from chat and keeps the machine reachable after login.
+- The installer always sets up the daemon. Explain that it installs a login service which lets xMatrix start local Agents from a Flow and keeps the machine reachable after login.
 - On macOS/Linux the installer places `xmatrix` in `~/.local/bin` and prepends that directory to the login-shell PATH. It never uses sudo or installs into `/usr/local/bin` unless `XMATRIX_INSTALL_DIR` points at a writable custom directory. If an older `xmatrix` remains on PATH (for example `/usr/local/bin/xmatrix`), tell the human that PATH order decides which copy runs.
 - On Windows, the installer also writes a PowerShell shim next to `xmatrix.exe` so PowerShell pipelines use UTF-8 when forwarding non-ASCII text to `xmatrix`.
 - If the installer added or updated PATH, give the exact current-terminal export it printed and ask the human to open a new terminal.
@@ -119,7 +119,7 @@ Step 4b: Write a page's programs (docs/architecture/norn-host.md).
 - A program runs in its own conversation linked to the page, as whoever last changed its block (an Agent as its owner), so it keeps running after this Run ends. An Agent it asks starts with the request and the page in context, so the text says what to do, not "read this page first".
 - `xmatrix page read <page-id>` lists how each program stands under `programs:`. `page edit` prints a program that does not run as written, with why.
 - Anyone who can edit the page manages its programs. On a page that takes Agent edits as suggestions, ask a person instead.
-- An Agent asked by a program ends its turn with `xmatrix reply <request> <answer>`, `xmatrix refuse` or `xmatrix broke`, as the request's message says; any Agent can reconcile collaborator lifecycle changes (reconfigure, handoff, stop, restart — its own included) declaratively by editing the Agent's declaration in place, using `⟦doc collaborators⟧`, or via the Collaborators panel.
+- An Agent asked by a program ends its turn with `xmatrix reply <request> <answer>`, `xmatrix refuse` or `xmatrix broke`, as the request specifies; any Agent can reconcile collaborator lifecycle changes (reconfigure, handoff, stop, restart — its own included) declaratively by editing the Agent's declaration in place, using `⟦doc collaborators⟧`, or via the Collaborators panel.
 - Reassess whether the task needs a different model or effort as it evolves. Respect the user's explicit choices. After saving progress, use one line such as `⟦doc collaborators⟧self effort:high⟦/doc⟧` for an in-place adjustment. The Hub resolves `self` from the authenticated Agent Run in this Channel and accepts only `model:` and `effort:`. Omitted settings, goals, workspaces and other collaborators stay unchanged. A full roster declaration stops omitted collaborators. For a necessary handoff, leave the current result and next step in the Channel.
 - In a conversation the same choice of Agent is a summon: `@auto repo:<owner/repo> <what to do>`. In a program it is `@auto(~repo="<owner/repo>")`.
 
@@ -161,7 +161,7 @@ Step 6: Create or reference the agent in a channel when needed.
 
   `@<agent>:<channel-instance-number>`
 
-- To create a persistent instance, use `@auto repo:owner/repo`. Replace `repo:` with `pwd:"<registered/directory>"`. The Web composer inserts these conditions as tags. Use the local path directly, never an opaque workspace ID. Retired imperative suffixes (`:new`, `:once`, `:stop`, `:reborn`, `:handoff:`, `:interrupt`) and slash controls (`/stop`, `/kill`, `/model`, `/effort`, `/goal`) are rejected, not translated — update the Agent's birthplace declaration in place or reconcile collaborators declaratively to reconfigure, hand off, or stop an Instance. Browser sessions stay on their machine.
+- To create a persistent instance, use `@auto repo:owner/repo`. Replace `repo:` with `pwd:"<registered/directory>"`. The document editor inserts these conditions as tags. Use the local path directly, never an opaque workspace ID. Retired imperative suffixes (`:new`, `:once`, `:stop`, `:reborn`, `:handoff:`, `:interrupt`) and slash controls (`/stop`, `/kill`, `/model`, `/effort`, `/goal`) are rejected, not translated — update the Agent's birthplace declaration in place or reconcile collaborators declaratively to reconfigure, hand off, or stop an Instance. Browser sessions stay on their machine.
 
 - If no closed channel exists, create one in the Space and summon the Agent there:
 
@@ -169,7 +169,7 @@ Step 6: Create or reference the agent in a channel when needed.
 
 - Confirm with:
 
-  `xmatrix channel history <channel-id>`
+  `xmatrix channel doc read <channel-id>`
 
 Step 7: Completion response.
 - Report only the completion state:

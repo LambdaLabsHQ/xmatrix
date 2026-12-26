@@ -13,13 +13,14 @@ import {
   isDocumentBlockRecord, parseChannelDocumentCommentPayload,
 } from "@xmatrix/protocol";
 import { projectChannelDocumentWindow, type StorageChunkInput } from "./channel-document-adapter";
+import type { ChannelDocumentHistoryMessage } from "./channel-document-history";
 import { MAX_DOCUMENT_WINDOW_CHUNKS, type DocumentEnds, type HistoryPayload } from "./channel-document-window";
 import { shieldJson, unshieldValue } from "./mbt-json";
 import { postgresCachedMessageRoute, postgresProductMessage, withPostgresMessageRequestScope } from "./postgres-message-authority";
 import type { Env } from "./types";
 
 const MAX_CUTOVER_RETRY_ATTEMPTS = 5, MAX_CUTOVER_PASSES = 3, MAX_SELECTION_HISTORY_BYTES = 4 * 1024 * 1024;
-type HistoryRow = StorageChunkInput & {
+type HistoryRow = ChannelDocumentHistoryMessage & {
   readonly annotations?: readonly Record<string, unknown>[]; readonly messageId: string; readonly sequence?: number;
   readonly position: string; readonly entityVersion: number; readonly authorKind: string; readonly messageKind: string;
   readonly body: string; readonly recalledAt: string | null; readonly attachments: readonly Record<string, unknown>[]; readonly metadata: Record<string, unknown>;
@@ -32,7 +33,8 @@ const isRetryablePg = (error: unknown): boolean => {
 
 const blockRowToHistory = (channelId: string, row: StoredChannelDocumentBlockRow): HistoryRow => {
   const s = shieldJson(row);
-  return unshieldValue(JSON.parse(mbt.cutoverBlockRowToHistoryJson(channelId, s.json)) as HistoryRow, s.shielded);
+  const block = unshieldValue(JSON.parse(mbt.cutoverBlockRowToHistoryJson(channelId, s.json)) as HistoryRow, s.shielded);
+  return { ...block, sentAt: row.createdAt, editedAt: row.updatedAt, from: { kind: row.authorKind, id: row.authorId } };
 };
 
 export async function readChannelDocumentWindowFromBlocks(

@@ -111,7 +111,7 @@ test("manifest/executor parity, command admission, usage metadata, SSRF guards, 
   assert.ok(gmailRead.via === "call" && gmailRead.description.includes("xmatrix call"));
   const ghSub = priv.find(p => p.provider === "github").actions.find(a => a.command.startsWith("@github:subscribe:"));
   assert.deepEqual([ghSub.via, ghSub.effect], ["send", "read"]);
-  assert.match(ghSub.description, /runs only as a Channel message/u);
+  assert.match(ghSub.description, /runs only in a Channel document/u);
   const ghComment = priv.find(p => p.provider === "github").actions.find(a => a.command.startsWith("@github:comment:"));
   assert.deepEqual([ghComment.effect, ghComment.via, /xmatrix call/u.test(ghComment.description)], ["write", "send", false]);
 

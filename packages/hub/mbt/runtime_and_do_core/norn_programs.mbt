@@ -302,7 +302,7 @@ pub fn norn_program_delegate_target_refusal(
     }
   } else if is_instance {
     if !has_instance_at {
-      to + " is not an Instance of yours, or of the program's authority, that takes messages in this conversation"
+      to + " is not an Instance of yours, or of the program's authority, that accepts requests in this Flow"
     } else {
       ""
     }

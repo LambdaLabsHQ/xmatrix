@@ -4,7 +4,7 @@ import { errorSlipSignInActionClass, triggerErrorSignIn } from "@/components/ui/
 import { isSessionEndedMessage } from "@/lib/user-facing-error";
 
 /** What a determinate send failure says when the server gave no reason of its own. */
-export const MESSAGE_SEND_FAILED_FALLBACK = "Couldn't send the message";
+export const MESSAGE_SEND_FAILED_FALLBACK = "Couldn't save the new block";
 
 export type UnsentMessageAction = "retry" | "discard";
 

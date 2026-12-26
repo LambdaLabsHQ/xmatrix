@@ -150,7 +150,7 @@ export class PostgresPageDocumentRepository extends PostgresPageRepositoryCore {
   async conversationPageEdits(input: { requestId: string; conversationId: string; messageIds: readonly string[];
     principal: PagePrincipal; spaceId?: string }): Promise<{ spaceId: string; edits: PageMessageEdit[]; contentAuthority: { protocolVersion: 1; contentRevision: number } }> {
     const messageIds = [...new Set(input.messageIds.map((id) => bounded(id, "messageId")))];
-    if (messageIds.length > MAX_PAGE_EDIT_MESSAGES) throw new PageControlError("invalid_request", 400, `at most ${MAX_PAGE_EDIT_MESSAGES} messages`);
+    if (messageIds.length > MAX_PAGE_EDIT_MESSAGES) throw new PageControlError("invalid_request", 400, `at most ${MAX_PAGE_EDIT_MESSAGES} blocks`);
     if (input.principal.kind === "user" && input.spaceId) {
       const spaceId = bounded(input.spaceId, "spaceId"), conversationId = bounded(input.conversationId, "conversationId");
       return this.readInSpace(bounded(input.requestId, "requestId"), "page.conversation.edits", spaceId, async (tx) => {
@@ -450,7 +450,7 @@ export class PostgresPageDocumentRepository extends PostgresPageRepositoryCore {
   async readOpenBundleEditsAndPages(input: ReadOpenBundleEditsAndPagesInput & { readonly principal: PagePrincipal }): Promise<ReadOpenBundleEditsAndPagesResult> {
     const spaceId = bounded(input.spaceId, "spaceId"), conversationId = bounded(input.conversationId, "conversationId");
     const agentMessageIds = [...new Set(input.agentMessageIds.map((id) => bounded(id, "messageId")))];
-    if (agentMessageIds.length > MAX_PAGE_EDIT_MESSAGES) throw new PageControlError("invalid_request", 400, `at most ${MAX_PAGE_EDIT_MESSAGES} messages`);
+    if (agentMessageIds.length > MAX_PAGE_EDIT_MESSAGES) throw new PageControlError("invalid_request", 400, `at most ${MAX_PAGE_EDIT_MESSAGES} blocks`);
     const staticCandidateIds = [...new Set([
       ...input.inlineEmbedPageIds, ...(input.sectionSummaryPageIds ?? []), ...input.inlineChipOnlyPageIds, ...input.trailBlockPageIds, ...input.linkedCandidates.map((l) => l.pageId),
     ].map((id) => bounded(id, "pageId")))];

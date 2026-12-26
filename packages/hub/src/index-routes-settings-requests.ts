@@ -157,7 +157,7 @@ export function registerSettingsRequestRoutes(app: Hono<{ Bindings: Env }>, depe
     const at = Number(sequence);
     if (!Number.isSafeInteger(at) || at < 1) throw new SettingWriteRefused("Name the card's sequence");
     const card = await port.readCard(env, { channelId, messageId, sequence: at, viewerUserId: userId });
-    if (!card) throw new SettingWriteRefused("That message is not a settings card", 404);
+    if (!card) throw new SettingWriteRefused("That block is not a settings card", 404);
     return card;
   };
 

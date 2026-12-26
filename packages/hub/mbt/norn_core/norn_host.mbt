@@ -120,7 +120,7 @@ pub fn norn_programs_in_json(
   if blocks.length() > max_programs {
     return Json::object({
       "refusal": Json::string(
-        "A message can start at most " +
+        "A block can start at most " +
         max_programs.to_string() +
         " programs: it has " +
         blocks.length().to_string() +

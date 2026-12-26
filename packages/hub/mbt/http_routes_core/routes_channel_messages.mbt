@@ -97,7 +97,7 @@ pub fn normalize_append_message_body(
 ) -> RoutePlan {
   let raw = match parse_json_obj(raw_body_json) {
     Some(o) => o
-    None => return plan_err(400, "Message request must be a JSON object")
+    None => return plan_err(400, "Block request must be a JSON object")
   }
   let normalized : Map[String, Json] = Map([])
   if is_document {
@@ -215,7 +215,7 @@ pub fn normalize_append_message_body(
   if unexpected.length() > 0 {
     return plan_err(
       400,
-      "Message request contains unexpected fields: " +
+      "Block request contains unexpected fields: " +
       join_strings(unexpected, ", "),
     )
   }
@@ -294,7 +294,7 @@ pub fn resolve_attributed_agent_run(
   }
   let inst_id = j_get_trimmed(run, "instanceId")
   if inst_id.length() == 0 {
-    return plan_err(403, "Agent message requires its exact live Instance identity")
+    return plan_err(403, "Agent write requires its exact live Instance identity")
   }
   let body_inst = trim_str(body_instance_id)
   if body_inst.length() > 0 && body_inst != inst_id {
@@ -337,12 +337,12 @@ pub fn validate_agent_append_identity(
     ""
   }
   if has_principal && effective_inst.length() == 0 {
-    return plan_err(403, "Agent message requires its exact live Instance identity")
+    return plan_err(403, "Agent write requires its exact live Instance identity")
   }
   if (has_principal || has_attributed_agent) && has_raw_say_marker {
     return plan_err(
       400,
-      "Refusing raw \u{27E6}say\u{27E7} reply markers in message body: write \u{27E6}say\u{27E7} \u{2026} \u{27E6}/say\u{27E7} directly in your output instead of passing markers to a send command.",
+      "Refusing raw reply markers in block text: write \u{27E6}doc append\u{27E7} \u{2026} \u{27E6}/doc\u{27E7} directly in your output instead of passing markers to a send command.",
       code="raw_say_marker_in_message_body",
     )
   }
@@ -435,7 +435,7 @@ pub fn validate_message_edit_body(
   if principal_kind == "agent" && has_raw_say_marker {
     return plan_err(
       400,
-      "Refusing raw \u{27E6}say\u{27E7} reply markers in message body: write \u{27E6}say edit:<messageId>\u{27E7} \u{2026} \u{27E6}/say\u{27E7} directly in your output.",
+      "Refusing raw reply markers in block text: write \u{27E6}doc edit:<blockId>\u{27E7} \u{2026} \u{27E6}/doc\u{27E7} directly in your output.",
       code="raw_say_marker_in_message_body",
     )
   }

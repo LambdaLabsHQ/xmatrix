@@ -114,7 +114,7 @@ pub fn plan_append_preflight_json(
         return err_decision(
           "invalid_command",
           400,
-          "App message author is invalid",
+          "App block author is invalid",
         )
       }
     None => ()
@@ -129,7 +129,7 @@ pub fn plan_append_preflight_json(
     return err_decision(
       "invalid_command",
       400,
-      "xMatrix message author is invalid",
+      "xMatrix block author is invalid",
     )
   }
   let imported = obj_get_obj(cmd, "importedAuthor")
@@ -143,7 +143,7 @@ pub fn plan_append_preflight_json(
     return err_decision(
       "invalid_command",
       400,
-      "Imported message author is invalid",
+      "Imported block author is invalid",
     )
   }
   if app_author_id is Some(_) &&
@@ -151,7 +151,7 @@ pub fn plan_append_preflight_json(
     return err_decision(
       "invalid_app_message_presentation",
       400,
-      "App-authored messages must declare a structured presentation (xmatrixEventCard, fact block, private receipt, or system_fact)",
+      "App-authored blocks must declare a structured presentation (xmatrixEventCard, fact block, private receipt, or system_fact)",
     )
   }
   let mut has_presented_author = false
@@ -234,10 +234,10 @@ pub fn plan_append_preflight_json(
   let body = match obj_get_str(cmd, "body") {
     Some(b) => b
     None =>
-      return err_decision("invalid_command", 400, "message payload is invalid")
+      return err_decision("invalid_command", 400, "block payload is invalid")
   }
   if !obj_get_bool_or(flags, "isSentAtValid", true) {
-    return err_decision("invalid_command", 400, "message payload is invalid")
+    return err_decision("invalid_command", 400, "block payload is invalid")
   }
   let raw_residual = obj_get_obj(cmd, "residual")
   let raw_app_meta = match raw_residual {
