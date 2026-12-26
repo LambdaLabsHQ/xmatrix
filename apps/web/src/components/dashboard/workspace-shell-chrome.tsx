@@ -74,7 +74,6 @@ import { SearchGlyph } from "@/components/ui/search-glyph";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
 import { statusInkClass } from "@/components/ui/status-tone";
 import { CodexVoiceControl } from "@/components/voice/codex-voice-control";
-import { DocAiControl } from "@/components/doc-ai/doc-ai-control";
 import type { DesktopUpdateStatus } from "@/lib/desktop/bridge";
 import { cn } from "@/lib/utils";
 import { channelAgentAttentionCount } from "./agent-work-view";
@@ -1568,15 +1567,6 @@ export const ChannelHeader = memo(function ChannelHeader({
           )}
           {channel && isSpaceDreamChannel(channel) && onRunSpaceDream && (
             <DreamFlowRunButton channel={channel} triggering={dreamTriggering} onRun={onRunSpaceDream} />
-          )}
-          {channel && (
-            <DocAiControl
-              spaceId={channel.spaceId}
-              containerKind="channel"
-              containerId={channel.id}
-              containerTitle={channelHeading}
-              compact
-            />
           )}
           {channel && showVoice && (
             <CodexVoiceControl
