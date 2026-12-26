@@ -9,6 +9,7 @@ import {
 
 import type { AppConnectorEnv } from "./app-connectors";
 import { stablePostgresCacheKey, type PostgresCacheKeyBinding } from "./postgres-cache-key";
+import { POSTGRES_MESSAGE_CONNECT_TIMEOUT_MS } from "./postgres-message-database-policy";
 import { postgresDatabaseObservers } from "./postgres-observability";
 
 type HyperdriveBinding = PostgresCacheKeyBinding & { connectionString: string };
@@ -129,6 +130,7 @@ export function createPostgresAuthorityFleet(
   const defaultShardId = identity(env.RELAY_POSTGRES_SHARD_ID, "RELAY_POSTGRES_SHARD_ID");
   const directoryKey = stablePostgresCacheKey(env.RELAY_POSTGRES, defaultShardId) ?? directoryConnectionString;
   options = {
+    connectTimeoutMs: POSTGRES_MESSAGE_CONNECT_TIMEOUT_MS,
     ...postgresDatabaseObservers(env),
     // An injected database factory is a test seam; its databases stay unhinted.
     ...(dependencies.createDatabase ? {} : { placementHints: directoryPlacementHints(directoryKey) }),

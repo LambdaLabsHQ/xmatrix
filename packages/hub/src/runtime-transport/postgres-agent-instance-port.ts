@@ -907,6 +907,7 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
       CHANNEL_ACTIVITY_PROVENANCE, actShield.json, placement.effectiveAfterMessageId, envCheck.underMessageId,
     )) as { baseResidualJson: string; fallbackResidualJson: string; body: string; afterMessageId?: string; underMessageId?: string };
     let appended: AgentInstanceServerMessage;
+    let inferredPositionFailed = false;
     try {
       appended = await this.appendAsRun(session, message.requestId, {
         messageId, commandPrefix: "agent-activity", channelId: message.channelId, body: payloads.body, messageKind: CHANNEL_ACTIVITY_MESSAGE_KIND,
@@ -916,6 +917,7 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
       });
     } catch (error) {
       if (placement.inferredAfterMessageId && error instanceof RuntimeAuthorityOperationError && error.authorityCode === "invalid_position_target") {
+        inferredPositionFailed = true;
         appended = await this.appendAsRun(session, message.requestId, {
           messageId, commandPrefix: "agent-activity", channelId: message.channelId, body: payloads.body, messageKind: CHANNEL_ACTIVITY_MESSAGE_KIND,
           residual: unshieldValue(JSON.parse(payloads.fallbackResidualJson), actShield.shielded),
@@ -926,7 +928,7 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
       const subscribed = this.dependencies.pullRequestOpened({
         spaceId: session.principal.spaceId, channelId: message.channelId, ownerUserId: session.principal.ownerUserId,
         repository: activity.repository, number: activity.number, commandId: messageId, subscriberInstanceId: session.run.instanceId,
-        ...(placement.prAnchorUnder ? { underMessageId: placement.prAnchorUnder } : {}),
+        ...(!inferredPositionFailed && placement.prAnchorUnder ? { underMessageId: placement.prAnchorUnder } : {}),
       }).catch((error: unknown) => reportPullRequestSubscriptionFailure("subscribe", error));
       if (this.dependencies.runInBackground) this.dependencies.runInBackground(subscribed);
       else await subscribed;
