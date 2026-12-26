@@ -840,14 +840,15 @@ export async function prefetchMissingInlineDiffBaselines(
     const bodyKey = pageRevisionBodyQueryKey(userId, spaceId, baseline.pageId, baseline.revision);
     const bodyState = queryClient.getQueryState<string>(bodyKey);
     if (bodyState?.data !== undefined) continue;
-    const revDoc = queryClient.getQueryData<PageDocument>(
+    const revState = queryClient.getQueryState<PageDocument>(
       xmatrixQueryKeys.domain(identity, "page-document-revision", [spaceId, baseline.pageId, baseline.revision]),
     );
-    if (typeof revDoc?.body === "string") {
+    if (typeof revState?.data?.body === "string") {
       ensureFlowSeededQueryRetention(queryClient, bodyKey);
-      queryClient.setQueryData<string>(bodyKey, revDoc.body, { updatedAt: Date.now() });
+      queryClient.setQueryData<string>(bodyKey, revState.data.body, { updatedAt: Date.now() });
       continue;
     }
+    if (revState?.fetchStatus === "fetching") continue;
     if (bodyState?.status === "error" && bodyState.fetchStatus !== "fetching") continue;
     missing.push(baseline);
   }
