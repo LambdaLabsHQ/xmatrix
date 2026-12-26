@@ -203,7 +203,7 @@ pub(crate) async fn prime_channel_history_bootstrap(
         {
             Ok(context) => context,
             Err(error) => {
-                eprintln!("⚠ Could not read channel history for {channel_id}: {error}");
+                eprintln!("⚠ Could not load the Channel document for {channel_id}: {error}");
                 return;
             }
         };
