@@ -899,6 +899,12 @@ Do not substitute a branch tip, a different track or an arbitrary preceding tag.
 node scripts/channel-release-probe.mjs "$version" "$previous"
 ```
 
+Pass product versions without a tag prefix or wave suffix. For both versions
+the probe checks the release train's tag annotations for exactly one wave
+on that track whose scope includes Web. For example, if CLI shipped first
+and Web shipped as `xmatrix-v5.1.63+wave.2`, use `5.1.63` for both the probe
+and the diagnostics query. A tag records intended scope. Confirm successful
+deployment from the workflow receipt before choosing the reference.
 The probe checks the public build before and after testing. It skips identical
 Web content keys. A hash of the deployed commit and Channel ID selects up to
 one open Channel per size band (3–50, 51–500, 501–5000, above 5000).
