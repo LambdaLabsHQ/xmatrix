@@ -97,7 +97,8 @@ test("every data.channels and data.container_blocks reader is shared-policy back
     // Migrated authorities
     "message-control.ts", "message-control-mutations.ts", "message-control-shared.ts",
     "message-history-query.ts", "message-batch-tails.ts", "message-agent-targets.ts",
-    "message-attention-targets.ts", "message-asks.ts", "agent-quota-retry.ts",
+    "message-attention-targets.ts", "message-ask-sql.ts", "message-asks.ts", "agent-quota-retry.ts",
+    "message-outline-candidates.ts",
     "runtime-control.ts", "space-secret-control.ts", "app-control.ts",
     "apple-commerce-control.ts", "trace-access-control.ts", "cross-space-read-control.ts",
     "support-handoff-control.ts", "support-handoff-grants.ts", "content-control.ts",

@@ -404,10 +404,10 @@ test("static audit: every data.messages reader and unified block storage table i
 
   const channelScoped = [
     "agent-quota-retry.ts", "agent-registration-launch.ts", "channel-catalog.ts", "channel-stop-fence.ts",
-    "document-comment-control.ts", "first-message-launch-choice.ts", "message-asks.ts", "message-attention-wait.ts",
+    "document-comment-control.ts", "first-message-launch-choice.ts", "message-ask-sql.ts", "message-asks.ts", "message-attention-wait.ts",
     "message-batch-tails.ts", "message-choice-source.ts", "message-control.ts", "message-control-mutations.ts",
     "message-control-shared.ts", "message-document-patch.ts", "message-edited-since.ts", "message-history-query.ts",
-    "message-invocation-selections.ts", "message-move.ts", "norn-programs.ts", "page-bundle-batch-read.ts",
+    "message-invocation-selections.ts", "message-move.ts", "message-outline-candidates.ts", "message-system-annotation.ts", "norn-programs.ts", "page-bundle-batch-read.ts",
     "page-control-document.ts", "page-conversations.ts", "registration-reborn.ts", "runtime-control.ts",
     "runtime-initial-input.ts", "runtime-lifecycle-control.ts", "runtime-message-executions.ts", "runtime-reborn.ts",
   ];

@@ -14,7 +14,7 @@ import {
 import { modelQuotaScopes } from "./agent-registration-quota-probe.js";
 import { hostnameMetadata } from "./hostname-metadata.js";
 import { firstMessageLaunchChoicesSelectSql, serializeFirstMessageLaunchChoice } from "./first-message-launch-choice.js";
-import { messageAsksSelectSql, serializeMessageAsk } from "./message-asks.js";
+import { messageAsksSelectSql, serializeMessageAsk } from "./message-ask-sql.js";
 import { readInitialMessageSource } from "./runtime-initial-input.js";
 import { publicLaunchFailureCode, publicLaunchFailureMessage, publicRuntimeErrorCode } from "./runtime-public-failure.js";
 import { requireRunRegistrationAccess } from "./agent-registration-run.js";
