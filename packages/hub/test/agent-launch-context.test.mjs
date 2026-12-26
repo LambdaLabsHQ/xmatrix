@@ -329,3 +329,20 @@ test("usage-limit handoff: pool hold ordering, Norn suppression, Cursor -32603, 
   await soRec.port.execute(soRec.session, { ...limited, reason: "harness_signed_out", detail: "Antigravity is signed out" });
   assert.equal(signedOutRecorded, 1);
 });
+
+test("launch orders visible blocks by position while retaining replay coverage for removed triggers", () => {
+  const messages = [
+    msg("first", 1, "Ann", "Originally first", { position: "z" }),
+    msg("b", 2, "Bob", "Second at same position", { position: "a" }),
+    msg("a", 3, "Bob", "Moved up", { position: "a", entityVersion: 2 }),
+    msg("removed", 4, "Ann", "Withdrawn", { deletedAt: READ_AT, entityVersion: 3 }),
+  ];
+  const ctx = renderLaunchContext({ channelId: "c1", messages, startedForId: "removed", complete: true });
+  assert.deepEqual([...ctx.text.matchAll(/\[blockId=([^\]]+)\]/gu)].map(m => m[1]), ["a", "b", "first"]);
+  assert.equal(ctx.startedFor, undefined);
+  assert.equal(ctx.startedForPrompt, undefined);
+  assert.deepEqual([ctx.throughSequence, ctx.snapshotFromSequence, ctx.editedVersions], [4, 1, { a: 2, removed: 3 }]);
+  const cut = renderLaunchContext({ channelId: "c1", messages: messages.slice(0, 3), complete: true, maxChars: 1 });
+  assert.match(cut.text, /channel doc read c1[\s\S]*Originally first/u);
+  assert.doesNotMatch(cut.text, /Moved up|channel history/u);
+});
