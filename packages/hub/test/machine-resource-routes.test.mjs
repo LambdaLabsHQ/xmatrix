@@ -187,7 +187,7 @@ test("execution reports, run failure humanize/notices, and terminal report final
   assert.equal(machineStopCauseText({ code: "registration_membership" }), "This Agent's owner is no longer a member of this Space, so it can't run here.");
   assert.equal(machineStopCauseText({ code: "unknown_x" }), undefined);
   assert.match((await machineStopResultNoticeCommand({ ...nb, controlKey: "c", ok: true, startupFailed: true })).body, /^Startup failed for @grok\./u);
-  assert.equal((await startupFallbackNoticeCommand({ ...nb, agentName: "claude" })).body, "@claude is taking this message instead.");
+  assert.equal((await startupFallbackNoticeCommand({ ...nb, agentName: "claude" })).body, "@claude is taking this request instead.");
 
   const soInfo = { harness: "codex", program: "Codex", machineId: "machine:a", machineName: "Box" };
   assert.equal((await signedOutStartNoticeCommand({ ...nb, agentName: "codex", machineName: "Box", signedOut: soInfo, sourceMessageId: "m1", sourceMention: "@codex" })).residual.appMetadata.kind, "xmatrix.harness-signed-out.v1");
