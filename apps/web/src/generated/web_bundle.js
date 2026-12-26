@@ -4208,12 +4208,13 @@ function _M0TP37xmatrix8web__mbt12shell__state23MbtHighWaterMergeResult(param0, 
   this.hasNextRevision = param3;
   this.nextContentRevision = param4;
 }
-function _M0TP37xmatrix8web__mbt12shell__state19MbtSidecarApplyPlan(param0, param1, param2, param3, param4) {
+function _M0TP37xmatrix8web__mbt12shell__state19MbtSidecarApplyPlan(param0, param1, param2, param3, param4, param5) {
   this.resolvedSpaceId = param0;
   this.applyOpenBundle = param1;
-  this.seedEmptyMemory = param2;
-  this.seedBundledPageEdits = param3;
-  this.schedulePersist = param4;
+  this.applyOlderRegionBundle = param2;
+  this.seedEmptyMemory = param3;
+  this.seedBundledPageEdits = param4;
+  this.schedulePersist = param5;
 }
 function _M0TP37xmatrix8web__mbt12shell__state32MbtAuthoritativeHeadUpdateResult(param0, param1) {
   this.shouldUpdate = param0;
@@ -68492,7 +68493,7 @@ function _M0FP37xmatrix8web__mbt12shell__state34ss__plan__agent__trace__invalida
   return new _M0TP37xmatrix8web__mbt12shell__state27MbtAgentTraceInvalidatePlan(true, true, true, closeTarget, !closeTarget);
 }
 function _M0FP37xmatrix8web__mbt12shell__state32ss__can__prewarm__older__history(input) {
-  return input.hasToken && (input.hasSelectedChannelId && (input.conversationViewOpen && (!input.loadingHistory && (input.hasOlderMessages && (input.hasBeforePosition && (input.canPrefetchInBackground && input.historyChannelMatchesSelected))))));
+  return input.hasToken && (input.hasSelectedChannelId && (input.conversationViewOpen && (!input.loadingHistory && (input.hasOlderMessages && (input.hasBeforePosition && (input.canPrefetchInBackground && (input.historyChannelMatchesSelected && (input.openingVisible && (!input.provisional && !input.awaitingOpeningMemory)))))))));
 }
 function _M0FP37xmatrix8web__mbt12shell__state33ss__derive__embed__display__state(input) {
   const pendingSendCount = input.creatingChannelCount + input.pendingOutgoingCount | 0;
@@ -70291,7 +70292,10 @@ function _M0FP37xmatrix8web__mbt12shell__state30ss__plan__sidecar__application(i
     resolvedSpaceId = _s;
   }
   if (!input.hasUserId) {
-    return new _M0TP37xmatrix8web__mbt12shell__state19MbtSidecarApplyPlan(resolvedSpaceId, false, false, false, false);
+    return new _M0TP37xmatrix8web__mbt12shell__state19MbtSidecarApplyPlan(resolvedSpaceId, false, false, false, false, false);
+  }
+  if (input.isOlderRegion) {
+    return new _M0TP37xmatrix8web__mbt12shell__state19MbtSidecarApplyPlan(resolvedSpaceId, false, input.hasOpenBundle, false, false, false);
   }
   let hasSpace;
   if (resolvedSpaceId === undefined) {
@@ -70305,7 +70309,7 @@ function _M0FP37xmatrix8web__mbt12shell__state30ss__plan__sidecar__application(i
   const seedEmptyMemory = input.emptyMemoryContext && hasSpace;
   const seedBundledPageEdits = input.hasPageEdits && input.hasContentRevision;
   const touched = applyOpenBundle || (seedEmptyMemory || seedBundledPageEdits);
-  return new _M0TP37xmatrix8web__mbt12shell__state19MbtSidecarApplyPlan(resolvedSpaceId, applyOpenBundle, seedEmptyMemory, seedBundledPageEdits, touched && input.historyBookHasChannel);
+  return new _M0TP37xmatrix8web__mbt12shell__state19MbtSidecarApplyPlan(resolvedSpaceId, applyOpenBundle, false, seedEmptyMemory, seedBundledPageEdits, touched && input.historyBookHasChannel);
 }
 function _M0FP37xmatrix8web__mbt12shell__state31ss__plan__history__query__scope(input) {
   if (input.extendSnapshot) {

@@ -32,7 +32,7 @@ import { createPresentedChannelTail } from "./presented-channel-tail";
 import { createFastChannelSwitchStore } from "./fast-channel-switch-stage";
 import { useMachineDaemonLoad } from "./use-machine-daemon-load";
 import {
-  advanceOpeningFrameVisit, applyChannelOpenBundleToCaches,
+  advanceOpeningFrameVisit, applyChannelOpenBundleToCaches, applyOlderRegionOpenBundleToCaches,
   completeOpeningContextDependencies,
   hydrateMissingWindowLayoutDeps, invalidateChannelOpenBundleSidecars, isStalePageMessageEditsQuery,
   needsMoreOpeningRows, seedBundledPageEdits, seedEmptyConversationMemory, purgeProvisionalChannelSidecars,
@@ -255,15 +255,25 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     channelId: string,
     page: Awaited<ReturnType<typeof fetchChannelHistory>>,
     fallbackSpaceId: string | null | undefined,
+    isOlderRegion = false,
   ): string | null | undefined => {
     const plan = ss.ssPlanSidecarApplication({
       hasUserId: Boolean(authenticatedUserId), openBundleSpaceId: page.openBundle?.spaceId,
       fallbackSpaceId: fallbackSpaceId ?? undefined, hasOpenBundle: Boolean(page.openBundle),
       emptyMemoryContext: Boolean(page.emptyMemoryContext), hasPageEdits: Boolean(page.pageEdits),
       hasContentRevision: typeof page.contentRevision === "number", historyBookHasChannel: historyBook.has(channelId),
+      isOlderRegion,
     });
     if (authenticatedUserId) {
-      if (plan.applyOpenBundle && page.openBundle) {
+      if (plan.applyOlderRegionBundle && page.openBundle) {
+        applyOlderRegionOpenBundleToCaches(
+          queryClient,
+          authenticatedUserId,
+          page.openBundle,
+          page.contentRevision,
+          historyBook.get(channelId)?.contentRevision,
+        );
+      } else if (plan.applyOpenBundle && page.openBundle) {
         applyChannelOpenBundleToCaches(queryClient, authenticatedUserId, page.openBundle, page.contentRevision);
       }
       if (plan.seedEmptyMemory && plan.resolvedSpaceId) {
@@ -461,7 +471,12 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
             ...(scope.includeOpenBundle ? { includeOpenBundle: true } : {}),
             signal,
           });
-          const spaceId = applyFetchedChannelSidecars(channelId, page, channelSnapshot?.spaceId ?? routeSpaceIdRef.current);
+          const spaceId = applyFetchedChannelSidecars(
+            channelId,
+            page,
+            channelSnapshot?.spaceId ?? routeSpaceIdRef.current,
+            scope.isOlderPageQuery,
+          );
           const latestContext = openingContextForChannel(channelId);
           await hydrateMissingWindowLayoutDeps({
             queryClient, userId: authenticatedUserId, spaceId, channelId, token: accessToken,
@@ -1840,16 +1855,29 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     });
   }, [switchScale, token, viewRef]);
 
+  const [visibleOpeningVisit, setVisibleOpeningVisit] = useState<{
+    readonly channelId: string;
+    readonly visitId: number;
+  } | null>(null);
+  const markOpeningVisitVisible = useCallback((channelId: string, visitId: number) => {
+    completeChannelSwitchTiming(channelId);
+    setVisibleOpeningVisit((current) =>
+      current && current.channelId === channelId && current.visitId === visitId
+        ? current
+        : { channelId, visitId },
+    );
+  }, [completeChannelSwitchTiming]);
+
   const openingFrameVersion = useMemo(() => {
     if (!selectedChannelId || mobileListFixture) return undefined;
     return {
       visitId: currentVisitId,
       refreshHistory: () => openChannelRevalidation.request(selectedChannelId),
-      onVisible: () => completeChannelSwitchTiming(selectedChannelId),
+      onVisible: () => markOpeningVisitVisible(selectedChannelId, currentVisitId),
       required: { headSequence: requiredHeadSequence, contentRevision: requiredContentRevision },
       history: historyRenderAuthorized ? channelFrameHistoryVersion(selectedHistoryWindow) : null,
     };
-  }, [completeChannelSwitchTiming, currentVisitId, openChannelRevalidation, historyRenderAuthorized, mobileListFixture, requiredContentRevision, requiredHeadSequence, selectedChannelId, selectedHistoryWindow]);
+  }, [currentVisitId, markOpeningVisitVisible, openChannelRevalidation, historyRenderAuthorized, mobileListFixture, requiredContentRevision, requiredHeadSequence, selectedChannelId, selectedHistoryWindow]);
 
   const prepareFastChannelSwitch = useCallback((
     channelId: string, targetChannel: ChannelSnapshot, pendingTarget: FlowOpeningTarget | null = null,
@@ -1872,18 +1900,19 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       ),
       cachedStale: isCachedHistoryStaleForChannel(heldWindow, getCatalogChannelWithHighWater(channelId)),
     }) || !heldWindow) return null;
+    const nextVisitId = currentVisitId + 1;
     return {
       heldWindow,
       openingJumpTarget: flowOpeningTarget(pendingTarget, targetChannel, latestHistoryEntry(heldWindow.messages)),
       openingFrameVersion: {
-        visitId: currentVisitId + 1,
+        visitId: nextVisitId,
         refreshHistory: () => openChannelRevalidation.request(channelId),
-        onVisible: () => completeChannelSwitchTiming(channelId),
+        onVisible: () => markOpeningVisitVisible(channelId, nextVisitId),
         required: channelFrameRequiredVersion(mergeChannelHighWater(channelId, targetChannel)),
         history: channelFrameHistoryVersion(heldWindow),
       },
     };
-  }, [completeChannelSwitchTiming, currentVisitId, getCatalogChannelWithHighWater, historyBook, mergeChannelHighWater, mobileListFixture, openingContextForChannel, queryClient, openChannelRevalidation, user?.id]);
+  }, [currentVisitId, getCatalogChannelWithHighWater, historyBook, markOpeningVisitVisible, mergeChannelHighWater, mobileListFixture, openingContextForChannel, queryClient, openChannelRevalidation, user?.id]);
 
   useMachineDaemonLoad({
     token, backgroundReady: startupBackgroundReady, relayPushConnectedRef,
@@ -1984,12 +2013,21 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     (selectedChannelId ? historyBook.get(selectedChannelId)?.contentRevision : undefined)
       ?? (typeof selectedChannel?.contentAuthority?.contentRevision === "number" ? selectedChannel.contentAuthority.contentRevision : undefined),
   );
+  const selectedOpeningVisible = Boolean(
+    selectedChannelId
+    && visibleOpeningVisit?.channelId === selectedChannelId
+    && visibleOpeningVisit.visitId === currentVisitId,
+  );
+  const selectedOpeningProvisional = Boolean(selectedChannelProvisional || selectedHistoryWindow?.provisional);
   useEffect(() => {
     if (!ss.ssCanPrewarmOlderHistory({
       hasToken: Boolean(token), hasSelectedChannelId: Boolean(selectedChannelId),
       conversationViewOpen: conversationViewOpen(view), loadingHistory, hasOlderMessages,
       hasBeforePosition: Boolean(prewarmBeforePosition), canPrefetchInBackground: canPrefetchInBackground(),
       historyChannelMatchesSelected: historyChannelIdRef.current === selectedChannelId,
+      openingVisible: selectedOpeningVisible,
+      provisional: selectedOpeningProvisional,
+      awaitingOpeningMemory,
     }) || !token || !selectedChannelId || !prewarmBeforePosition) return;
     const controller = new AbortController();
     const startCursor: HistoryPositionCursor = prewarmBeforeMessageId
@@ -2012,7 +2050,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       }, 0);
     });
     return () => { window.cancelAnimationFrame(raf); if (timer !== null) window.clearTimeout(timer); controller.abort(); };
-  }, [fetchChannelHistoryQuery, hasOlderMessages, loadingHistory, olderHistoryPrefetcher, prewarmBeforeMessageId, prewarmBeforePosition, selectedChannelContentRevision, selectedChannelId, token, view]);
+  }, [awaitingOpeningMemory, fetchChannelHistoryQuery, hasOlderMessages, loadingHistory, olderHistoryPrefetcher, prewarmBeforeMessageId, prewarmBeforePosition, selectedChannelContentRevision, selectedChannelId, selectedOpeningProvisional, selectedOpeningVisible, token, view]);
 
   const currentSpaceId = resolvedSpaceId;
   useEffect(() => { setSpaceCreateError(null); }, [view]);
