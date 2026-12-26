@@ -118,6 +118,11 @@ fn observed_auto_update(
         // once recorded, that policy also sets any switch the harness has.
         return state(recorded == Some(true));
     }
+    if auto.controls.is_empty() && management.update.current().is_some() && recorded.is_some() {
+        // Upstream publishes no switch. The owner's recorded policy replaces
+        // the upstream default; with none recorded, the default below stands.
+        return state(recorded == Some(true));
+    }
     let file_env = preset_env_file_vars(preset, home);
     // An xMatrix launch sets or clears each env switch per the recorded policy;
     // the harness's own settings files still apply on top.
@@ -256,12 +261,22 @@ fn read_settings(path: &Path) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-/// Harnesses that never update themselves are updated by the daemon.
+/// Harnesses that never update themselves are updated by the daemon, and the
+/// switch defaults off until the owner turns it on.
 pub(crate) fn schedules_updates(management: &HarnessManagement) -> bool {
     matches!(
         management.auto_update.behavior,
         AutoUpdateBehavior::Notify | AutoUpdateBehavior::Manual | AutoUpdateBehavior::Unknown
     ) && management.update.current().is_some()
+}
+
+/// An update recipe with no native control is itself a switch: xMatrix records
+/// the owner's choice and runs the recipe. Upstream `automatic` harnesses with
+/// no published switch (Cursor, Trae) are included.
+pub(crate) fn policy_switch(management: &HarnessManagement) -> bool {
+    management.auto_update.behavior != AutoUpdateBehavior::Unsupported
+        && management.auto_update.controls.is_empty()
+        && management.update.current().is_some()
 }
 
 /// Whether the daemon runs this harness's update recipe itself: whenever its
@@ -560,6 +575,29 @@ mod tests {
         assert!(
             schedules_updates(preset("codex").management.as_ref().unwrap())
                 && !schedules_updates(preset("claude").management.as_ref().unwrap())
+                && !schedules_updates(preset("cursor").management.as_ref().unwrap())
+                && policy_switch(preset("cursor").management.as_ref().unwrap())
+                && policy_switch(preset("trae").management.as_ref().unwrap())
+                && !policy_switch(preset("amp").management.as_ref().unwrap())
+                && !policy_switch(preset("custom").management.as_ref().unwrap())
+        );
+        let mut cursor_off = HarnessPolicy::default();
+        cursor_off.0.insert("cursor".into(), false);
+        let mut cursor_on = HarnessPolicy::default();
+        cursor_on.0.insert("cursor".into(), true);
+        assert_eq!(
+            (
+                obs("cursor", &empty),
+                obs("cursor", &cursor_off),
+                obs("cursor", &cursor_on),
+                obs("trae", &empty)
+            ),
+            ("enabled", "disabled", "enabled", "enabled")
+        );
+        assert!(
+            daemon_runs_updates(preset("cursor"), &empty)
+                && !daemon_runs_updates(preset("cursor"), &cursor_off)
+                && daemon_runs_updates(preset("cursor"), &cursor_on)
         );
 
         for id in ["claude", "cursor", "codex", "copilot"] {

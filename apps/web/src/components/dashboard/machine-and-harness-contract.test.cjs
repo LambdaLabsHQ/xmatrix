@@ -412,6 +412,10 @@ test("machine daemon presence, harness state/action status, load/history, name p
   assert.equal(harnessUpdateAvailable("1.2.3", "1.3.0"), true);
   assert.equal(harnessUpdateAvailable("2.0.0", "1.9.0"), false);
   assert.equal(harnessAutoUpdateSupported(AGENT_PRESETS.find((p) => p.id === "claude")), true);
+  assert.equal(harnessAutoUpdateSupported(AGENT_PRESETS.find((p) => p.id === "deepseek")), true);
+  assert.equal(harnessAutoUpdateSupported(AGENT_PRESETS.find((p) => p.id === "cursor")), true);
+  assert.equal(harnessAutoUpdateSupported(AGENT_PRESETS.find((p) => p.id === "trae")), true);
+  assert.equal(harnessAutoUpdateSupported(AGENT_PRESETS.find((p) => p.id === "amp")), false);
   assert.equal(harnessAutoUpdateSupported(AGENT_PRESETS.find((p) => p.id === "custom")), false);
 
   // Machine load & history

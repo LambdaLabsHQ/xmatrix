@@ -183,11 +183,15 @@ again retries it only after a successful check reports `signed_in`.
   falls back to the upstream `defaultEnabled` when nothing turns the updater
   off; a daemon-scheduled harness is on only while its policy is on. `unknown`
   remains only for an unreadable settings file or a harness with neither a
-  readable control nor a default. Machines shows one switch per installed
-  harness. `auto_update_on/off` set the harness's own control where it has
-  one; for a harness that only notifies or has no updater, `auto_update_on`
-  records the daemon policy. While the switch shows on, the daemon runs the
-  official update recipe until the latest version is installed.
+  readable control nor a default. Machines shows one switch for every installed
+  harness that has a native control or an update recipe. `auto_update_on/off`
+  set the harness's own control where it has one. A harness with an update
+  recipe and no native control still gets the switch: it records the daemon
+  policy, including when upstream behavior is `automatic` and publishes no
+  switch (Cursor, Trae). With no recorded policy those keep their upstream
+  default; a recorded policy replaces it. While the switch shows on, the daemon
+  runs the official update recipe until the latest version is installed.
+  A harness with neither a control nor a recipe (Amp, custom) has no switch.
 
 The Durable Object machine authority does not support harness actions; its
 status query answers 501.
@@ -228,8 +232,10 @@ disable switches; disabling injects only the registry-named env/flag.
 No currently registered preset uses a TOML control; those controls remain unsupported.
 
 The daemon runs a harness's update recipe itself whenever the harness has one
-and its automatic-update switch shows `enabled` (for a notify/manual/unknown
-harness, while policy is "on"). A harness's own updater is never relied on:
+and its automatic-update switch shows `enabled`. For a notify/manual/unknown
+harness the switch is on only while policy is "on". For an automatic harness
+with no native control, policy replaces the upstream default once the owner
+sets it. A harness's own updater is never relied on:
 xMatrix launches are headless, and built-in updaters skip them or refuse the
 install layout they find (Cursor, Kimi under scoop, npm-global Gemini and
 OpenCode all stayed on old versions with the switch on).
