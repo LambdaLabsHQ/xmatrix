@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "./fixtures";
-import { assertSwitchVisible, buildChannelRow, buildSwitchBundle, buildSwitchMessages, completedSwitchTiming, deferAllChannelReads, openWithPendingMemory, recordSwitchTiming } from "./memory-switch-fixtures";
+import { assertSwitchVisible, buildChannelRow, buildSwitchBundle, buildSwitchMessages, completedSwitchTiming, deferAllChannelReads, openWithPendingMemory, recordSwitchTiming, SWITCH_SLICE_TEXT } from "./memory-switch-fixtures";
 import { paintedTimelineFrames, recordPaintedTimelineFrames } from "./painted-timeline-frames";
 import {
   E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_NOW, E2E_SPACE, E2E_USER_SENDER,
@@ -311,11 +311,16 @@ test("a stalled Memory bundle does not hold back independent reads or lose its c
   expect(timing.messagesMs).toBe(0);
 });
 
-async function clickAndVerifyWarmFrame(page: Page, id: string, text: string) {
+async function clickAndVerifyWarmFrame(
+  page: Page,
+  id: string,
+  text: string,
+  verifyVisible: () => Promise<void> = () => assertSwitchVisible(page, id, text),
+) {
   const row = `[data-channel-row-id="${id}"]`;
   await recordPaintedTimelineFrames(page, row + ".app-channel-row-active");
   await page.locator(row).click();
-  await assertSwitchVisible(page, id, text);
+  await verifyVisible();
   await expect.poll(() => fixtureRequestBodies(page, "sample-timing")).toEqual([
     expect.objectContaining({ cache: "hit", messagesMs: 0 }),
   ]);
@@ -483,15 +488,21 @@ test("an inline edit-linked Memory window warms its missing head-1 diff baseline
   const { pageRevisions, ...rest } = full;
   const base = Object.values(pageRevisions).find(doc => doc.revision === 1)!;
   // Simulate an older edit-linked section outside the 40-message pageEdits tail where
-  // openBundle returns headRevision=2 without pageRevisions: MemoryLiveBlockWindow still
-  // requires revision 1 for auto-diff before clearing data-flow-layout-pending.
+  // openBundle returns headRevision=2 without pageRevisions: FlowLinkedMemoryStrip mounts
+  // MemoryLiveBlockWindow which requires revision 1 for auto-diff before clearing layoutPending.
+  const historyWithoutInlinePageRef = {
+    ...history,
+    messages: history.messages.map((message, index) => (
+      index === 0 ? { ...message, body: "Follow up on the linked spec." } : message
+    )),
+  };
   const bundleWithoutDiffBaseline = {
     ...rest,
     pageEdits: { spaceId: E2E_SPACE.id, messageIds: [`${id}-m2`], edits: [] },
   };
   await fixtureRule(page, {
     id: "inline-diff-open", pattern: "**/api/xmatrix/channels/open",
-    responder: { kind: "static", forChannelId: id, json: { history, openBundle: bundleWithoutDiffBaseline } },
+    responder: { kind: "static", forChannelId: id, json: { history: historyWithoutInlinePageRef, openBundle: bundleWithoutDiffBaseline } },
   });
   await fixtureRule(page, {
     id: "inline-diff-base", pattern: `**/api/xmatrix/spaces/*/pages/${base.pageId}?revision=1`,
@@ -502,7 +513,13 @@ test("an inline edit-linked Memory window warms its missing head-1 diff baseline
   await expect.poll(() => fixtureRequests(page, "inline-diff-open")).toHaveLength(1);
   await expect.poll(() => fixtureRequests(page, "inline-diff-base"), { timeout: 3000 }).toHaveLength(1);
   await deferAllChannelReads(page, id);
-  await clickAndVerifyWarmFrame(page, id, text);
+  await clickAndVerifyWarmFrame(page, id, text, async () => {
+    const message = page.locator(`[id="message:${id}-m2"]`).getByText(text);
+    await expect(message).toBeVisible();
+    await expect(message).toBeInViewport();
+    await expect(page.locator("[data-testid='memory-live-window']").first()).toBeVisible();
+    await expect(page.getByText(SWITCH_SLICE_TEXT).first()).toBeVisible();
+  });
   expect(await fixtureRequests(page, "held-pages")).toHaveLength(0);
 });
 

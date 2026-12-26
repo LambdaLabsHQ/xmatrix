@@ -864,6 +864,9 @@ export async function prefetchMissingInlineDiffBaselines(
         const cached = await readCachedPageRevisionBody(userId, spaceId, pageId, revision);
         if (cached !== null) return cached;
         const { page } = await pageApi.read(spaceId, pageId, token, revision, effectiveSignal);
+        const revKey = xmatrixQueryKeys.domain(identity, "page-document-revision", [spaceId, pageId, revision]);
+        ensureFlowSeededQueryRetention(queryClient, revKey);
+        queryClient.setQueryData<PageDocument>(revKey, page, { updatedAt: Date.now() });
         void writeCachedPageRevisionBody(userId, spaceId, pageId, revision, page.body);
         return page.body;
       },
