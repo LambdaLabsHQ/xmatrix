@@ -158,3 +158,144 @@ pub fn pin_opening_required_version(
     { head: next_head, revision: next_rev }
   }
 }
+
+///|
+/// Pure opening-context readiness verdict across all Frame-0 dependency classes
+/// (Memory links/trail + citation summaries, verified page edits, inline linked
+/// PageDocuments, and historical diff/edit revisions).
+/// `edits_state`: 0 = ready, 1 = fetching, 2 = missing.
+/// Returns: 0 = ready (all required non-errored dependencies cached; zero Frame-0 fetches),
+/// 1 = pending (no unstarted missing dependency; at least one required read in flight),
+/// 2 = missing (at least one required dependency absent and not in flight).
+#export_name("opening_context_readiness")
+pub fn opening_context_readiness(
+  has_memory : Bool,
+  edits_state : Int,
+  missing_docs : Int,
+  fetching_docs : Int,
+  missing_revs : Int,
+  fetching_revs : Int,
+) -> Int where {
+  proof_require: edits_state >= 0 &&
+    edits_state <= 2 &&
+    missing_docs >= 0 &&
+    fetching_docs >= 0 &&
+    missing_revs >= 0 &&
+    fetching_revs >= 0,
+  proof_ensure: res => res >= 0 && res <= 2,
+  proof_ensure: res => (res == 0) ==
+    (has_memory &&
+    edits_state == 0 &&
+    missing_docs == 0 &&
+    fetching_docs == 0 &&
+    missing_revs == 0 &&
+    fetching_revs == 0),
+  proof_ensure: res => (res == 2) ==
+    (!has_memory || edits_state == 2 || missing_docs > 0 || missing_revs > 0),
+  proof_ensure: res => (res == 1) ==
+    (has_memory &&
+    edits_state != 2 &&
+    missing_docs == 0 &&
+    missing_revs == 0 &&
+    (edits_state == 1 || fetching_docs > 0 || fetching_revs > 0)),
+} {
+  if !has_memory || edits_state == 2 || missing_docs > 0 || missing_revs > 0 {
+    2
+  } else if edits_state == 1 || fetching_docs > 0 || fetching_revs > 0 {
+    1
+  } else {
+    0
+  }
+}
+
+///|
+pub(all) struct OpeningDocBudget {
+  take_edited : Int
+  take_embeds : Int
+  take_inline_reqs : Int
+  total : Int
+}
+
+///|
+/// Priority-ordered full-document budget allocator for `openBundle` packing.
+/// Guarantees edited pages take first priority, explicit inline embeds second,
+/// and ranked inline linked/editing-trail Memory pages third, while conserving
+/// `total == take_edited + take_embeds + take_inline_reqs <= max_docs`.
+#export_name("opening_bundle_doc_budget")
+pub fn opening_bundle_doc_budget(
+  edited_docs : Int,
+  embed_docs : Int,
+  inline_req_docs : Int,
+  max_docs : Int,
+) -> OpeningDocBudget where {
+  proof_require: edited_docs >= 0 &&
+    embed_docs >= 0 &&
+    inline_req_docs >= 0 &&
+    max_docs >= 0,
+  proof_ensure: res => res.take_edited >= 0 &&
+    res.take_edited <= edited_docs &&
+    res.take_embeds >= 0 &&
+    res.take_embeds <= embed_docs &&
+    res.take_inline_reqs >= 0 &&
+    res.take_inline_reqs <= inline_req_docs &&
+    res.total == res.take_edited + res.take_embeds + res.take_inline_reqs &&
+    res.total <= max_docs,
+  proof_ensure: res => res.take_edited ==
+    (if edited_docs < max_docs { edited_docs } else { max_docs }),
+  proof_ensure: res => res.take_embeds ==
+    (if embed_docs < max_docs - res.take_edited {
+      embed_docs
+    } else {
+      max_docs - res.take_edited
+    }),
+  proof_ensure: res => res.take_inline_reqs ==
+    (if inline_req_docs < max_docs - res.take_edited - res.take_embeds {
+      inline_req_docs
+    } else {
+      max_docs - res.take_edited - res.take_embeds
+    }),
+} {
+  let take_edited = if edited_docs < max_docs { edited_docs } else { max_docs }
+  let rem1 = max_docs - take_edited
+  let take_embeds = if embed_docs < rem1 { embed_docs } else { rem1 }
+  let rem2 = rem1 - take_embeds
+  let take_inline_reqs = if inline_req_docs < rem2 {
+    inline_req_docs
+  } else {
+    rem2
+  }
+  {
+    take_edited,
+    take_embeds,
+    take_inline_reqs,
+    total: take_edited + take_embeds + take_inline_reqs,
+  }
+}
+
+///|
+/// Shared-read ownership boundary between a speculative background warmup lane
+/// and mounted foreground / card readers:
+///   0 = stop starting new lane reads, keep any shared read alive
+///   1 = start next read in lane, keep shared reads alive
+///   2 = stop starting new lane reads and cancel unowned shared read (active_readers == 0)
+/// Proves an already-started shared read is NEVER cancelled while `active_readers > 0`.
+#export_name("opening_shared_read_continue")
+pub fn opening_shared_read_continue(
+  lane_aborted : Bool,
+  continue_lane : Bool,
+  active_readers : Int,
+) -> Int where {
+  proof_require: active_readers >= 0,
+  proof_ensure: res => res >= 0 && res <= 2,
+  proof_ensure: res => (res == 1) == (!lane_aborted && continue_lane),
+  proof_ensure: res => (res == 2) == (lane_aborted && active_readers == 0),
+  proof_ensure: res => if active_readers > 0 { res != 2 } else { true },
+} {
+  if !lane_aborted && continue_lane {
+    1
+  } else if lane_aborted && active_readers == 0 {
+    2
+  } else {
+    0
+  }
+}

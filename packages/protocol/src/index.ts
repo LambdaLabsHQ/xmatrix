@@ -44,11 +44,13 @@ export { SPACE_CONNECTOR, SPACE_FLOW_SOURCE, SPACE_PAGE_SOURCE } from "./space-c
 export * from "./client-compatibility.js";
 export * from "./connections/client-metadata.js";
 export * from "./channel-message.js";
+export * from "./channel-opening-dependencies.js";
 export * from "./channel-history-fold.js";
 export {
   aiDualPoolSnapshot,
   channelAboutWriteSupersedes,
   effectiveSeatCreditAllowance,
+  openingBundleDocBudget,
   planAiDualPoolFinalize,
   planAiDualPoolReserve,
   prorateSeatCreditChange,
@@ -59,6 +61,7 @@ export {
   type AiDualPoolSnapshotResult,
   type AiFinalizePlanResult,
   type AiReservePlanResult,
+  type OpeningDocBudgetAllocation,
 } from "@xmatrix/core-mbt";
 export * from "./channel-document.js";
 export * from "./channel-document-address.js";

@@ -5,10 +5,13 @@ import {
   cold_start_list_paint_policy,
   cold_start_open_bundle_admission,
   decide_channel_frame,
+  opening_bundle_doc_budget,
+  opening_context_readiness,
+  opening_shared_read_continue,
   pin_opening_required_version,
   timeline_top_spacer_anchor_step_x10,
 } from "#mbt";
-import { num } from "./primitives.js";
+import { nat, num } from "./primitives.js";
 
 // --- Spatial-Region Final-State Rendering & Frame-0 Anchor Conservation ---
 
@@ -300,5 +303,81 @@ export function pinOpeningRequiredVersion(input: {
   return {
     headSequence: fromPinnedVersionBound(raw.head),
     contentRevision: fromPinnedVersionBound(raw.revision),
+  };
+}
+
+const OPENING_CONTEXT_STATUSES = ["ready", "pending", "missing"] as const;
+export type OpeningContextReadinessStatus = (typeof OPENING_CONTEXT_STATUSES)[number];
+const OPENING_EDITS_STATE_CODES = { ready: 0, fetching: 1, missing: 2 } as const;
+
+export function openingContextReadiness(input: {
+  readonly hasMemory: boolean;
+  readonly editsState: keyof typeof OPENING_EDITS_STATE_CODES;
+  readonly missingDocs: number;
+  readonly fetchingDocs: number;
+  readonly missingRevs: number;
+  readonly fetchingRevs: number;
+}): OpeningContextReadinessStatus {
+  const code = opening_context_readiness(
+    input.hasMemory,
+    OPENING_EDITS_STATE_CODES[input.editsState],
+    nat(input.missingDocs),
+    nat(input.fetchingDocs),
+    nat(input.missingRevs),
+    nat(input.fetchingRevs),
+  );
+  return OPENING_CONTEXT_STATUSES[code] ?? "missing";
+}
+
+export interface OpeningDocBudgetAllocation {
+  readonly takeEdited: number;
+  readonly takeEmbeds: number;
+  readonly takeInlineReqs: number;
+  readonly total: number;
+}
+
+export function openingBundleDocBudget(input: {
+  readonly editedDocs: number;
+  readonly embedDocs: number;
+  readonly inlineReqDocs: number;
+  readonly maxDocs: number;
+}): OpeningDocBudgetAllocation {
+  const raw = opening_bundle_doc_budget(
+    nat(input.editedDocs),
+    nat(input.embedDocs),
+    nat(input.inlineReqDocs),
+    nat(input.maxDocs),
+  ) as {
+    take_edited: number;
+    take_embeds: number;
+    take_inline_reqs: number;
+    total: number;
+  };
+  return {
+    takeEdited: raw.take_edited,
+    takeEmbeds: raw.take_embeds,
+    takeInlineReqs: raw.take_inline_reqs,
+    total: raw.total,
+  };
+}
+
+export interface OpeningSharedReadPolicy {
+  readonly startNextInLane: boolean;
+  readonly cancelSharedRead: boolean;
+}
+
+export function openingSharedReadContinue(input: {
+  readonly laneAborted: boolean;
+  readonly continueLane: boolean;
+  readonly activeReaders: number;
+}): OpeningSharedReadPolicy {
+  const code = opening_shared_read_continue(
+    input.laneAborted,
+    input.continueLane,
+    nat(input.activeReaders),
+  );
+  return {
+    startNextInLane: code === 1,
+    cancelSharedRead: code === 2,
   };
 }
