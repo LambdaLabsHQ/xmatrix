@@ -785,11 +785,11 @@ export async function prefetchMissingLinkedPageDocuments(
       ...flowLayoutRetention,
       staleTime: 0,
       retry: false,
-      queryFn: async ({ client, signal: querySignal }) => {
-        const page = await query.queryFn({
-          client,
-          signal: signal ? AbortSignal.any([signal, querySignal]) : querySignal,
-        });
+      queryFn: async (context) => {
+        // The lane controls the next read. A mounted window may already
+        // depend on this one, so only the shared query owns its signal.
+        const page = await query.queryFn(context);
+        context.signal.throwIfAborted();
         if (page.headRevision > 0) {
           const now = Date.now();
           const revKey = xmatrixQueryKeys.domain(identity, "page-document-revision", [spaceId, pageId, page.headRevision]);
