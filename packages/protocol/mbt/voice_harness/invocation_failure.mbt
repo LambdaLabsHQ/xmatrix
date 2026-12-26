@@ -205,7 +205,7 @@ fn static_preparation_rejection_entries() -> Array[(String, String)] {
     ),
     (
       "registration_quota_exhausted",
-      "The matching agents have used up their provider account quota. Choose another Agent, or wait for the provider to reset the quota and send your message again. No launch was allocated.",
+      "The matching agents have used up their provider account quota. Choose another Agent, or wait for the provider to reset the quota and retry the Agent request. No launch was allocated.",
     ),
     (
       "registration_machine_not_auto_assigned",
@@ -239,7 +239,7 @@ fn static_preparation_rejection_entries() -> Array[(String, String)] {
       }
     }
   }
-  let mention_msg = "This message mentions the Agent without asking one to start. An Agent starts one with `⟦say launch⟧`. No launch was allocated."
+  let mention_msg = "This block mentions the Agent without asking one to start. An Agent starts one with `⟦doc append launch⟧`. No launch was allocated."
   for code in (
     [
       "launch_not_requested", "summon_intent_reference", "summon_intent_explanation",
@@ -262,7 +262,7 @@ fn static_preparation_rejection_entries() -> Array[(String, String)] {
     ),
     (
       "registration_daemon_offline",
-      "The computer this agent runs on is offline, so nothing was launched. Turn it on and open xMatrix there, then send your message again. No launch was allocated.",
+      "The computer this agent runs on is offline, so nothing was launched. Turn it on and open xMatrix there, then retry the Agent request. No launch was allocated.",
     ),
     (
       "registration_harness_outdated",
@@ -286,15 +286,15 @@ fn static_preparation_rejection_entries() -> Array[(String, String)] {
     ),
     (
       "registration_source_changed",
-      "The message changed before the launch was prepared. Send it again once you're done editing. No launch was allocated.",
+      "The block changed before the launch was prepared. Retry once you're done editing. No launch was allocated.",
     ),
     (
       "registration_environment_changed",
-      "The selected computer changed before the launch was prepared. Send the message again with the computer you want. No launch was allocated.",
+      "The selected computer changed before the launch was prepared. Retry the Agent request with the computer you want. No launch was allocated.",
     ),
     (
       "registration_launch_changed",
-      "This summon's setup changed while an earlier start for the same message was still preparing, so no new Agent was started. Send the message again with the setup you want. No launch was allocated.",
+      "This summon's setup changed while an earlier start for the same block was still preparing, so no new Agent was started. Retry the Agent request with the setup you want. No launch was allocated.",
     ),
     (
       "registration_launch_aborted",
@@ -1389,7 +1389,7 @@ fn daemon_offline_message(offline : Array[(String, String?)]) -> String {
     format_english_list(names) + " are"
   }
   lead +
-  " offline, so nothing was launched. Turn it on and open xMatrix there (the desktop app, or `xmatrix setup daemon` in a terminal), then send your message again. No launch was allocated."
+  " offline, so nothing was launched. Turn it on and open xMatrix there (the desktop app, or `xmatrix setup daemon` in a terminal), then retry the Agent request. No launch was allocated."
 }
 
 ///|
@@ -1415,7 +1415,7 @@ fn quota_exhausted_message(model : String, ms : Double) -> String {
   model +
   " is used up until " +
   at +
-  " UTC. Choose another model or Agent, or wait for the reset and send your message again. No launch was allocated."
+  " UTC. Choose another model or Agent, or wait for the reset and retry the Agent request. No launch was allocated."
 }
 
 ///|

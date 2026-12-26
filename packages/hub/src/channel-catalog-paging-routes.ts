@@ -230,7 +230,7 @@ export function registerChannelCatalogPagingRoutes(
     const from = messageSearchFrom(c.req.query("from"));
     if (!spaceId || spaceId.length > 300 || (!query && !channelId && !from) || query.length > 200
       || cursor.length > 300 || channelId.length > 300 || from === null) {
-      return c.json({ error: "Message search query is invalid" }, 400);
+      return c.json({ error: "Document search query is invalid" }, 400);
     }
     const page = await postgresMessageSearch(c.env, {
       spaceId, query, principal: { kind: "user", id: userId },

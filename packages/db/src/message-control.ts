@@ -597,7 +597,7 @@ export class PostgresMessageRepository extends PostgresMessageMutationRepository
           entity_version: Number(r.entity_version), record_digest: r.record_digest, has_payload_bundle: Boolean(r.payload_bundle_base64) }))),
         agentId,
       )) {
-        throw new MessageAuthorityError("sender_snapshot_repair_conflict", 409, "Agent sender repair no longer matches canonical message authority");
+        throw new MessageAuthorityError("sender_snapshot_repair_conflict", 409, "Agent sender repair no longer matches canonical block authorship");
       }
       const repaired: Record<string, unknown>[] = [];
       for (const repair of repairs) {
@@ -615,7 +615,7 @@ export class PostgresMessageRepository extends PostgresMessageMutationRepository
             digest(prepared.senderSnapshotDigest, "prepared.senderSnapshotDigest"), digest(prepared.recordDigest, "prepared.recordDigest"),
             positive(prepared.recordEncodedBytes, "prepared.recordEncodedBytes"), repair.expectedEntityVersion,
             repair.expectedRecordDigest, storedMessagePreview(prepared.preview)], maxRows: 1 });
-        if (!updated[0]) throw new MessageAuthorityError("sender_snapshot_repair_conflict", 409, "Agent sender message changed during repair");
+        if (!updated[0]) throw new MessageAuthorityError("sender_snapshot_repair_conflict", 409, "Agent block changed during repair");
         const item = { messageId: repair.messageId, entityVersion: nextVersion, recordDigest: prepared.recordDigest, senderSnapshotDigest: prepared.senderSnapshotDigest };
         repaired.push(item);
         await normalizeMessageCreateEvent(transaction, { spaceId, channelId, messageId: repair.messageId });
@@ -864,7 +864,7 @@ export class PostgresMessageRepository extends PostgresMessageMutationRepository
           JOIN data.channels c ON c.space_id = m.space_id AND c.channel_id = m.channel_id
           WHERE m.space_id = $1 AND m.channel_id = $2 AND m.message_id = $3 AND m.deleted_at IS NULL LIMIT 1`,
         values: [spaceId, channelId, messageId], maxRows: 1 });
-      if (!msg) throw new MessageAuthorityError("message_not_found", 404, "Message not found");
+      if (!msg) throw new MessageAuthorityError("message_not_found", 404, "Block not found");
       const attention = await transaction.query<QueryResultRow & { subject_id: string; kind: string }>({
         name: "message_live_routing_attention_v1",
         text: `SELECT subject_id, kind FROM data.message_attention WHERE space_id = $1

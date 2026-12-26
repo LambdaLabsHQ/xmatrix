@@ -44,6 +44,12 @@ test("support CLI reads shared parts, formats output, and sends replies via Hub 
     "GET /api/spaces/sp_customer/support-handoffs/csr_123/logs": {
       logExcerpt: "2026-12-01 INFO daemon reconnecting\n",
     },
+    "GET /api/spaces/sp_customer/support-handoffs/csr_123/messages?view=document": {
+      document: { blocks: [], beforePosition: "a:b", beforeBlockId: "m/2" },
+    },
+    "GET /api/spaces/sp_customer/support-handoffs/csr_123/messages?view=document&beforePosition=a%3Ab&beforeBlockId=m%2F2": {
+      document: { blocks: [{ body: "First" }, { body: "Second" }] },
+    },
     "GET /api/spaces/sp_customer/support-handoffs/csr_123/messages?limit=20&beforeSequence=15": {
       history: {
         messages: [{ sequence: 14, sentAt: "2026-12-01T09:59:00Z", senderSnapshot: { name: "Alice" }, body: "Still stuck" }],
@@ -68,6 +74,11 @@ test("support CLI reads shared parts, formats output, and sends replies via Hub 
   const logs = await run(["support", "read", "sp_customer/csr_123", "logs"]);
   assert.equal(logs.stdout, "2026-12-01 INFO daemon reconnecting\n");
 
+  const read = ["support", "read", "sp_customer/csr_123", "document"];
+  const tail = await run(read);
+  const cursor = tail.stdout.match(/--cursor (\S+)/u)[1];
+  const previous = await run([...read, "--cursor", cursor]);
+  assert.equal(previous.stdout, "First\n\nSecond\n");
   const messages = await run(["support", "read", "sp_customer/csr_123", "messages", "--limit", "20", "--before", "15"]);
   assert.match(messages.stdout, /\[#14 2026-12-01T09:59:00Z\] Alice: Still stuck/);
   assert.match(messages.stdout, /--before 14/);
@@ -118,7 +129,10 @@ test("supportTriagePrompt scopes reads to ticked parts, fences untrusted input, 
   assert.match(prompt, /UNTRUSTED INPUT/u);
   assert.match(prompt, /xmatrix support read sp_customer\/csr_123 diagnostics/u);
   assert.doesNotMatch(prompt, /xmatrix support read sp_customer\/csr_123 messages/u);
-  assert.doesNotMatch(prompt, /xmatrix channel history/u);
+  assert.doesNotMatch(prompt, /xmatrix channel history|csr_123 document/u);
+  const shared = supportTriagePrompt({ handoff: SAMPLE_HANDOFF, from: { email: "alice@example.com" } });
+  assert.match(shared, /xmatrix support read sp_customer\/csr_123 document/u);
+  assert.doesNotMatch(shared, /xmatrix channel history/u);
   assert.match(prompt, /NEVER call `xmatrix support reply` before a person in this conversation explicitly confirms/u);
   assert.match(prompt, /xmatrix confirm @Daniel /u);
 

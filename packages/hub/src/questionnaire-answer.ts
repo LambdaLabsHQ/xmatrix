@@ -26,7 +26,7 @@ export function cardAnswer(blockId: unknown, raw: unknown) {
 /** Why an answer to a settled card is refused instead of becoming a new task. */
 export function settledQuestionnaireRefusal(state: QuestionnaireState): { error: string; code: string } {
   return state.state === "cancelled"
-    ? { error: "This question was withdrawn: the agent is no longer waiting for an answer here. Send it as a new message instead.",
+    ? { error: "The Agent is no longer waiting for an answer here. Add your response to the document instead.",
         code: "questionnaire_withdrawn" }
     : { error: "This question was already answered.", code: "questionnaire_answered" };
 }

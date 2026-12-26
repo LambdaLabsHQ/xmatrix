@@ -1475,7 +1475,7 @@ test "invocation_failure rejections, notices, detail parsers, and linear O(n) gu
       quota_json,
     ),
     Some(
-      "The provider quota for Fable 5.2 is used up until 2026-11-19 08:00 UTC. Choose another model or Agent, or wait for the reset and send your message again. No launch was allocated.",
+      "The provider quota for Fable 5.2 is used up until 2026-11-19 08:00 UTC. Choose another model or Agent, or wait for the reset and retry the Agent request. No launch was allocated.",
     ),
   )
   assert_eq(
@@ -1485,7 +1485,7 @@ test "invocation_failure rejections, notices, detail parsers, and linear O(n) gu
       wrap_v("{\"model\":\"M\",\"resetsAt\":\"1969-12-31T23:00:00Z\"}"),
     ),
     Some(
-      "The provider quota for M is used up until 1969-12-31 23:00 UTC. Choose another model or Agent, or wait for the reset and send your message again. No launch was allocated.",
+      "The provider quota for M is used up until 1969-12-31 23:00 UTC. Choose another model or Agent, or wait for the reset and retry the Agent request. No launch was allocated.",
     ),
   )
   assert_eq(@voice_harness.rejection_cause("Only cause."), "Only cause.")

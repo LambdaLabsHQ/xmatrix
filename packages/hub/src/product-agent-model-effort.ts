@@ -225,7 +225,7 @@ export async function decideProductAgentSwitch(input: {
   if (outcome.status === "no_instance") {
     const address = `@${command.target}`;
     return { status: "error", message: target.state === "asleep"
-      ? `${address} is asleep, so it has no session to switch. It wakes on its next message; send this again then.`
+      ? `${address} is asleep, so it has no session to switch. It wakes on its next request. Retry the switch then.`
       : target.state === "stopped"
         ? `${address} has stopped. Restart it from the Collaborators panel (or restore its declaration), then try again.`
         : target.state === "starting"

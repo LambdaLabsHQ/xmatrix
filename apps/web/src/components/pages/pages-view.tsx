@@ -1422,7 +1422,7 @@ function PagesView({
       updatePageCommentsCache(targetPageId, (cur) => [...cur.filter((i) => i.commentId !== created.commentId), created]);
       void pageCommentsQuery.refetch();
     } catch (cause) {
-      setNotice(userErrorMessage(cause, "Couldn't send the message"));
+      setNotice(userErrorMessage(cause, "Couldn't save the new block"));
       throw cause;
     }
   };
@@ -1433,7 +1433,7 @@ function PagesView({
       const { comment: updated } = await pageApi.replyComment(spaceId, page.pageId, commentId, token, { body });
       replacePageComment(page.pageId, updated);
     } catch (cause) {
-      setNotice(userErrorMessage(cause, "Couldn't send the message"));
+      setNotice(userErrorMessage(cause, "Couldn't save the new block"));
       throw cause;
     }
   };
@@ -1579,7 +1579,7 @@ function PagesView({
       if (!await onSend(home, message)) throw new UserFacingProblem("Couldn't send the resolve request to the conversation.");
     } catch (cause) {
       setMembership(setResolvingLinkIds, linkId, false);
-      setNotice(userErrorMessage(cause, "Couldn't send the message"));
+      setNotice(userErrorMessage(cause, "Couldn't save the new block"));
     }
   };
   const forceResolveDiscussion = (linkId: string) =>

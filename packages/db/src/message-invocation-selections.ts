@@ -35,7 +35,7 @@ export async function authorizeMessageInvocationSelections(tx: DatabaseTransacti
     parsed = parseAgentInvocationSelections(input.selections, input);
   } catch {
     throw new MessageAuthorityError("invocation_selection_stale", 409,
-      "Agent selection no longer matches this message; select the target again");
+      "Agent selection no longer matches this block; select the target again");
   }
   await requireChannelCapability(tx, {
     spaceId: input.spaceId, channelId: input.channelId,
@@ -45,7 +45,7 @@ export async function authorizeMessageInvocationSelections(tx: DatabaseTransacti
   // initial eligibility check only: dispatch must recheck resources and fences.
   for (const selection of parsed.selections) {
     if (selection.target.kind === "auto") throw new MessageAuthorityError("invocation_selection_stale", 409,
-      "Agent selection no longer matches this message; select the target again");
+      "Agent selection no longer matches this block; select the target again");
     const key = selection.target.kind === "registration" ? selection.target.key : undefined;
     const rows = await tx.query({ name: "message_invocation_selection_authorize_v1", text: `SELECT a.harness
       FROM data.space_agent_registration_access a

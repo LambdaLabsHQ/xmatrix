@@ -348,10 +348,10 @@ fn startup_failure_rows() -> FixedArray[MbtProblemRowEntry] {
       "startup_failed",
       "{agent} couldn't start on {machine}",
       "Nothing is running. The machine reported:",
-      ["Send your message again.", "If it fails the same way, address another Agent."],
+      ["Retry the Agent request.", "If it fails the same way, address another Agent."],
       "{agent} 没能在 {machine} 上启动",
       "现在没有任何东西在运行。那台电脑报告：",
-      ["再发一次消息。", "如果还是同样失败，换一个 Agent。"],
+      ["重试启动 Agent。", "如果还是同样失败，换一个 Agent。"],
     ),
     mk_row(
       "repository_access_unavailable",
@@ -359,23 +359,23 @@ fn startup_failure_rows() -> FixedArray[MbtProblemRowEntry] {
       "This Space's GitHub connection can't access it, so {agent} didn't start on {machine}. GitHub said:",
       [
         "Check that the repository is in the GitHub app's installation for this Space.",
-        "Then send your message again.",
+        "Then retry the Agent request.",
       ],
       "{agent} 访问不到这个仓库",
       "这个 Space 的 GitHub 连接访问不了它，所以 {agent} 没有在 {machine} 上启动。GitHub 的原话：",
       [
         "确认这个仓库在这个 Space 的 GitHub 应用授权范围里。",
-        "然后再发一次消息。",
+        "然后重试启动 Agent。",
       ],
     ),
     mk_row(
       "machine_not_answering",
       "{machine} didn't answer",
       "{machine} is connected but never answered the start command for {agent}. Nothing was started.",
-      ["Restart xMatrix on {machine}.", "Then send your message again."],
+      ["Restart xMatrix on {machine}.", "Then retry the Agent request."],
       "{machine} 没有响应",
       "{machine} 连着，但一直没有响应启动 {agent} 的指令，什么都没有启动。",
-      ["在 {machine} 上重启 xMatrix。", "然后再发一次消息。"],
+      ["在 {machine} 上重启 xMatrix。", "然后重试启动 Agent。"],
     ),
     mk_row(
       "harness_refused",
@@ -398,13 +398,13 @@ fn startup_failure_rows() -> FixedArray[MbtProblemRowEntry] {
       "The machine couldn't find the program that runs {agent}:",
       [
         "Install it on {machine}, or open a new terminal there if you just installed it.",
-        "Then send your message again.",
+        "Then retry the Agent request.",
       ],
       "{machine} 上没有装 {agent} 的程序",
       "那台电脑找不到运行 {agent} 的程序：",
       [
         "在 {machine} 上安装它；刚装好的话，在那台电脑上开一个新终端。",
-        "然后再发一次消息。",
+        "然后重试启动 Agent。",
       ],
     ),
     mk_row(
@@ -413,13 +413,13 @@ fn startup_failure_rows() -> FixedArray[MbtProblemRowEntry] {
       "Another program on {machine} still holds {agent}'s session, so it can't resume here:",
       [
         "Close the other program using this session on {machine}.",
-        "Then send your message again.",
+        "Then retry the Agent request.",
       ],
       "{agent} 的会话在别处开着",
       "{machine} 上还有别的程序占着 {agent} 的会话，所以没法在这里接着用：",
       [
         "在 {machine} 上关掉占用这个会话的程序。",
-        "然后再发一次消息。",
+        "然后重试启动 Agent。",
       ],
     ),
     mk_row(
@@ -428,23 +428,23 @@ fn startup_failure_rows() -> FixedArray[MbtProblemRowEntry] {
       "{machine} couldn't work out which branch to start {agent} from:",
       [
         "Check that the repository has a default branch on GitHub.",
-        "Then send your message again.",
+        "Then retry the Agent request.",
       ],
       "{agent} 找不到仓库的默认分支",
       "{machine} 没法确定从哪个分支启动 {agent}：",
       [
         "确认这个仓库在 GitHub 上有默认分支。",
-        "然后再发一次消息。",
+        "然后重试启动 Agent。",
       ],
     ),
     mk_row(
       "machine_disk_full",
       "{machine} is out of disk space",
       "{agent} couldn't start because {machine} has no space left:",
-      ["Free up disk space on {machine}.", "Then send your message again."],
+      ["Free up disk space on {machine}.", "Then retry the Agent request."],
       "{machine} 磁盘满了",
       "{machine} 没有剩余空间，{agent} 没能启动：",
-      ["清理 {machine} 的磁盘空间。", "然后再发一次消息。"],
+      ["清理 {machine} 的磁盘空间。", "然后重试启动 Agent。"],
     ),
     mk_row(
       "repository_fetch_failed",
@@ -452,13 +452,13 @@ fn startup_failure_rows() -> FixedArray[MbtProblemRowEntry] {
       "{agent} needs the latest code, and fetching it failed:",
       [
         "Check {machine}'s network and its access to GitHub.",
-        "Then send your message again.",
+        "Then retry the Agent request.",
       ],
       "{machine} 拉不下来仓库",
       "{agent} 需要最新的代码，拉取失败了：",
       [
         "检查 {machine} 的网络，以及它能不能访问 GitHub。",
-        "然后再发一次消息。",
+        "然后重试启动 Agent。",
       ],
     ),
     mk_row(
@@ -467,13 +467,13 @@ fn startup_failure_rows() -> FixedArray[MbtProblemRowEntry] {
       "{agent} didn't start because getting the code took too long:",
       [
         "Check {machine}'s network and proxy.",
-        "Then send your message again; a second fetch is usually faster.",
+        "Then retry the Agent request; a second fetch is usually faster.",
       ],
       "{machine} 拉取仓库超时了",
       "获取代码太慢，{agent} 没有启动：",
       [
         "检查 {machine} 的网络和代理。",
-        "然后再发一次消息，第二次拉取一般会快一些。",
+        "然后重试启动 Agent，第二次拉取一般会快一些。",
       ],
     ),
     mk_row(
@@ -482,13 +482,13 @@ fn startup_failure_rows() -> FixedArray[MbtProblemRowEntry] {
       "{agent} didn't start because the repository refused {machine}:",
       [
         "Check that the repository exists and this Space's GitHub connection can reach it.",
-        "Then send your message again.",
+        "Then retry the Agent request.",
       ],
       "{machine} 访问不了这个仓库",
       "仓库拒绝了 {machine}，{agent} 没有启动：",
       [
         "确认仓库存在，并且这个 Space 的 GitHub 连接能访问它。",
-        "然后再发一次消息。",
+        "然后重试启动 Agent。",
       ],
     ),
     mk_row(
@@ -497,13 +497,13 @@ fn startup_failure_rows() -> FixedArray[MbtProblemRowEntry] {
       "xMatrix couldn't hand {agent} to {machine}:",
       [
         "Make sure {machine} is on and xMatrix is open there.",
-        "Then send your message again, or address another Agent.",
+        "Then retry the Agent request, or address another Agent.",
       ],
       "连不上 {machine}",
       "xMatrix 没法把 {agent} 交给 {machine}：",
       [
         "确认 {machine} 已开机，并且打开了 xMatrix。",
-        "然后再发一次消息，或者换一个 Agent。",
+        "然后重试启动 Agent，或者换一个 Agent。",
       ],
     ),
   ]
@@ -515,60 +515,60 @@ fn launch_rejection_problem_rows() -> FixedArray[MbtProblemRowEntry] {
     mk_row(
       "registration_launch_changed",
       "This summon's setup changed while it was starting",
-      "An earlier start for the same message already used different settings, so no new Agent was started.",
+      "An earlier start for the same block already used different settings, so no new Agent was started.",
       [
-        "Send the message again with the setup you want now.",
-        "If you edited a message that was already launching, wait for that start to finish, or address another Agent.",
+        "Retry the Agent request with the setup you want now.",
+        "If you edited the block while the Agent was starting, wait for that start to finish, or address another Agent.",
       ],
       "这次召唤的配置和正在启动的那次不一致",
-      "同一条消息先前的启动已经用了另一套配置，所以没有再启动新的 Agent。",
+      "同一段内容先前的启动已经用了另一套配置，所以没有再启动新的 Agent。",
       [
-        "按你现在想要的配置再发一次消息。",
-        "如果是改了正在启动的消息，等先发出去的那次完成，或者换一个 Agent。",
+        "按你现在想要的配置重试启动 Agent。",
+        "如果是在 Agent 启动时改了段落，等上次启动完成，或者换一个 Agent。",
       ],
     ),
     mk_row(
       "registration_source_changed",
-      "The message changed before the Agent could start",
+      "The block changed before the Agent could start",
       "The summon's text was edited while xMatrix was still preparing the launch, so nothing started.",
       [
-        "Send the message again once you're done editing.",
+        "Retry the Agent request once you're done editing.",
         "Or address another Agent if you want a fresh start.",
       ],
-      "启动还没准备好时，原消息被改过了",
-      "xMatrix 还在准备启动时消息被改了，所以什么都没有启动。",
-      ["改完后再发一次消息。", "或者换一个 Agent 重新开始。"],
+      "启动还没准备好时，原段落被改过了",
+      "xMatrix 还在准备启动时段落被改了，所以什么都没有启动。",
+      ["改完后重试启动 Agent。", "或者换一个 Agent 重新开始。"],
     ),
     mk_row(
       "registration_environment_changed",
       "The chosen computer changed before the Agent could start",
       "The selected machine changed while xMatrix was still preparing the launch, so nothing started.",
       [
-        "Send the message again with the computer you want.",
+        "Retry the Agent request with the computer you want.",
         "Or leave the machine out and let xMatrix pick one.",
       ],
       "启动还没准备好时，选中的电脑变了",
       "xMatrix 还在准备启动时选中的电脑变了，所以什么都没有启动。",
-      ["按你想用的电脑再发一次消息。", "或者不指定电脑，让 xMatrix 自己选。"],
+      ["按你想用的电脑重试启动 Agent。", "或者不指定电脑，让 xMatrix 自己选。"],
     ),
     mk_row(
       "idempotency_mismatch",
       "This summon no longer matches its original request",
       "xMatrix refused a second start that did not match the first request, so no second Agent was started.",
       [
-        "Send a new message with the setup you want.",
+        "Start a new request with the setup you want.",
         "Or address another Agent.",
       ],
       "这次召唤和它最初的请求对不上了",
       "xMatrix 拒绝了与第一次请求不一致的第二次启动，所以没有再启动第二个 Agent。",
-      ["用你想要的配置发一条新消息。", "或者换一个 Agent。"],
+      ["用所需配置重新发起请求。", "或者换一个 Agent。"],
     ),
   ]
 }
 
 ///|
 fn launch_rejection_causes_zh_entries() -> FixedArray[MbtLocaleEntry] {
-  let mention_only_zh = "这条消息只是提到了这个 Agent，没有让它开始干活。Agent 要用 `⟦say launch⟧` 才会启动一个。"
+  let mention_only_zh = "这段内容只是提到了这个 Agent，没有让它开始干活。Agent 要用 `⟦doc append launch⟧` 才会启动一个。"
   let entries : Array[MbtLocaleEntry] = [
     { code: "registration_parameter_unavailable", text: "没有哪个可用的运行程序支持你指定的参数和取值。" },
     { code: "routing_selection_failed", text: "xMatrix 没能选出运行环境。" },
@@ -603,7 +603,7 @@ fn launch_rejection_causes_zh_entries() -> FixedArray[MbtLocaleEntry] {
     { code: "registration_model_unavailable", text: "没有哪台电脑能在其余条件下提供你指定的模型。" },
     { code: "registration_effort_unavailable", text: "没有哪台电脑能在其余条件下提供你指定的推理强度。" },
     { code: "registration_directory_unavailable", text: "你指定的目录没有对任何符合其余条件的电脑开放。" },
-    { code: "registration_quota_exhausted", text: "能运行它的 Agent 都用完了服务商额度。换一个 Agent，或者等额度重置后再发一次消息。" },
+    { code: "registration_quota_exhausted", text: "能运行它的 Agent 都用完了服务商额度。换一个 Agent，或者等额度重置后重试启动 Agent。" },
     { code: "registration_machine_not_auto_assigned", text: "只有主人设为「不自动分配」的电脑能运行它；用 machine:<名字> 指定一台（xmatrix agent list 会标出这些电脑）。" },
   ]
   let jev_reasons : FixedArray[(String, String)] = [
@@ -643,13 +643,13 @@ fn launch_rejection_causes_zh_entries() -> FixedArray[MbtLocaleEntry] {
     { code: "registration_runtime_unknown", text: "这个 Agent 没有声明启动命令，它的程序也没有 Hub 预设的运行方式。" },
     { code: "registration_launch_rejected", text: "按当前的配置或权限，这次调用没法启动。" },
     { code: "registration_workspace_or_daemon_unavailable", text: "选中电脑上的 xMatrix 后台或工作目录现在不可用。" },
-    { code: "registration_daemon_offline", text: "运行这个 Agent 的电脑离线了。打开那台电脑并启动 xMatrix，再发一次消息。" },
+    { code: "registration_daemon_offline", text: "运行这个 Agent 的电脑离线了。打开那台电脑并启动 xMatrix，重试启动 Agent。" },
     { code: "registration_harness_outdated", text: "那台电脑上的 Agent 程序版本太旧，xMatrix 用不了。在那台电脑上更新后再试。" },
     { code: "registration_workspace_not_configured", text: "选中的 Agent 没有为这次启动配置工作目录。" },
     { code: "registration_workspace_constraint_mismatch", text: "选中的工作目录不符合这次调用要求的仓库或目录。" },
     { code: "registration_workspaces_limit", text: "匹配这次调用的工作目录太多了。" },
     { code: "registration_invocation_target_mismatch", text: "选中的 Agent 和你 @ 的不是同一个。" },
-    { code: "registration_source_changed", text: "启动还没准备好时，原消息被改过了。" },
+    { code: "registration_source_changed", text: "启动还没准备好时，原段落被改过了。" },
     { code: "registration_environment_changed", text: "启动还没准备好时，选中的电脑变了。" },
     { code: "registration_launch_changed", text: "这次召唤的配置和正在启动的那次不一致。" },
     { code: "registration_launch_aborted", text: "启动在准备好之前被中止了。" },
@@ -1163,12 +1163,12 @@ pub fn problem_launch_rejection_words(
   }
   if locale == "zh" {
     mk_words(title, "所以没有启动 Agent。", [
-      "再发一次消息。",
+      "重试启动 Agent。",
       "如果还是同样失败，换一个 Agent。",
     ])
   } else {
     mk_words(title, "So no Agent was started.", [
-      "Send your message again.",
+      "Retry the Agent request.",
       "If it fails the same way, address another Agent.",
     ])
   }

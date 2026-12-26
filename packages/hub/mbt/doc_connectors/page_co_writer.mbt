@@ -29,7 +29,7 @@ let co_writer_instructions : String =
   "- The page's first line, its top-level heading, is the page's name.\n" +
   "- Write in the page's language and style, briefly, as a good colleague would add to it.\n" +
   "- If someone edits what you are writing, you are stopped there; you hear what changed when they pause.\n" +
-  "Answer from the page itself; use a tool only when the page asks you to look something up. A message like this one\n" +
+  "Answer from the page itself; use a tool only when the page asks you to look something up. A request like this one\n" +
   "comes whenever people change the page and pause, and every few seconds while they keep typing."
 
 ///|

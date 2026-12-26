@@ -3,7 +3,7 @@ import type { AuthUser } from "./auth";
 
 /** Translate only a verified HTTP principal; request JSON never supplies proof. */
 export function messageReceiptSelection(channelId: string, body: unknown, user: AuthUser) {
-  const invalid = { ok: false as const, status: 400 as const, error: "Invalid message receipt selection" };
+  const invalid = { ok: false as const, status: 400 as const, error: "Invalid block receipt selection" };
   if (!body || typeof body !== "object" || Array.isArray(body)) return invalid;
   const value = body as Record<string, unknown>;
   if (Object.keys(value).some(key => key !== "messageId" && key !== "expectedBodyHash") ||

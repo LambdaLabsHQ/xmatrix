@@ -124,7 +124,7 @@ test "live_block_session commit precheck, landing, transport route, auto-commit,
   let cf1 = session_plan_commit_failure("insert", false, true, true, false)
   assert_eq(cf1.clear_committed_once, true)
   assert_eq(cf1.mark_opening_retry, true)
-  assert_eq(cf1.failure_action, "Couldn't send the message")
+  assert_eq(cf1.failure_action, "Couldn't save the new block")
   let cf2 = session_plan_commit_failure("edit", true, false, false, true)
   assert_eq(cf2.failure_action, "That didn't work")
 

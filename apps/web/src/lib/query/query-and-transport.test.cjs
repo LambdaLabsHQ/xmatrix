@@ -728,8 +728,8 @@ test("query-runtime bounds idle Flow layout, rotates queryMountKey, retries drop
   }
   assert.equal(timeoutErr.status, 504);
   assert.equal(
-    userErrorMessage(timeoutErr, "Couldn't load earlier messages"),
-    "Couldn't load earlier messages. xMatrix took too long to answer. Try again.",
+    userErrorMessage(timeoutErr, "Couldn't load earlier blocks"),
+    "Couldn't load earlier blocks. xMatrix took too long to answer. Try again.",
   );
 
   const sub = spawnSync(
