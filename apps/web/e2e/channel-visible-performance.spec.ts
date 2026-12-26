@@ -406,7 +406,7 @@ test("an empty Memory index does not hide missing page labels from sidebar warmu
   expect(await fixtureRequests(page, "held-pages")).toHaveLength(0);
 });
 
-async function prepareOffscreenChannel(page: Page) {
+async function prepareOffscreenChannel(page: Page, options: { inlinePageRef?: boolean } = {}) {
   const id = "channel-below-fold";
   const text = "The linked change below the fold.";
   const target = buildChannelRow(id, "below-fold", 120_000, 2, 5);
@@ -415,9 +415,14 @@ async function prepareOffscreenChannel(page: Page) {
     ...Array.from({ length: 48 }, (_, i) => buildChannelRow("channel-before-" + i, "before-" + i, (i + 1) * 1000, 0, 1)),
     target,
   ];
+  const messages = buildSwitchMessages(id, text).map((message, index) => (
+    options.inlinePageRef === false && index === 0
+      ? { ...message, body: "Follow up on the linked spec." }
+      : message
+  ));
   const history = {
     channelId: id, historyHeadSequence: 2, hasMore: false, contentAuthority: target.contentAuthority,
-    messages: buildSwitchMessages(id, text),
+    messages,
   };
   await routeHumanSocket(page);
   await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels });
@@ -483,26 +488,20 @@ for (const missing of ["edit base", "manual link document"] as const) {
 }
 
 test("an inline edit-linked Memory window warms its missing head-1 diff baseline before the press", async ({ page }) => {
-  const { id, text, history, pane, row } = await prepareOffscreenChannel(page);
+  const { id, text, history, pane, row } = await prepareOffscreenChannel(page, { inlinePageRef: false });
   const full = buildSwitchBundle(id);
   const { pageRevisions, ...rest } = full;
   const base = Object.values(pageRevisions).find(doc => doc.revision === 1)!;
   // Simulate an older edit-linked section outside the 40-message pageEdits tail where
   // openBundle returns headRevision=2 without pageRevisions: FlowLinkedMemoryStrip mounts
   // MemoryLiveBlockWindow which requires revision 1 for auto-diff before clearing layoutPending.
-  const historyWithoutInlinePageRef = {
-    ...history,
-    messages: history.messages.map((message, index) => (
-      index === 0 ? { ...message, body: "Follow up on the linked spec." } : message
-    )),
-  };
   const bundleWithoutDiffBaseline = {
     ...rest,
     pageEdits: { spaceId: E2E_SPACE.id, messageIds: [`${id}-m2`], edits: [] },
   };
   await fixtureRule(page, {
     id: "inline-diff-open", pattern: "**/api/xmatrix/channels/open",
-    responder: { kind: "static", forChannelId: id, json: { history: historyWithoutInlinePageRef, openBundle: bundleWithoutDiffBaseline } },
+    responder: { kind: "static", forChannelId: id, json: { history, openBundle: bundleWithoutDiffBaseline } },
   });
   await fixtureRule(page, {
     id: "inline-diff-base", pattern: `**/api/xmatrix/spaces/*/pages/${base.pageId}?revision=1`,

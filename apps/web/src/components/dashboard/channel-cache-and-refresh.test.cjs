@@ -1148,6 +1148,22 @@ test("openingContextStatus requires inline MemoryLiveBlockWindow diff baselines 
     // Fetching a diff baseline must also seed page-document-revision so PageEditCard reuses it without a duplicate read.
     assert.equal(qc.getQueryData(xmatrixQueryKeys.domain({ userId }, "page-document-revision", [spaceId, editPageId, 2]))?.body, editDocV2.body);
     assert.equal(qc.getQueryData(xmatrixQueryKeys.domain({ userId }, "page-document-revision", [spaceId, trailEditPageId, 1]))?.body, trailDocV1.body);
+
+    // Counterexample 3: if page-document-revision is already in flight (via prefetchMissingPageEditSnapshots),
+    // prefetchMissingInlineDiffBaselines must NOT fire a duplicate ?revision=N request.
+    const editSnapKey = xmatrixQueryKeys.domain({ userId }, "page-document-revision", [spaceId, editPageId, 2]);
+    qc.removeQueries({ queryKey: editSnapKey, exact: true });
+    qc.removeQueries({ queryKey: xmatrixQueryKeys.domain({ userId }, "page-document-revision-body", [spaceId, editPageId, 2]), exact: true });
+    const readsBefore = reads.length;
+    const editSnapPromise = prefetchMissingPageEditSnapshots(qc, userId, spaceId, "tok", [
+      { messageId: "m-inline-diff-1", pageId: editPageId, title: "Spec", revisions: [{ revision: 3, basedOnRevision: 2 }] },
+    ]);
+    assert.equal(reads.length, readsBefore + 1);
+    await prefetchMissingInlineDiffBaselines(qc, userId, spaceId, "tok", [{ pageId: editPageId, revision: 2 }]);
+    assert.equal(reads.length, readsBefore + 1);
+    resolvers.get(`${editPageId}:2`)({ page: editDocV2 });
+    await editSnapPromise;
+    assert.equal(openingContextStatus(qc, userId, spaceId, channelId, held), "ready");
   } finally {
     pageApi.read = origRead;
     qc.clear();
