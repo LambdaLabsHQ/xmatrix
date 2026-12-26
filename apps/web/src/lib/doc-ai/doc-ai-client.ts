@@ -15,9 +15,6 @@ import { consumeDocAiTurnResponse, DocAiClientError } from "./doc-ai-sse";
 
 export { DocAiClientError };
 
-const STATUS_CACHE_TTL_MS = 5 * 60_000;
-const statusCache = new Map<string, { readonly enabled: boolean; readonly fetchedAt: number }>();
-
 export async function readDocAiStatus(
   spaceId: string,
   token: string,
@@ -31,21 +28,15 @@ export async function readDocAiStatus(
   });
 }
 
-/** Cached Space-level Built-in AI availability probe (fail-closed `false` on error or draining). */
+/** Space-level Built-in AI availability probe (fail-closed `false` on error or draining). */
 export async function checkSpaceDocAiEnabled(
   spaceId: string,
   token: string,
   signal?: AbortSignal,
 ): Promise<boolean> {
-  const cached = statusCache.get(spaceId);
-  if (cached && Date.now() - cached.fetchedAt < STATUS_CACHE_TTL_MS) {
-    return cached.enabled;
-  }
   try {
     const status = await readDocAiStatus(spaceId, token, signal);
-    const enabled = Boolean(status.enabled && !status.draining);
-    statusCache.set(spaceId, { enabled, fetchedAt: Date.now() });
-    return enabled;
+    return Boolean(status.enabled && !status.draining);
   } catch {
     return false;
   }
