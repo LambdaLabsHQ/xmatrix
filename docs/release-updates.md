@@ -12,6 +12,12 @@ Background text tasks (`channel-about` auto-naming/summaries, `page-summary`, `p
 
 Ship Hub and beta CLI. Verify protocol/DB three-tier capability gating, Hub `channel-about`/`page-summary-dispatch` tests, and Rust `runtime_daemon_text_task` unit & mock-ACP isolation tests. No migration is needed. Recover with a CI-validated Hub and CLI revert.
 
+## Unreleased — Let Document AI use the remaining balance and settle interrupted turns
+
+Hub sends the active document with the user prompt and returns tool names in the gateway v2 format. The gateway supplies system instructions. When Web omits a task budget, Hub can reserve the remaining positive balance up to the tier default. Explicit budgets still require the full amount. Concurrent Spaces share one account trial. Reusing a command ID returns HTTP 409 before another inference or tool execution. A cancelled stream settles the reservation using the last known outcome. An explicit zero-cost refundable v2 gateway rejection releases the reservation. Ambiguous server errors keep the existing charge policy.
+
+Release Hub through Production Release Intent. Check the PostgreSQL credit ledger and Hub orchestration tests, then verify the signed-in status and a second turn on a trial account. No schema change. Recover with a CI-validated Hub revert.
+
 ## Unreleased — Deliver Document AI gateway credentials with the Hub
 
 Both Hub release paths use the same optional production environment group. Set `XMATRIX_AI_GATEWAY_URL` to the HTTPS origin, `XMATRIX_AI_GATEWAY_KEY_ID` to the registered signing key ID and `XMATRIX_AI_GATEWAY_SIGNING_PRIVATE_KEY` to the matching Ed25519 PKCS8 key (base64 DER or PEM). Keep upstream credentials on the gateway. With all three absent the release adds no gateway secrets. A partial or malformed group stops deployment before canary upload. A failed capability check or a draining gateway now keeps the Document AI control hidden.
