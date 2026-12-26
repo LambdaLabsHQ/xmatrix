@@ -31,6 +31,9 @@ export function runAdaptivePool(files, {
   max,
   acquireSlot,
   runTask,
+  isTaskReady = () => true,
+  effectiveFloor = () => floor,
+  readySignals = [],
   sampleIdleCpus = createIdleCpuSampler(),
   samplePressure = readHostPressure,
   newBatchId = randomUUID,
@@ -63,7 +66,15 @@ export function runAdaptivePool(files, {
   return new Promise((resolve, reject) => {
     let tick = null;
     let failed = false;
+    function failFast(error) {
+      if (failed) return;
+      failed = true;
+      clearInterval(tick);
+      reject(error);
+    }
     function tryStart() {
+      const readyIndex = queue.findIndex((item) => isTaskReady(item));
+      if (readyIndex === -1) return false;
       const { availableBytes, cpuPressure } = samplePressure();
       // Other jobs (including native builds) do not hold Hub slots. A free
       // slot therefore cannot justify adding work to an already saturated
@@ -82,7 +93,7 @@ export function runAdaptivePool(files, {
         waitReasons.slots += 1;
         return false;
       }
-      const file = queue.shift();
+      const [file] = queue.splice(readyIndex, 1);
       account();
       running += 1;
       peak = Math.max(peak, running);
@@ -100,16 +111,14 @@ export function runAdaptivePool(files, {
         }, (error) => {
           slot.release();
           running -= 1;
-          if (failed) return;
-          failed = true;
-          clearInterval(tick);
-          reject(error);
+          failFast(error);
         });
       return true;
     }
     function fill() {
       if (failed) return;
-      while (queue.length > 0 && running < floor && tryStart()) {
+      const currentFloor = Math.max(1, Math.min(floor, effectiveFloor()));
+      while (queue.length > 0 && running < currentFloor && tryStart()) {
         // Keep filling the floor while host slots are free.
       }
       if (queue.length > 0 || running > 0) return;
@@ -120,20 +129,21 @@ export function runAdaptivePool(files, {
         + `hostSlots=${waitReasons.slots})`);
       resolve(results);
     }
+    for (const signal of readySignals) {
+      Promise.resolve(signal).then(() => fill(), failFast);
+    }
     tick = setInterval(() => {
       if (failed) return;
       const idleCpus = sampleIdleCpus();
       if (running === 0 && queue.length > 0 && now() - waitingSince >= stallMs) {
-        failed = true;
-        clearInterval(tick);
-        const seconds = Math.round((now() - waitingSince) / 1000);
-        reject(new Error(`No Hub host slot could be admitted for ${seconds}s while this suite had nothing running; `
+        failFast(new Error(`No Hub host slot could be admitted for ${Math.round((now() - waitingSince) / 1000)}s while this suite had nothing running; `
           + `${queue.length} files were not run. Host slots:\n${describeSlots()}`));
         return;
       }
       fill();
-      if (queue.length > 0 && running >= floor && running < max && shouldStartAnotherHubFile({
-        running, floor, max, idleCpus, msSinceLastStart: now() - lastStart,
+      const currentFloor = Math.max(1, Math.min(floor, effectiveFloor()));
+      if (queue.length > 0 && running >= currentFloor && running < max && shouldStartAnotherHubFile({
+        running, floor: currentFloor, max, idleCpus, msSinceLastStart: now() - lastStart,
         ...(settleMs === undefined ? {} : { settleMs }),
         ...samplePressure(),
       })) tryStart();
