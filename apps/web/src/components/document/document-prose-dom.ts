@@ -2,7 +2,7 @@
 export const DOCUMENT_MOUNT_SELECTOR = [
   "[data-inline-comment-slot]", "[data-reduction-request-card]", "[data-flow-embed-slot-key]",
   "[data-testid='flow-paragraph-inline-embeds']", "[data-memory-embed='true']", "[data-github-file]",
-  "[data-page-cursor]", "[data-working-cursor-flag]", "[data-live-block-collab-cursor]",
+  "[data-page-cursor]", "[data-working-cursor-caret]", "[data-working-cursor-flag]", "[data-live-block-collab-cursor]",
 ].join(", ");
 
 /** Mounted documents, quotes and list items do not add sections to the host outline. */
