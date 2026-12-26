@@ -90,7 +90,6 @@ export function messageChannelCapability(transaction: DatabaseTransaction,
 
 export const MAX_HISTORY_PAGE = 200;
 export const MAX_SEARCH_CANDIDATE_PAGE = 1_000;
-export const MAX_OUTLINE_CANDIDATE_SCAN = 2_000;
 export const IDEMPOTENCY_TTL_MS = 30 * 24 * 60 * 60 * 1_000;
 
 export type MessagePrincipal = { kind: "user" | "agent"; id: string;

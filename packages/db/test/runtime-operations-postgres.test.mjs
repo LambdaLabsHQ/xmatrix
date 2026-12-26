@@ -12,7 +12,7 @@ import {
   recordMachineTurnTiming,
 } from "../dist/index.js";
 import { PostgresRegistrationLaunchRepository } from "../dist/agent-registration-launch.js";
-import { PostgresMessageRepository } from "../dist/message-control.js";
+import { patchSystemMessageAnnotation } from "../dist/message-system-annotation.js";
 import { PostgresRegistrationRebornRepository } from "../dist/registration-reborn.js";
 import { PostgresRuntimeRepository, continuationInvocationsSelectSql } from "../dist/runtime-control.js";
 import { commitRuntime } from "../dist/runtime-control-shared.js";
@@ -403,9 +403,8 @@ describe("runtime operations postgres", { concurrency: 4 }, () => {
       const msgId = "msg-cmd-1";
       await setup.query(`INSERT INTO data.messages (space_id,channel_id,message_id,timeline_sequence,entity_version,author_kind,author_id,message_kind,content_hash,payload_kind,payload_ref,sent_at,updated_at,created_at,search_rank_sequence,payload_bundle_base64,body_hash,sender_snapshot_digest,record_digest,annotations_json,reactions_json,attachments_json)
         VALUES ($1,$2,$3,1,1,'user',$4,'message','hash','inline','inline',now(),now(),now(),$3,'e30=','h','s','r','[]'::jsonb,'[]'::jsonb,'[]'::jsonb)`, [space, channel, msgId, owner]);
-      const msgRepo = new PostgresMessageRepository(db, { resolveSpacePlacement: async () => ({ spaceId: space, shardId: "shard-0", placementEpoch: 1 }) });
       const annId = `${COMMAND_RESULT_ANNOTATION_NAMESPACE}:${msgId}:controls`;
-      const patchMsg = (s, transform) => msgRepo.patchSystemAnnotation({ requestId: `${id}:${s}`, spaceId: space, channelId: channel, messageId: msgId, namespace: COMMAND_RESULT_ANNOTATION_NAMESPACE, annotationId: annId, transform });
+      const patchMsg = (s, transform) => patchSystemMessageAnnotation(db, { requestId: `${id}:${s}`, spaceId: space, channelId: channel, messageId: msgId, namespace: COMMAND_RESULT_ANNOTATION_NAMESPACE, annotationId: annId, transform }, true);
       await patchMsg("init", () => ({ controls: [
         { kind: "model", target: "claude:1", status: "switched", selected: "claude-opus-4-6", nextTurn: true },
         { kind: "effort", target: "claude:1", status: "switched", selected: "high", nextTurn: true },

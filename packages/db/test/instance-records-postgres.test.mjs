@@ -7,7 +7,7 @@ import { digestCanonicalCloneCborV1 } from "@xmatrix/protocol";
 import {
   PostgresChannelCatalogRepository,
   PostgresFirstMessageLaunchChoiceRepository,
-  PostgresMessageRepository,
+  readMessagePageEditTargets,
   PostgresRuntimeRepository,
   PostgresSpaceControlRepository,
   createAuthorityDatabase,
@@ -118,8 +118,8 @@ describe("instance records and first-message launch choice postgres", { concurre
         VALUES ($1,$2,'Sibling',$1,'closed',$1,1,'{}',now(),now(),now())`, [sibling, first.ids.space]);
       await first.client.query("INSERT INTO control.channel_space_directory (channel_id,space_id,updated_at) VALUES ($1,$2,now())",
         [sibling, first.ids.space]);
-      const targets = await new PostgresMessageRepository(session, true).pageEditTargets(randomUUID(),
-        [first.ids.channel, second.ids.channel, sibling, randomUUID(), sibling]);
+      const targets = await readMessagePageEditTargets(session, randomUUID(),
+        [first.ids.channel, second.ids.channel, sibling, randomUUID(), sibling], true);
       assert.equal(targets.size, 3);
       for (const { ids } of [first, second]) {
         const target = targets.get(ids.channel);

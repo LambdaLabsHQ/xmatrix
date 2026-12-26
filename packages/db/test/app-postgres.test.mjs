@@ -5,12 +5,12 @@ import {
   AppControlError,
   createAuthorityDatabase,
   DatabaseCommitUnknownError,
+  patchSystemMessageAnnotation,
   PostgresAppActionRequestRepository,
   PostgresAppCredentialRepository,
   PostgresAppPermissionRepository,
   PostgresAppRepository,
   PostgresContentRepository,
-  PostgresMessageRepository,
   PostgresSpaceControlRepository,
   PostgresStripeAccountRepository,
 } from "../dist/index.js";
@@ -968,7 +968,6 @@ integration("app command & listConnections wire fault recovery (HUB-HP / HUB-HQ)
 integration("retained provider results expire at retention and immediately on disconnect across messages, annotations, inbox, executions, and private objects", () =>
   withIsolatedDb("app_result_retention", async ({ client, run, db }) => {
     const content = new PostgresContentRepository(db, "shard-0");
-    const messagesRepo = new PostgresMessageRepository(db, "shard-0");
     const spaceId = "retention-space", owner = "retention-owner", channelId = "chan", scope = `channel-user:${channelId}:${owner}`;
     await seedOwnedTestSpace(client, spaceId, owner);
     await run(`INSERT INTO data.channels (channel_id,space_id,name,name_key,mode,search_rank_sequence,version,metadata_json,created_at,updated_at) VALUES ($1,$2,$1,$1,'open',$1,1,'{}',now(),now())`, [channelId, spaceId]);
@@ -981,7 +980,7 @@ integration("retained provider results expire at retention and immediately on di
     [spaceId, channelId, id, seq, authorKind, authorId, ageDays]);
     const addReceipt = async (callerId, appId, ageDays, body) => {
       const receiptId = `system:${callerId}:${appId}`, annotationId = `${COMMAND_RESULT_ANNOTATION_NAMESPACE}:${callerId}:connector:${receiptId}`;
-      await messagesRepo.patchSystemAnnotation({ requestId: `ann-${callerId}-${appId}`, spaceId, channelId, messageId: callerId, namespace: COMMAND_RESULT_ANNOTATION_NAMESPACE, annotationId, transform: () => ({ connectorReceipt: { id: receiptId, appId, appName: appId, body, at: new Date().toISOString() } }) });
+      await patchSystemMessageAnnotation(db, { requestId: `ann-${callerId}-${appId}`, spaceId, channelId, messageId: callerId, namespace: COMMAND_RESULT_ANNOTATION_NAMESPACE, annotationId, transform: () => ({ connectorReceipt: { id: receiptId, appId, appName: appId, body, at: new Date().toISOString() } }) });
       await run(`UPDATE data.message_annotations SET created_at=now()-($3::float8*interval '1 day') WHERE space_id=$1 AND annotation_id=$2`, [spaceId, annotationId, ageDays]);
       return annotationId;
     };
@@ -1004,7 +1003,7 @@ integration("retained provider results expire at retention and immediately on di
     await run(`INSERT INTO data.agent_inbox (space_id,channel_id,inbox_id,target_instance_id,wake_kind,source_block_id,body,payload_json,created_at)
       VALUES ($1,$2,'instruction:old','chan:1','connector-receipt-wake','user-old','old result','{"xmatrixConnectorReceiptWake":{"receiptId":"system:user-old:gcp"}}',now())`, [spaceId, channelId]);
     const oldSentryAnn = await addReceipt("user-old", "sentry", 40, "SENTRY ISSUE 42");
-    await messagesRepo.patchSystemAnnotation({ requestId: "ann-controls", spaceId, channelId, messageId: "user-old", namespace: COMMAND_RESULT_ANNOTATION_NAMESPACE, annotationId: `${COMMAND_RESULT_ANNOTATION_NAMESPACE}:user-old:controls`, transform: () => ({ controls: [{ target: "self", kind: "effort", selected: "high" }] }) });
+    await patchSystemMessageAnnotation(db, { requestId: "ann-controls", spaceId, channelId, messageId: "user-old", namespace: COMMAND_RESULT_ANNOTATION_NAMESPACE, annotationId: `${COMMAND_RESULT_ANNOTATION_NAMESPACE}:user-old:controls`, transform: () => ({ controls: [{ target: "self", kind: "effort", selected: "high" }] }) });
     const newGcpAnn = await addReceipt("user-new", "gcp", 2, "GCP FRESH COST 1.23 USD");
     await addExec("exec-old", "gcp", 40); await addExec("exec-new", "gcp", 2); await addExec("exec-sentry", "sentry", 40);
     const oldKey = await addPrivate("system:old:gcp", 29.5), eventKey = await addPrivate("app:gcp:evt-old:chan", 29.5);
