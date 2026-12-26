@@ -88,16 +88,16 @@ async function exerciseCards(first) {
     if (first !== "choice") assert.equal((await choose()).status, "completed");
     const status = await call(HUB_ROUTES.secret_request_status, individual);
     assert.equal(status.readable, true);
-    if (first === "approval") {
-      await call(HUB_ROUTES.space_secrets(spaceId), { secretRef: "one-run", value: "rotated" }, MOCK_TOKEN, "PUT");
-      assert.equal((await approve(individual)).readable, false, "replay cannot extend approval past rotation");
-    }
     const receipts = await query("SELECT source_block_id FROM data.agent_inbox WHERE channel_id=$1 AND wake_kind='settings-ready'");
     assert.deepEqual(receipts.map(row => row.source_block_id).sort(), [batch.messageId, individual.messageId].sort());
     const { secrets } = await call(HUB_ROUTES.run_secrets, { valuesOmitted: true }, resumed);
     assert.deepEqual(secrets.filter(s => s.readable).map(s => s.secretRef).sort(), ["chosen", "one-run"]);
     assert.equal(secrets.find(s => s.secretRef === "one-run").access, "ask");
     assert.equal((await query("SELECT count(*)::int AS n FROM data.agent_reborn_intents WHERE channel_id=$1"))[0].n, 1);
+    if (first === "approval") {
+      await call(HUB_ROUTES.space_secrets(spaceId), { secretRef: "one-run", value: "rotated" }, MOCK_TOKEN, "PUT");
+      assert.equal((await approve(individual)).readable, false, "replay cannot extend approval past rotation");
+    }
   } finally {
     agent?.ws.close();
     scenario?.daemon.ws.close();
