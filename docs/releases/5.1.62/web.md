@@ -1,0 +1,1 @@
+- **Eliminate channel-switch stalls when linked inline Pages update.** Channel opening context and warmup now verify that linked editable or quoted Page documents are present and up to date, prefetching missing or stale documents before click-time so switching channels renders Frame 0 without waiting on a fresh page read.
