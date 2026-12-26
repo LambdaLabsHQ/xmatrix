@@ -155,7 +155,11 @@ export function registerDocAiRoutes(
           spaceId,
           authUser,
           ...(turnRequest.channelId ? { activeChannelId: turnRequest.channelId } : {}),
-          ...(turnRequest.taskKind === "setup_guide" ? { allowedToolNames: DOC_AI_SETUP_TOOL_NAMES } : {}),
+          ...(turnRequest.selectionEdit
+            ? { allowedToolNames: new Set<string>() }
+            : turnRequest.taskKind === "setup_guide"
+              ? { allowedToolNames: DOC_AI_SETUP_TOOL_NAMES }
+              : {}),
         }),
         signal,
         onTelemetry: (point) => {
