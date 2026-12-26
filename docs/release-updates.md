@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Resume the asking Instance from cards answered after sleep
+
+Existing question, choice and secret approval cards can be answered in either order across an automatic wake. The Hub checks the original card and current permissions. A late single-Run approval applies to just the resumed Run. Batch approvals change only checked aliases. A resumed harness sees the answer as input without applying an old tool permission to another request.
+
+Ship Hub with expand migration 0351. Verify sleeping-cards, questionnaire-answer, secret-request-card and Norn PostgreSQL end-to-end tests. Check the original card remains answerable after sleep and the Instance resumes only once. Recover with a CI-validated Hub revert and retain the nullable column.
+
 ## Unreleased — Unify WYSIWYG document chips and link interactions across Flow and Memory
 
 Flow and Memory documents now enforce a single WYSIWYG live document state with no separate Read/Edit mode split for internal links, chips, or block actions. Labeled Markdown links targeting `channel:`, `page:`, and `xmatrix:connector/` now render identically as interactive chips/pills (with icons, `no-underline!`, and `cursor-pointer`) across Flow React rendering, Flow ProseMirror editing (`LiveBlockEditor`), Memory static previews (`PageDocumentStatic`), Memory live editors (`PageEditor`), and embedded Memory windows (`MemoryLiveBlockWindow`), and open on a plain click or tap everywhere while preserving keyboard-caret source editing. `RestingLiveBlockSurface` now excludes `channel:` and `xmatrix:connector/` from plain-HTML fallback, `resolveDocumentLinkHref` preserves raw `#doc:`/`#section:` anchors across all surfaces, `DocumentComposeContext` propagates `onOpenInternalAppLink` into embedded Memory windows, and `BlockContextMenu` drops the legacy `Edit` mode-switch item.

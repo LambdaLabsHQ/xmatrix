@@ -24,6 +24,14 @@ export async function enqueueQuestionnaireAnswer(tx: DatabaseTransaction, input:
   const { messageId, route: { targetInstanceId, requestKey } } = input;
   const key = `${QUESTIONNAIRE_ANSWER_WAKE_KIND}:${messageId}`;
   const inboxId = key.length <= 300 ? key : `${QUESTIONNAIRE_ANSWER_WAKE_KIND}:${await sha256Hex(key)}`;
+  // Native request keys are process-local. A Run that started after the
+  // card was published cannot be the one holding its parked request.
+  const [target] = await tx.query({ name: "questionnaire_parked_run_v1", text: `SELECT
+    CASE WHEN r.created_at<=m.sent_at AND r.status IN ('starting','running') THEN r.run_id END AS parked_run_id
+    FROM data.instances i JOIN data.runs r ON r.run_id=i.run_id AND r.channel_id=i.channel_id
+    JOIN data.messages m ON m.channel_id=i.channel_id AND m.space_id=$1 AND m.message_id=$3
+    WHERE i.channel_id=$2 AND i.instance_id=$4`,
+    values: [input.spaceId, input.channelId, messageId, targetInstanceId], maxRows: 1 });
   const wake = {
     inboxId,
     targetInstanceId,
@@ -33,6 +41,7 @@ export async function enqueueQuestionnaireAnswer(tx: DatabaseTransaction, input:
       kind: QUESTIONNAIRE_ANSWER_KIND,
       questionnaireMessageId: messageId,
       xmatrixQuestionnaireInstanceId: targetInstanceId,
+      ...(target ? { parkedRunId: target.parked_run_id } : {}),
       requestKey,
       answers: input.answers,
     },

@@ -1,7 +1,9 @@
 import {
-  sha256Hex, SECRET_ACCESS_REQUEST_MESSAGE_KIND, SECRET_REQUEST_MESSAGE_KIND,
+  parseSecretAccessRequestCard, parseSecretRequestCard, plainRecord, sha256Hex, SECRET_ACCESS_REQUEST_MESSAGE_KIND, SECRET_REQUEST_MESSAGE_KIND,
   type SecretAccessRequestCard, type SecretRequestCard,
 } from "@xmatrix/protocol";
+import { decodeRelayV2MessagePayloadBundle, relayV2MessageRichFieldsFromBundle } from "./relay-v2-message-record";
+import { base64UrlDecodeBytes } from "./relay-v2-primitives";
 import { XMATRIX_SYSTEM_AVATAR_URL } from "./xmatrix-system-identity";
 
 /** Same card retries the same append; changed request state gets a new card.
@@ -55,4 +57,22 @@ export async function requestCardAppend(input: { prefix: string; channelId: stri
   };
   const identity = await sha256Hex(JSON.stringify(append));
   return { ...append, messageId: `${prefix}:${identity}`, commandId: `${prefix}-append:${identity}` };
+}
+
+/** A late decision must match a surviving system card, including the
+ * original Run, Channel and exactly the alias or subset being approved. */
+export function secretCardProof(messageId: unknown, requested: SecretRequestCard | SecretAccessRequestCard) {
+  if (typeof messageId !== "string" || messageId.length > 300) return undefined;
+  const batch = "secretRefs" in requested;
+  if (!messageId.startsWith(batch ? "secret-access-request:" : "secret-request:")) return undefined;
+  return { messageId, matches(encoded: string) {
+    const bundle = decodeRelayV2MessagePayloadBundle(base64UrlDecodeBytes(encoded));
+    const meta = plainRecord(relayV2MessageRichFieldsFromBundle(bundle).appMetadata);
+    if (meta?.xmatrixProvenance !== "system_fact" || meta.xmatrixSystemNotice !== true) return false;
+    const stored = batch ? parseSecretAccessRequestCard(meta.secretAccessRequest) : parseSecretRequestCard(meta.secretRequest);
+    if (!stored || stored.runId !== requested.runId || stored.channelId !== requested.channelId) return false;
+    return "secretRefs" in stored
+      ? "secretRefs" in requested && requested.secretRefs.every(ref => stored.secretRefs.includes(ref))
+      : "secretRef" in requested && stored.secretRef === requested.secretRef;
+  } };
 }

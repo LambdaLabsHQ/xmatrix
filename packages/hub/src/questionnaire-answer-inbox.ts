@@ -1,4 +1,4 @@
-import { deliverAgentInboxWake } from "./agent-inbox";
+import { deliverAgentInboxWakeOrResume } from "./agent-inbox";
 import { settleQuestionnaireInPlace } from "./command-result";
 import type { AuthorityPrincipal } from "./product-message-command";
 import type { Env } from "./types";
@@ -19,11 +19,8 @@ export async function answerQuestionnaireCard(env: Env, input: {
   if (!settled) return null;
   const { state, changed, wake } = settled;
   if (!changed || !wake) return { state, changed, wokeRuntime: false };
-  const { targetInstanceId, ...frame } = wake;
-  const delivery = await deliverAgentInboxWake(env, {
-    channelId: input.channelId,
-    instanceId: targetInstanceId,
-    wake: { type: "agent_inbox_wake", channelId: input.channelId, ...frame },
-  }).catch(() => ({ delivered: false }));
-  return { state, changed, wokeRuntime: delivery.delivered };
+  const wokeRuntime = await deliverAgentInboxWakeOrResume(env, {
+    ...wake, channelId: input.channelId, body: "", createdAt: new Date().toISOString(),
+  }).catch(() => false);
+  return { state, changed, wokeRuntime };
 }
