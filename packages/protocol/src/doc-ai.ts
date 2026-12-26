@@ -55,13 +55,17 @@ export function hasXMatrixAiMention(body: string): boolean {
   return filterOperationalMentions(body, matches).length > 0;
 }
 
+const HARNESS_PRODUCT_NAME_RE = /\b(?:claude\s+code|vs\s*code|visual\s+studio\s+code|opencode)\b/giu;
+
 const BUSINESS_INTENT_RE = new RegExp(
   [
     "\\bpage:[a-z0-9_-]+\\b",
     "https?:\\/\\/github\\.com\\/[^\\s]+",
     "\\b[A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+\\b",
-    "\\b(page|pages|doc|docs|document|documents|memory|knowledge|summary|summarize|recap|search|query|read|edit|patch|rewrite|draft|analyze|repo|repository|readme|code|file|commit|branch|pull\\s+request|issue|issues|ticket|tickets|invoice|invoices|emails?|messages?|events?|meetings?|page_read|github_repo_read|connector_read)\\b",
-    "(定价|价格|文档|页面|知识库|记忆页|总结|整理|汇总|改写|编辑|检索|搜索|查一下|查询|读取|读一下|看下.*页|看看.*页|看下.*文档|看看.*文档|看下.*仓库|看看.*仓库|看下.*代码|看看.*代码|看下.*邮件|查.*邮件|看下.*消息|查.*消息|看下.*日程|查.*日程|查.*工单|仓库|源码|代码|提交|拉取请求|工单|账单报表|邮件|日程)",
+    "\\b(page|pages|doc|docs|document|documents|memory|knowledge|summary|summarize|recap|search|query|read|edit|patch|rewrite|draft|analyze|repo|repository|readme|codebase|source\\s+code|file|files|commit|branch|pull\\s+request|issue|issues|ticket|tickets|invoice|invoices|emails?|messages?|events?|meetings?|page_read|github_repo_read|connector_read)\\b",
+    "\\b(?:read|edit|fix|review|search|write|inspect|check)\\s+(?:the\\s+|my\\s+|our\\s+)?code\\b",
+    "(定价|价格|文档|页面|知识库|记忆页|总结|整理|汇总|改写|编辑|检索|搜索|读取|读一下|读仓|读代码|读文档|仓库|源码|代码|提交|拉取请求|工单|账单报表|邮件|日程)",
+    "(?:查一下|查询|看下|看看)[^，。！？\\n]{0,12}(?:页|文档|仓库|代码|源码|邮件|消息|日程|工单|账单|PR|issue|repo|readme)",
   ].join("|"),
   "iu",
 );
@@ -69,7 +73,7 @@ const BUSINESS_INTENT_RE = new RegExp(
 const SETUP_INTENT_RE = new RegExp(
   [
     "\\b(connect|setup|set\\s+up|configure|config|install|onboarding|onboard|link|bind|sign\\s+in|login|auth|authorize|secret|secrets|api\\s+key|token|machine|laptop|computer|desktop\\s+app|cli|daemon|harness|status|readiness|inspect\\s+space|what\\s+can\\s+(?:you|xmatrix)\\s+do|who\\s+are\\s+you|how\\s+do\\s+i|how\\s+to\\s+(?:use|connect|setup|set\\s+up|install|configure)|getting\\s+started|help\\s+me\\s+set|capabilities)\\b",
-    "(连接|接入|绑定|配置|安装|设置|开启|启用|登录|授权|密钥|秘钥|凭据|电脑|本机|机器|客户端|桌面|状态|检查.*状态|还缺什么|怎么用|怎么配|如何配置|如何连接|如何接入|新手|引导|上手|支持哪些|有什么功能|能做什么|能干什么|能干嘛|可以做什么|可以干什么|你是谁|介绍一下)",
+    "(连接|接入|绑定|配置|安装|设置|开启|启用|登录|授权|密钥|秘钥|凭据|电脑|本机|机器|客户端|桌面|状态|检查.*状态|查一下.*状态|还缺什么|怎么用|怎么配|如何配置|如何连接|如何接入|新手|引导|上手|支持哪些|有什么功能|能做什么|能干什么|能干嘛|可以做什么|可以干什么|你是谁|介绍一下)",
   ].join("|"),
   "iu",
 );
@@ -84,7 +88,8 @@ const SETUP_INTENT_RE = new RegExp(
 export function classifyXMatrixAiFlowMode(body: string): "setup_guide" | "business" {
   const cleaned = body.replace(XMATRIX_AI_MENTION_RE, " ").trim();
   if (!cleaned) return "setup_guide";
-  if (BUSINESS_INTENT_RE.test(cleaned)) return "business";
+  const withoutHarnessNames = cleaned.replace(HARNESS_PRODUCT_NAME_RE, " ");
+  if (BUSINESS_INTENT_RE.test(withoutHarnessNames)) return "business";
   if (SETUP_INTENT_RE.test(cleaned)) return "setup_guide";
   return "business";
 }

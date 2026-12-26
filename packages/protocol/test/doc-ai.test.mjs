@@ -144,7 +144,12 @@ test("docAiGatewaySigningPayload formats canonical Ed25519 and HMAC strings", ()
   assert.equal(classifyXMatrixAiFlowMode("连接 Slack"), "setup_guide");
   assert.equal(classifyXMatrixAiFlowMode("连接 Gmail"), "setup_guide");
   assert.equal(classifyXMatrixAiFlowMode("连接 Google Calendar"), "setup_guide");
+  assert.equal(classifyXMatrixAiFlowMode("@xmatrix 怎么安装 Claude Code？"), "setup_guide");
+  assert.equal(classifyXMatrixAiFlowMode("How do I connect Claude Code?"), "setup_guide");
+  assert.equal(classifyXMatrixAiFlowMode("帮我查一下机器状态"), "setup_guide");
   assert.equal(classifyXMatrixAiFlowMode("@xmatrix connect GitHub and check status"), "setup_guide");
+  assert.equal(classifyXMatrixAiFlowMode("@xmatrix 安装 Claude Code 后帮我读仓"), "business");
+  assert.equal(classifyXMatrixAiFlowMode("@xmatrix connect Claude Code and read the repo"), "business");
   assert.equal(classifyXMatrixAiFlowMode("@xmatrix 帮我查一下公司定价页"), "business");
   assert.equal(classifyXMatrixAiFlowMode("@xmatrix 帮我查一下 Gmail 邮件"), "business");
   assert.equal(classifyXMatrixAiFlowMode("@xmatrix read my Slack messages"), "business");
