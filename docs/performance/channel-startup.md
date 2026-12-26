@@ -212,10 +212,18 @@ desktop lane, one at a time, up to the existing 12-revision prefetch limit.
 Recheck eligibility before each read. A hover can also prepare these
 snapshots. On selection the card shares the pending revision query.
 
+A manual link keeps its source when the Flow edits the Page. Its inline
+view needs a current document even if the opening contains the summary
+and both immutable diff endpoints. The visibility gate checks that the
+sidebar starts this read before the press. A completed read permits a
+first-frame hit. A pending read must be shared with the selected Channel
+without a second document or opening request.
+
 For the load plan, an HTTP response alone cannot justify a ready preload.
 If the only missing dependencies are already fetching, record a preload,
-keep the actual message wait, and include the remaining revision latency
-in the pending branch. Unknown latency cannot certify the 50 ms target.
+keep the actual message wait, and include any remaining document or
+revision latency in the pending branch. Unknown latency cannot certify
+the 50 ms target.
 A narrower edit query can inherit a verified superset at the same content
 revision for up to one hour. Preserve its age so it revalidates after one
 minute. Invalidation and cache eviction still take precedence.
