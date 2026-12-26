@@ -69,6 +69,7 @@ export type ChannelBlockYjsNotice =
       readonly body: string;
       readonly editedAt: string;
       readonly editedBy?: Record<string, unknown>;
+      readonly paragraphCoauthors?: readonly Record<string, unknown>[];
       readonly wokenInstanceIds?: readonly string[];
       readonly settledRecoveryOpIds?: readonly string[];
     }

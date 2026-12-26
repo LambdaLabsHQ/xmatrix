@@ -441,7 +441,7 @@ function withHeldJudgments<T extends ChannelHistoryLike>(held: T, incoming: T): 
   let merged = incoming;
   if (plan.copyNewerContent) {
     const newerContent: Record<string, unknown> = {};
-    for (const key of ["body", "editedAt", "editStart", "editedBy", "previousBody", "entityVersion"] as const) {
+    for (const key of ["body", "editedAt", "editStart", "editedBy", "paragraphCoauthors", "previousBody", "entityVersion"] as const) {
       if (heldRec[key] !== undefined) newerContent[key] = heldRec[key];
     }
     merged = { ...merged, ...newerContent };

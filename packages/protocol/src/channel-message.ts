@@ -80,6 +80,11 @@ export interface ChannelMessage {
   /** First changed UTF-16 offset in this revision, including a deletion boundary. */
   editStart?: number;
   editedBy?: MessageSender;
+  /** Additional paragraph authors in first contribution order. The creator remains in from. */
+  paragraphCoauthors?: readonly (
+    | { kind: "user"; userId: string; label: string }
+    | { kind: "agent"; instanceId: string; label: string }
+  )[];
   /**
    * Body immediately prior to the latest edit, attached on live
    * `channel_message_updated` frames when changed (bounded to 16 KiB) so both

@@ -626,6 +626,10 @@ pub fn build_channel_block_notice_json(input_json : String) -> String {
         Some(eb) => out["editedBy"] = Json::object(eb)
         None => ()
       }
+      match j_get_arr(root, "paragraphCoauthors") {
+        Some(authors) => out["paragraphCoauthors"] = Json::array(authors)
+        None => ()
+      }
       match j_get_arr(root, "wokenInstanceIds") {
         Some(arr) => if arr.length() > 0 { out["wokenInstanceIds"] = Json::array(arr) }
         None => ()
