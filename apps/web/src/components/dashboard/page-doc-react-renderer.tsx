@@ -1088,11 +1088,21 @@ const TAG_RENDERERS: Record<string, TagRenderer> = {
     }
     const connectorRef = href.startsWith(CONNECTOR_EMBED_SCHEME) ? parseConnectorEmbedHref(href) : null;
     if (connectorRef) {
-      return <span
+      const openConnector = options.onOpenInternalAppLink;
+      if (!openConnector) {
+        return <span key={key} data-connector-embed-ref={connectorRef} className={CONNECTOR_EMBED_LINK_CLASS}>{children}</span>;
+      }
+      return <button
         key={key}
+        type="button"
         data-connector-embed-ref={connectorRef}
         className={CONNECTOR_EMBED_LINK_CLASS}
-      >{children}</span>;
+        onClick={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          openConnector(href);
+        }}
+      >{children}</button>;
     }
     const refSpan = loneMessageReference(href);
     if (refSpan && (refSpan.kind === "page" || refSpan.kind === "channel")) {

@@ -463,6 +463,18 @@ test("page-doc-hast and page-doc-react-renderer preserve GFM AST parity, diff ma
   assert.match(linkHtml, /<a href="#section:retry"[^>]*>节<\/a>/u);
   assert.doesNotMatch(linkHtml, /target="_blank"|#other|javascript:/u);
 
+  const connectorHast = pageJsonToHast(
+    markdownToPageJson("[重新授权](xmatrix:connector/bingwebmaster)", { includeSourceSpans: true }),
+    new Set(),
+    { count: 0 },
+  );
+  const connectorButtonHtml = ReactDOMServer.renderToStaticMarkup(React.createElement("div", null,
+    renderPageHastToReact(connectorHast, { onOpenInternalAppLink: () => true })));
+  assert.match(connectorButtonHtml, /<button type="button" data-connector-embed-ref="bingwebmaster"[^>]*>重新授权<\/button>/u);
+  const connectorSpanHtml = ReactDOMServer.renderToStaticMarkup(React.createElement("div", null,
+    renderPageHastToReact(connectorHast, {})));
+  assert.match(connectorSpanHtml, /<span data-connector-embed-ref="bingwebmaster"[^>]*>重新授权<\/span>/u);
+
   const mathHast = pageJsonToHast(markdownToPageJson("Graph $G_m$ and `$raw$`.\n\n$$T(m)$$\n", { includeSourceSpans: true }), new Set(), { count: 0 });
   const mathHtml = ReactDOMServer.renderToStaticMarkup(React.createElement("div", null, renderPageHastToReact(mathHast, {})));
   assert.match(mathHtml, /data-math-formula="inline"/u);

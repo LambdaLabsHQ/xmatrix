@@ -9,7 +9,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import {
   AGENT_PRESETS, HUB_ROUTES, WEB_PROXY_ROUTES, agentLaunchExecutable, appViewSelectionQuery, browserPageMetadata,
   canonicalRegistrationHarness, channelVisibilityScope, crossChannelReplyRelay, decodeChannelSnapshot,
-  formatChannelDocumentHash, isAppSelectionView, parseNaturalInstanceId, presenceInstanceId,
+  formatChannelDocumentHash, isAppSelectionView, parseChannelDocumentHash, parseNaturalInstanceId, presenceInstanceId,
   resolveChannelSectionAddress, type AgentRegistrationDetails, type ChannelAttachment,
   type ChannelDocumentFragment, type ChannelMessage, type ChannelOutlineResponse, type ChannelSnapshot,
   type CollaboratorReconcileResponse, type ProblemLocale, type QuestionnaireState, type SerializedAgentInstance,
@@ -19,6 +19,7 @@ import { formatHandoffError, stripInstanceOrdinalSuffix, type HandoffActionResul
 import { commitMessageAttachmentRefs } from "@/lib/relay-v2/message-attachment-upload-client";
 import { messageAttachmentBindings } from "./workspace-shell-message-model";
 import { pageShellActions, parseInternalPageLink } from "./page-shell-actions";
+import { CONNECTOR_EMBED_SCHEME, parseConnectorEmbedHref } from "./flow-inline-embeds-model";
 import { pageApi } from "@/lib/pages/page-client";
 import { openAppUpgradeWall } from "@/lib/app-client-compatibility";
 import { useDesktopFullScreen } from "@/lib/desktop/use-desktop-full-screen";
@@ -1633,6 +1634,29 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
   useEffect(() => subscribeEmbedOpen(handleEmbedOpen), [handleEmbedOpen]);
 
   function openInternalAppLink(href: string): boolean {
+    const connectorProvider = href.startsWith(CONNECTOR_EMBED_SCHEME) ? parseConnectorEmbedHref(href) : null;
+    if (connectorProvider) {
+      changeAppView("apps", connectorProvider);
+      return true;
+    }
+    if (href.startsWith("#") && s.view === "messages" && s.selectedChannelId) {
+      const address = parseChannelDocumentHash(href);
+      if (address) {
+        const hash = formatChannelDocumentHash(address);
+        const nextPath = `${window.location.pathname}${window.location.search}${hash}`;
+        pushBrowserPath(nextPath);
+        setBrowserPath(nextPath);
+        setBrowserHash(hash);
+        if (address.kind === "block") {
+          handleTimelineJumpToMessage(address.blockId);
+        } else if (address.kind === "heading") {
+          handleTimelineJumpToMessage(address.blockId, undefined, undefined, {
+            kind: "heading", headingIndexInMessage: address.headingIndex,
+          });
+        }
+        return true;
+      }
+    }
     const pageLink = parseInternalPageLink(href, appAddressHref());
     const internalLink = parseInternalChannelLink(href, appAddressHref());
     const plan = ss.ssPlanInternalAppLink({

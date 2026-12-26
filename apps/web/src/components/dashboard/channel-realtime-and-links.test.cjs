@@ -387,6 +387,11 @@ test("channel links, share overlays, Notion migration space keys, reference reso
     "https://xmatrix.page/app").channelKey,
     "c--abc");
   assert.equal(parseInternalChannelLink("https://beta.xmatrix.sh/app?channel=c1", "https://xmatrix.page/app"), null);
+  assert.deepEqual(parseInternalChannelLink("channel:9dfa3ba0-105f-9bee-ae48-8ee95640950b",
+    "https://xmatrix.sh/app"), { spaceKey: null, channelKey: "9dfa3ba0-105f-9bee-ae48-8ee95640950b" });
+  assert.deepEqual(parseInternalChannelLink("channel:2bbf5e81-a222-ecc7-7969-6fcd7696970d",
+    "https://xmatrix.sh/app", ["https://xmatrix.page"]), { spaceKey: null, channelKey: "2bbf5e81-a222-ecc7-7969-6fcd7696970d" });
+  assert.equal(parseInternalChannelLink("channel:not-a-uuid", "https://xmatrix.sh/app"), null);
   assert.deepEqual(routeChannelTarget("design-launch-c1a2b3c4d5"), { channelId: null, routeToken: "c1a2b3c4d5" });
   assert.equal(resolveChannelRouteKey([pub], "a1b2c3d4e5f6", null).id, ch.id);
 
