@@ -8,6 +8,8 @@
  * ever cross this public boundary.
  */
 
+import { filterOperationalMentions } from "./operational-mention-context.js";
+
 export const XMATRIX_AI_PROTOCOL_HEADER = "XMatrix-AI-Protocol";
 export const XMATRIX_AI_PROTOCOL_VERSION = "2";
 export const XMATRIX_AI_SIGNATURE_HEADER = "XMatrix-AI-Signature";
@@ -32,8 +34,26 @@ export const DOC_AI_TASK_KINDS = [
   "channel_summary",
   "search_qa",
   "connector_action",
+  "setup_guide",
 ] as const;
 export type DocAiTaskKind = (typeof DOC_AI_TASK_KINDS)[number];
+
+/** Hub-authored messageKind for Flow-native xMatrix AI replies (skips post-commit re-trigger). */
+export const XMATRIX_AI_REPLY_MESSAGE_KIND = "xmatrix.system.ai-reply";
+
+const XMATRIX_AI_MENTION_RE = /[@＠]xmatrix(?:-ai)?(?![A-Za-z0-9_:-])/giu;
+
+/** True when `body` contains an operational `@xmatrix` or `@xmatrix-ai` mention outside code/links. */
+export function hasXMatrixAiMention(body: string): boolean {
+  if (!body || (!body.includes("@") && !body.includes("＠"))) return false;
+  const matches: Array<{ start: number; end: number }> = [];
+  XMATRIX_AI_MENTION_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = XMATRIX_AI_MENTION_RE.exec(body)) !== null) {
+    matches.push({ start: match.index, end: match.index + match[0].length });
+  }
+  return filterOperationalMentions(body, matches).length > 0;
+}
 
 export const DOC_AI_RESERVATION_OUTCOMES = [
   "completed",
@@ -403,11 +423,58 @@ export const DOC_AI_TOOL_DEFINITIONS: readonly DocAiGatewayToolDefinition[] = [
       additionalProperties: false,
     },
   },
+  {
+    name: "space_inspect_status",
+    description: "Read-only Space readiness snapshot: online/offline machines, enabled/signed-out agents, connected app providers, and page count (no business content or secrets).",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  },
+  {
+    name: "settings_request_card",
+    description: "Insert a native inline settings card in the current Channel so a Space admin or machine owner can connect an app, save a secret, or sign in a harness.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        settings: {
+          type: "array",
+          minItems: 1,
+          maxItems: 8,
+          items: { type: "string", minLength: 3, maxLength: 200 },
+        },
+        reason: { type: "string", maxLength: 500 },
+      },
+      required: ["settings"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "github_repo_read",
+    description: "Read a GitHub repository overview (README, markdown paths, open issues) or a specific file via the Space's GitHub App connection without starting a sandbox.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        owner: { type: "string", minLength: 1, maxLength: 100 },
+        repo: { type: "string", minLength: 1, maxLength: 120 },
+        path: { type: "string", minLength: 1, maxLength: 400 },
+        ref: { type: "string", minLength: 1, maxLength: 120 },
+      },
+      required: ["owner", "repo"],
+      additionalProperties: false,
+    },
+  },
 ];
 
 export const DOC_AI_TOOL_NAMES: ReadonlySet<string> = new Set(
   DOC_AI_TOOL_DEFINITIONS.map((tool) => tool.name),
 );
+
+/** Hard-isolated zero-credit tool allowlist for `setup_guide` mode. */
+export const DOC_AI_SETUP_TOOL_NAMES: ReadonlySet<string> = new Set([
+  "space_inspect_status",
+  "settings_request_card",
+]);
+
+export const DOC_AI_SETUP_TOOL_DEFINITIONS: readonly DocAiGatewayToolDefinition[] =
+  DOC_AI_TOOL_DEFINITIONS.filter((tool) => DOC_AI_SETUP_TOOL_NAMES.has(tool.name));
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);

@@ -2,10 +2,13 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { Hono } from "hono";
 import {
+  DOC_AI_SETUP_TOOL_NAMES,
+  hasXMatrixAiMention,
   XMATRIX_AI_HMAC_SIGNATURE_HEADER,
   XMATRIX_AI_HMAC_TIMESTAMP_HEADER,
   XMATRIX_AI_PROTOCOL_HEADER,
   XMATRIX_AI_PROTOCOL_VERSION,
+  XMATRIX_AI_REPLY_MESSAGE_KIND,
   XMATRIX_AI_SIGNATURE_HEADER,
 } from "@xmatrix/protocol";
 import {
@@ -20,7 +23,9 @@ import {
   DocAiLedgerError,
 } from "../src/doc-ai-ledger";
 import { prepareDocAiTurn } from "../src/doc-ai-orchestrator";
+import { createHubDocAiToolExecutor } from "../src/doc-ai-tools";
 import { registerDocAiRoutes } from "../src/index-routes-doc-ai";
+import { runXMatrixAiInFlow } from "../src/xmatrix-ai-flow";
 
 function sseResponse(frames) {
   const payload = frames
@@ -579,4 +584,189 @@ test("browser cancellation aborts the gateway and keeps settlement alive through
   await response.body.cancel();
   await Promise.all(jobs);
   assert.deepEqual(outcomes, ["aborted_ambiguous"]);
+});
+
+test("zero-AI-credit user completes Flow setup at 0 credits, then hits credit check on business doc query", async () => {
+  let reserveCalls = 0;
+  let gatewaySetupCalls = 0;
+  let gatewayBusinessCalls = 0;
+  const zeroCreditLedger = {
+    async reserve() {
+      reserveCalls += 1;
+      throw new DocAiLedgerError("ai_trial_exhausted", 402, "Trial credits exhausted");
+    },
+    async finalize() {
+      throw new Error("should not finalize without reservation");
+    },
+  };
+
+  const appended = [];
+  const fakeAppend = async (_env, _channelId, cmd) => {
+    appended.push(cmd);
+    return Response.json({ ok: true, sequence: appended.length });
+  };
+
+  // 1. Setup mode in Flow: 0 AI credits, succeeds using space_inspect_status + settings_request_card only.
+  const executedTools = [];
+  const setupGateway = {
+    enabled: true,
+    async capabilities() { return { tiers: ["auto"], selectModels: [], draining: false }; },
+    async *streamTurn(req) {
+      gatewaySetupCalls += 1;
+      assert.equal(req.taskKind, "setup_guide");
+      assert.equal(req.tier, "auto");
+      assert.equal(req.budget.reservedCredits, 0);
+      assert.equal(req.budget.maxCredits, 0);
+      assert.deepEqual(req.tools.map((t) => t.name).sort(), ["settings_request_card", "space_inspect_status"]);
+      if (gatewaySetupCalls === 1) {
+        // Attempt both a legitimate setup tool and a smuggled business tool to verify hard isolation.
+        yield { type: "tool_call", id: "tc-ok", name: "space_inspect_status", arguments: {} };
+        yield { type: "tool_call", id: "tc-bad", name: "page_read", arguments: { pageId: "secret-doc" } };
+        yield { type: "done", requestId: req.requestId, stopReason: "tool_use", finishReason: "tool_use", creditsCharged: 0, outcomeHint: "completed" };
+        return;
+      }
+      const toolResults = req.messages.filter((m) => m.role === "tool");
+      assert.equal(toolResults.length, 2);
+      assert.equal(toolResults[0].toolName, "space_inspect_status");
+      assert.equal(toolResults[1].toolName, "page_read");
+      assert.equal(toolResults[1].isError, true);
+      yield { type: "delta", text: "GitHub is not connected yet — use the card above to connect it." };
+      yield { type: "done", requestId: req.requestId, stopReason: "end_turn", finishReason: "stop", creditsCharged: 0, outcomeHint: "completed" };
+    },
+  };
+
+  const setupRes = await runXMatrixAiInFlow(
+    {
+      env: {},
+      channelId: "ch-welcome",
+      messageId: "msg-setup-1",
+      body: "帮我检查 Space 状态并配置 GitHub",
+      actorUserId: "u-zero",
+      mode: "setup_guide",
+    },
+    {
+      createGateway: () => setupGateway,
+      createLedger: () => zeroCreditLedger,
+      resolveSpace: async () => ({ spaceId: "sp-zero", ownerUserId: "u-zero" }),
+      admit: async () => true,
+      resolveLocale: async () => "zh",
+      createToolExecutor: () => async (name) => {
+        executedTools.push(name);
+        return { ok: true, summary: "Inspected Space", content: JSON.stringify({ ok: true, machines: [], connectors: [] }) };
+      },
+      append: fakeAppend,
+    },
+  );
+  assert.deepEqual(setupRes, { handled: true });
+  assert.equal(reserveCalls, 0);
+  assert.deepEqual(executedTools, ["space_inspect_status"]);
+  assert.equal(appended.length, 1);
+  assert.equal(appended[0].messageKind, XMATRIX_AI_REPLY_MESSAGE_KIND);
+  assert.equal(appended[0].underMessageId, "msg-setup-1");
+  assert.match(appended[0].body, /GitHub is not connected yet/);
+
+  // 2. Same 0-credit user immediately asks @xmatrix to query a business doc -> blocked by ledger BEFORE gateway.
+  const businessGateway = {
+    enabled: true,
+    async capabilities() { return { tiers: ["auto"], selectModels: [], draining: false }; },
+    async *streamTurn() {
+      gatewayBusinessCalls += 1;
+      yield { type: "delta", text: "must never run" };
+    },
+  };
+
+  const bizRes = await runXMatrixAiInFlow(
+    {
+      env: {},
+      channelId: "ch-welcome",
+      messageId: "msg-biz-1",
+      body: "@xmatrix 帮我查一下公司定价文档",
+      actorUserId: "u-zero",
+      mode: "business",
+    },
+    {
+      createGateway: () => businessGateway,
+      createLedger: () => zeroCreditLedger,
+      resolveSpace: async () => ({ spaceId: "sp-zero", ownerUserId: "u-zero" }),
+      admit: async () => true,
+      readHistory: async () => [],
+      resolveLocale: async () => "zh",
+      append: fakeAppend,
+    },
+  );
+  assert.deepEqual(bizRes, { handled: true, blockedByCredits: true });
+  assert.equal(reserveCalls, 1);
+  assert.equal(gatewayBusinessCalls, 0);
+  assert.equal(appended.length, 2);
+  assert.equal(appended[1].messageKind, XMATRIX_AI_REPLY_MESSAGE_KIND);
+  assert.match(appended[1].body, /0 Credits/);
+
+  // 3. Tool executor hard-blocks github_repo_read and page_read when restricted to DOC_AI_SETUP_TOOL_NAMES.
+  const restrictedExec = createHubDocAiToolExecutor({
+    env: {},
+    spaceId: "sp-zero",
+    authUser: { id: "u-zero", email: "u@example.test", name: "Zero" },
+    allowedToolNames: DOC_AI_SETUP_TOOL_NAMES,
+  });
+  for (const blocked of ["page_read", "page_list", "github_repo_read", "connector_read"]) {
+    const res = await restrictedExec(blocked, {});
+    assert.equal(res.ok, false);
+    assert.match(res.content, /tool_not_allowed/);
+  }
+
+  // 4. HTTP route enforces identical split: setup_guide returns 200 at 0 credits, doc_chat returns 402 before gateway.
+  const mockEnv = {
+    XMATRIX_MOCK_AUTH_TOKEN: "mock-secret",
+    XMATRIX_MOCK_AUTH_USER_ID: "u-zero",
+    XMATRIX_MOCK_AUTH_EMAIL: "u@example.test",
+    XMATRIX_MOCK_AUTH_NAME: "Zero",
+  };
+  let httpGatewayBusinessCalls = 0;
+  const app = new Hono();
+  registerDocAiRoutes(app, {
+    createGateway: () => ({
+      enabled: true,
+      async capabilities() { return { tiers: ["auto"], selectModels: [], draining: false }; },
+      async *streamTurn(req) {
+        if (req.taskKind !== "setup_guide") httpGatewayBusinessCalls += 1;
+        yield { type: "delta", text: "Setup ready." };
+        yield { type: "done", requestId: req.requestId, stopReason: "end_turn", finishReason: "stop", creditsCharged: 0, outcomeHint: "completed" };
+      },
+    }),
+    createLedger: () => zeroCreditLedger,
+    resolveSpaceOwner: async () => "u-zero",
+  });
+  const setupHttpRes = await app.fetch(
+    new Request("https://hub.example.test/api/spaces/sp-zero/doc-ai/turns", {
+      method: "POST",
+      headers: { authorization: "Bearer mock-secret", "content-type": "application/json" },
+      body: JSON.stringify({ prompt: "Check my Space status", taskKind: "setup_guide" }),
+    }),
+    mockEnv,
+  );
+  assert.equal(setupHttpRes.status, 200);
+  const setupHttpText = await setupHttpRes.text();
+  assert.match(setupHttpText, /Setup ready\./);
+  assert.match(setupHttpText, /"settledCredits":0/);
+
+  const bizHttpRes = await app.fetch(
+    new Request("https://hub.example.test/api/spaces/sp-zero/doc-ai/turns", {
+      method: "POST",
+      headers: { authorization: "Bearer mock-secret", "content-type": "application/json" },
+      body: JSON.stringify({ prompt: "Read pricing page", taskKind: "doc_chat" }),
+    }),
+    mockEnv,
+  );
+  assert.equal(bizHttpRes.status, 402);
+  assert.equal((await bizHttpRes.json()).code, "ai_trial_exhausted");
+  assert.equal(httpGatewayBusinessCalls, 0);
+});
+
+test("hasXMatrixAiMention matches operational @xmatrix mentions and ignores code/emails/instances", () => {
+  assert.equal(hasXMatrixAiMention("@xmatrix check pricing page"), true);
+  assert.equal(hasXMatrixAiMention("请 ＠xmatrix-ai 帮我整理一下"), true);
+  assert.equal(hasXMatrixAiMention("`@xmatrix` inside inline code"), false);
+  assert.equal(hasXMatrixAiMention("```\n@xmatrix in fence\n```"), false);
+  assert.equal(hasXMatrixAiMention("email me at hi@xmatrix.page"), false);
+  assert.equal(hasXMatrixAiMention("@xmatrix:1 instance ref"), false);
 });
