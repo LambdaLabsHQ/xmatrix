@@ -705,7 +705,7 @@ pub fn is_work_activity(metadata: Option<&serde_json::Value>) -> bool {
 }
 
 pub fn folded_history_line(message: &ChannelMessage) -> Option<String> {
-    if message.recalled_at.is_some() {
+    if message.recalled_at.is_some() || message.deleted_at.is_some() {
         return None;
     }
     if let Some(activity) = channel_activity_of(message.metadata.as_ref()) {
@@ -1882,7 +1882,11 @@ mod tests {
             );
         }
 
-        let deleted = history_entry(json!({ "deletedAt": "2026-10-02T00:00:00Z", "body": "" }));
+        let deleted = history_entry(json!({
+            "deletedAt": "2026-10-02T00:00:00Z", "body": "Removed plan",
+            "metadata": { "xmatrixProvenance": "activity", "xmatrixActivity": { "kind": "plan" } }
+        }));
+        assert_eq!(folded_history_line(&deleted), None);
         assert_eq!(deleted.deleted_at.as_deref(), Some("2026-10-02T00:00:00Z"));
         assert_eq!(
             serde_json::to_value(&deleted).unwrap()["deletedAt"],
