@@ -23,6 +23,7 @@ import {
   type VersionedPageEditsResult,
 } from "./page-message-edits-hold";
 import { flowLayoutRetention } from "@/lib/query/flow-layout-retention";
+import { schedulePrewarmOpenBundleDiffs } from "./page-diff-cache";
 import { pageReferenceSnapshot } from "./page-reference-snapshot";
 import {
   currentPageDocumentQuery,
@@ -512,6 +513,8 @@ export function applyChannelOpenBundleToCaches(
       }
     }
   }
+
+  schedulePrewarmOpenBundleDiffs(queryClient, bundle);
 }
 
 /** Seeds lightweight page-reference chip summaries into React Query (from open bundle or batch prewarm tails). */

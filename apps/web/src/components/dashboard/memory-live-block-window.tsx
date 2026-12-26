@@ -23,7 +23,8 @@ import {
   memoryTransclusionSliceMode,
   memoryTransclusionUnplaceEffect,
 } from "@xmatrix/core-mbt";
-import { pageRichDiffBlocks, type PageRichDiffEntry } from "@xmatrix/protocol";
+import { type PageRichDiffEntry } from "@xmatrix/protocol";
+import { cachedPageRichDiffBlocks } from "./page-diff-cache";
 import { useAuth } from "@/lib/auth-context";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import { pageApi, type PageDocument } from "@/lib/pages/page-client";
@@ -374,13 +375,13 @@ export function MemoryLiveBlockWindow({
   const currentBody = typeof pageQuery.data?.body === "string" ? pageQuery.data.body : null;
   const latestDiff = useMemo<{ entries: readonly PageRichDiffEntry[]; scopedToSection: boolean } | null>(() => {
     if (currentBody === null || previousBody === null) return null;
-    const all = pageRichDiffBlocks(previousBody, currentBody);
+    const all = cachedPageRichDiffBlocks(queryClient, previousBody, currentBody);
     if (targetSectionId) {
       const inSection = all.filter((entry) => entry.blockId === targetSectionId);
       if (inSection.length > 0) return { entries: inSection, scopedToSection: true };
     }
     return { entries: all, scopedToSection: false };
-  }, [currentBody, previousBody, targetSectionId]);
+  }, [currentBody, previousBody, queryClient, targetSectionId]);
 
   const diffFocusTexts = useMemo<readonly string[] | undefined>(
     () => (latestDiff && (!targetSectionId || latestDiff.scopedToSection)

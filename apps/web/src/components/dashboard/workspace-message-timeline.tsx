@@ -34,7 +34,6 @@ import { PageCollaborativeCursor } from "../pages/collaborative-cursor";
 import { CursorMotionScopeProvider } from "../pages/cursor-motion";
 import { channelTitle } from "./channel-links";
 import { openBrowserFileInput, openNativeAttachmentPanel } from "./composer-attachment-picker";
-import { isFoldOnlyTimelineRow } from "./conversation-activity-rows";
 import { CursorInstancePopover } from "./cursor-instance-popover";
 import { DocumentJumpToTail } from "./document-block-controls";
 import { FlowActiveMemoryCursorWindows, FlowTimelineMemoryHeader } from "./flow-linked-memory";
@@ -62,7 +61,6 @@ import {
 } from "./row-frames";
 import {
   adoptTimelineRowHost,
-  estimateOpeningRowsLowerBoundPx,
   TIMELINE_OPENING_ROW_ATTRIBUTE,
   TimelineOpeningTail,
   TimelineRowSlot,
@@ -159,7 +157,7 @@ export const MessageTimeline = memo(function MessageTimeline(props: Parameters<t
   const {
     stableTimelineItemKey, opening, settling, tailHandedOver, tailMounted, newestRowId, focusIndex,
     openingStart, openingRows, openingIncludesHeader, openingViewportHeightPx, openingViewportWidthPx, resolvedOpeningMeasure,
-    capTailSpacerActive, canFillOlderDuringOpening, retryOpening, holdOpeningList, openingHoldActive,
+    capTailSpacerActive, guaranteedViewportFilled, retryOpening, holdOpeningList, openingHoldActive,
     openingMeasureKey, openingHosts, releaseOpeningHost, handleOpeningMeasured, openingRef,
     tailHandedOverRef, handleOpeningListLanded, handleOpeningSettled, setTimelineScrollRoot,
     wasNearBottomRef, lastObservedTimelineScrollTopRef, jumpStartRef, olderPrefetchThresholdPx,
@@ -800,15 +798,7 @@ export const MessageTimeline = memo(function MessageTimeline(props: Parameters<t
                       hidden={openingHoldActive}
                       holdSettle={openingHoldActive}
                       deferCapGesture={capTailSpacerActive}
-                      guaranteedViewportFilled={
-                        openingViewportHeightPx > 0 && !pendingPlacement && !loadingPageEdits
-                        && ((openingStart === 0 && !canFillOlderDuringOpening)
-                          || estimateOpeningRowsLowerBoundPx(openingRows.map((row) => ({
-                            body: row.body,
-                            isCompactRow: Boolean(row.autoFold || row.githubSlip || row.isEvent || isFoldOnlyTimelineRow(row)),
-                            ...(row.attachments?.length ? { minAttachmentPx: 140 } : {}),
-                          }))) >= openingViewportHeightPx)
-                      }
+                      guaranteedViewportFilled={guaranteedViewportFilled}
                       measureKey={openingMeasureKey}
                       header={pendingPlacement?.header ? <><span
                         hidden

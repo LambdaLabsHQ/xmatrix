@@ -383,7 +383,7 @@ export function useFlowDocument(rawProps: FlowDocumentProps) {
 
   const refetchAgentLaunches = agentLaunchQuery.refetch;
   const invocationQueryData = agentLaunchQuery.error instanceof InvocationAccessError ? undefined : agentLaunchQuery.data;
-  const timelineById = useMemo(() => new Map(timeline.map((m) => [m.messageId || m.id, m] as const)), [timeline]);
+  const timelineById = precomputedBase.timelineById;
 
   const heldInvocationMapsRef = useRef<{
     launches: Map<string, SerializedAgentLaunch[]>;
