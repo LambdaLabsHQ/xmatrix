@@ -559,8 +559,8 @@ fn trusted_rules_vendor_capabilities_and_prompt_image_inlining() {
 
     for needle in [
         "registered instructions",
-        "xmatrix send channel-1",
-        "xmatrix channel edit-message channel-1",
+        "xmatrix channel doc read channel-1",
+        "xmatrix channel doc patch channel-1",
         "Grok note:",
     ] {
         assert!(rules.contains(needle), "rules missing {needle}");
@@ -595,7 +595,7 @@ fn trusted_rules_vendor_capabilities_and_prompt_image_inlining() {
         agy_rules.contains("Antigravity note:")
             && !agy_rules.contains("Grok note:")
             && agy_rules.contains("do not hold everything until the end")
-            && agy_rules.contains("--final-for")
+            && agy_rules.contains("--append-at-tail")
     );
     let marked_agy =
         crate::runtime_trusted_role_prompt::antigravity_acp_reporting_note("channel-1", true);

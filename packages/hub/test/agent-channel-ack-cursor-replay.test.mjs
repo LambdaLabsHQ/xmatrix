@@ -318,15 +318,15 @@ test("agent turn message rendering, inline comments, document windows, and turn 
   const AT = "2026-10-25T22:00:00.000Z";
   const base = { messageId: "m1", channelId: "c1", sentAt: AT, body: "  hello  ", from: { kind: "user", label: "Ann" } };
 
-  assert.equal(renderAgentTurnMessage(base, {}, AT), `xMatrix channel c1 messageId=m1 deliveredAt=${AT} from Ann [user]:hello`);
-  assert.equal(renderAgentTurnMessage({ ...base, replyToMessageId: "p1", replyTo: { messageId: "p1", sentAt: AT, bodyPreview: "secret" } }, { agentId: "a1" }, AT), `xMatrix channel c1 messageId=m1 replyToMessageId=p1 deliveredAt=${AT} from Ann [user]:hello`);
+  assert.equal(renderAgentTurnMessage(base, {}, AT), `xMatrix channel c1 blockId=m1 deliveredAt=${AT} from Ann [user]:hello`);
+  assert.equal(renderAgentTurnMessage({ ...base, replyToMessageId: "p1", replyTo: { messageId: "p1", sentAt: AT, bodyPreview: "secret" } }, { agentId: "a1" }, AT), `xMatrix channel c1 blockId=m1 replyToBlockId=p1 deliveredAt=${AT} from Ann [user]:hello`);
   assert.match(renderAgentTurnMessage({ ...base, body: "", attachments: [{ id: "a", kind: "image", name: "shot.png", mimeType: "image/png", size: 9, url: "https://x/a" }, { id: "b", kind: "", name: "notes.md", mimeType: "text/markdown", size: 3 }] }, {}, AT), /:Attachments:\n- image shot\.png at https:\/\/x\/a \(9 bytes, image\/png\)\n- file notes\.md \(3 bytes, text\/markdown\)$/);
   assert.match(renderAgentTurnMessage({ ...base, from: { kind: "agent", label: "codex:1", originChannelId: "c9" } }, {}, AT), /from codex:1 \[agent\] via Channel c9:hello$/);
-  assert.match(renderAgentTurnMessage({ ...base, metadata: { xmatrixProvenance: "cross_channel_reply", crossChannelReply: { sourceChannelId: "c7", sourceMessageId: "q1", replierKind: "agent" } } }, {}, AT), /replying in Channel c7 to a cross-Channel request.*replying to messageId=q1\):hello$/);
+  assert.match(renderAgentTurnMessage({ ...base, metadata: { xmatrixProvenance: "cross_channel_reply", crossChannelReply: { sourceChannelId: "c7", sourceMessageId: "q1", replierKind: "agent" } } }, {}, AT), /replying in Channel c7 to a cross-Channel request.*replying to blockId=q1\):hello$/);
   assert.match(renderAgentTurnMessage({ ...base, body: "what?", metadata: { browserPage: { title: "Pool\n sizing", href: "https://docs.example.test/pool" } } }, {}, AT), /Viewing in Chrome: Pool sizing <https:\/\/docs\.example\.test\/pool>/);
   assert.ok(!renderAgentTurnMessage({ ...base, metadata: { browserPage: { title: "x", href: "file:///etc/passwd" } } }, {}, AT).includes("Viewing in Chrome"));
-  assert.match(renderAgentTurnMessage({ ...base, afterMessageId: "m0", parentMessageId: "p0" }, {}, AT), /afterMessageId=m0 parentMessageId=p0[\s\S]*after:m1/);
-  assert.equal(renderAgentTurnMessage({ ...base, sequence: 19, messageId: "norn-end:norn-ask:1", replyToMessageId: "norn-ask:1", from: { kind: "system", label: "xMatrix" }, body: "Yes" }, {}, AT), `xMatrix channel c1 #19 messageId=norn-end:norn-ask:1 replyToMessageId=norn-ask:1 deliveredAt=${AT} from xMatrix [system]:Yes`);
+  assert.match(renderAgentTurnMessage({ ...base, afterMessageId: "m0", parentMessageId: "p0" }, {}, AT), /afterBlockId=m0 parentBlockId=p0[\s\S]*after:m1/);
+  assert.equal(renderAgentTurnMessage({ ...base, sequence: 19, messageId: "norn-end:norn-ask:1", replyToMessageId: "norn-ask:1", from: { kind: "system", label: "xMatrix" }, body: "Yes" }, {}, AT), `xMatrix channel c1 #19 blockId=norn-end:norn-ask:1 replyToBlockId=norn-ask:1 deliveredAt=${AT} from xMatrix [system]:Yes`);
 
   // Edited block downstream text + summon sibling anchor + follow-up frontier + inline comments & loadDocumentWindows.
   const edText = renderAgentTurnMessage({ ...base, messageId: "m2", sequence: 2, position: "0002", entityVersion: 2, body: "rev" }, {
