@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { cp, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe } from "node:test";
 import { setTimeout } from "node:timers/promises";
@@ -13,9 +13,9 @@ import {
   createAuthorityDatabase,
   describePageConversations,
   PostgresMachineControlRepository,
-  PostgresMessageRepository,
   PostgresPageRepository,
   PostgresRegistrationRevocationRepository,
+  readChannelOutlineCandidates,
   readRecentHarnessActions,
 } from "../dist/index.js";
 import {
@@ -79,141 +79,315 @@ const ACCEPTED_IMPLICIT_LOSSES = new Map([
 ]);
 
 describe("index and migration postgres", { concurrency: 2 }, () => {
-  integration("0346 online indexes and stable now() lifecycle bounds eliminate Seq Scans and full-index expiry scans", async () => {
-    const f = await isolatedPostgres("p24_patrol_idx");
+  integration("migration index drift guard, 0253 drop automations, and daemon open-work index plans", async () => {
+    const DROP_AUTOMATIONS_ID = "0253_contract_drop_automations";
+    const manifest = await loadMigrationManifest();
+    const targetMigration = manifest.find(({ id }) => id === DROP_AUTOMATIONS_ID);
+    assert.ok(targetMigration);
+    const isolated = await isolatedPostgres("index_drift", { migrate: false });
+    const { role } = isolated;
+    let client = isolated.client;
+    const isolatedDbName = isolated.url.pathname.slice(1);
+    const tplName = `drop_auto_tpl_${randomUUID().replaceAll("-", "")}`;
+    const admin = new Client({ connectionString });
+    await admin.connect();
+    let tplCreated = false;
+    let dropAutomationsCheck = null;
     try {
-      // 1. page_revisions_space_created_idx for page_briefing_spans_v1.
-      const pageIds = Array.from({ length: 200 }, (_, i) => `page-${i + 1}`);
-      await f.client.query(`
-        INSERT INTO data.page_revisions (space_id, page_id, revision, body, authors_json, conversation_ids, kind, created_at)
-        SELECT 'sp-1', 'page-' || ((g % 200) + 1), (g / 200) + 1, '# Page ' || g || E'\n' || repeat('x', 500),
-          '[]'::jsonb, '{}'::text[], 'edit',
-          CASE WHEN g <= 10 THEN now() - (g || ' minutes')::interval ELSE now() - ((g % 45 + 3) || ' days')::interval END
-        FROM generate_series(1, 6000) g`);
-      await f.client.query("VACUUM ANALYZE data.page_revisions");
-      const nowIso = new Date().toISOString();
-      const dayAgoIso = new Date(Date.now() - 86_400_000).toISOString();
-      await checkPlans(f.client, `SELECT page_id, min(revision)::text AS first, max(revision)::text AS last, max(created_at) AS at
-        FROM data.page_revisions
-        WHERE space_id=$1 AND page_id=ANY($2::text[]) AND created_at >= $3 AND created_at < $4
-          AND created_at > now() - make_interval(days => $5)
-        GROUP BY page_id ORDER BY max(created_at) DESC, page_id LIMIT 50`,
-      ["sp-1", pageIds, dayAgoIso, nowIso, 366], {
-        name: "page_briefing_spans_v1",
-        noSeqScan: ["page_revisions"],
-        expectedIndexes: ["page_revisions_space_created_idx"],
-        maxBuffers: 60,
-      });
-      await checkPlans(f.client, `SELECT r.space_id, r.page_id, r.revision, r.based_on_revision, r.created_at, r.authors_json
-        FROM data.page_revisions r
-        WHERE r.space_id=$1 AND r.page_id = ANY($2::text[]) AND r.conversation_ids @> ARRAY[$3::text]
-          AND r.kind IN ('edit','accepted','restore')`,
-      ["sp-1", ["page-1"], "conv-1"], {
-        name: "page_message_edits_revs_no_regression",
-        noSeqScan: ["page_revisions"],
-        forbiddenIndexes: ["page_revisions_space_created_idx"],
-      });
+      const readIndexes = async () => new Map((await client.query(`SELECT i.relname AS indexname, n.nspname || '.' || c.relname AS relation
+        FROM pg_index x JOIN pg_class c ON c.oid = x.indrelid JOIN pg_class i ON i.oid = x.indexrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname IN ('control', 'data') AND c.relkind IN ('r', 'm', 'p') AND i.relkind IN ('i', 'I')`)).rows.map((r) => [r.indexname, r.relation]));
+      const lost = new Map();
+      let before = new Map();
+      for (const migration of manifest) {
+        if (migration.id === DROP_AUTOMATIONS_ID) {
+          // Snapshot the exact pre-0253 schema once during the forward pass
+          // instead of replaying migrations 0000..0252 from scratch.
+          await client.end();
+          await admin.query(`CREATE DATABASE ${tplName} TEMPLATE ${isolatedDbName}`);
+          tplCreated = true;
+          client = new Client({ connectionString: isolated.url.toString() });
+          await client.connect();
+          dropAutomationsCheck = (async () => {
+            const cloneAdmin = new Client({ connectionString });
+            await cloneAdmin.connect();
+            try {
+              const relations = async (c) => (await c.query(`SELECT to_regclass('data.automations') AS automations,
+                to_regclass('data.automation_occurrences') AS occurrences, to_regclass('data.automation_occurrence_runs') AS runs,
+                to_regprocedure('data.automation_occurrence_conversation_id(text)') AS conversation`)).rows[0];
+              for (const [shouldDrop, rows] of [
+                [false, [["paused", false, false], ["running", true, false]]],
+                [true, [["paused", false, false], ["detached", true, true]]],
+              ]) {
+                const cloneName = `drop_auto_${randomUUID().replaceAll("-", "")}`;
+                await cloneAdmin.query(`CREATE DATABASE ${cloneName} TEMPLATE ${tplName}`);
+                const cloneUrl = new URL(connectionString);
+                cloneUrl.pathname = `/${cloneName}`;
+                const cloneClient = new Client({ connectionString: cloneUrl.toString() });
+                await cloneClient.connect();
+                try {
+                  for (const [id, enabled, detached] of rows) {
+                    await cloneClient.query("INSERT INTO data.automations (automation_id,owner_user_id,channel_id,next_run_at,enabled,version,payload_json,page_id,detached_at,created_at,updated_at) VALUES ($1,'owner','channel',now(),$2,1,'{}','page',$3,now(),now())",
+                      [id, enabled, detached ? new Date() : null]);
+                    await cloneClient.query("INSERT INTO data.automation_occurrences (occurrence_id,automation_id,automation_version,owner_user_id,scheduled_for,status,attempts,next_attempt_at,control_id,created_at,updated_at,finished_at) VALUES ($1,$2,1,'owner',now(),'dispatched',1,now(),$1,now(),now(),now())", [`${id}:occurrence`, id]);
+                  }
+                  if (shouldDrop) {
+                    assert.equal(await applyMigration(cloneClient, targetMigration, "fixture", role), true);
+                    assert.deepEqual(await relations(cloneClient), { automations: null, occurrences: null, runs: null, conversation: null });
+                    assert.equal((await cloneClient.query("SELECT count(*)::int AS n FROM control.schema_migrations WHERE migration_id=$1", [DROP_AUTOMATIONS_ID])).rows[0].n, 1);
+                  } else {
+                    await assert.rejects(applyMigration(cloneClient, targetMigration, "fixture", role), (e) => e.code === "55006" && Boolean(e.message.match(/1 Automation\(s\) are still enabled/u)));
+                    assert.equal((await cloneClient.query("SELECT count(*)::int AS n FROM data.automations")).rows[0].n, 2);
+                    assert.ok(Object.values(await relations(cloneClient)).every(Boolean));
+                    assert.equal((await cloneClient.query("SELECT count(*)::int AS n FROM control.schema_migrations WHERE migration_id=$1", [DROP_AUTOMATIONS_ID])).rows[0].n, 0);
+                  }
+                } finally {
+                  await cloneClient.end();
+                  await cloneAdmin.query(`DROP DATABASE ${cloneName}`);
+                }
+              }
+            } finally {
+              await cloneAdmin.end();
+            }
+          })();
+        }
+        await applyMigration(client, migration, "fixture", role);
+        const after = await readIndexes();
+        for (const [name, relation] of before) {
+          if (after.has(name) || migration.source.match(new RegExp(`\\b${name}\\b`, "iu"))) continue;
+          if ((await client.query("SELECT to_regclass($1) IS NOT NULL AS present", [relation])).rows[0].present) lost.set(name, migration.id);
+        }
+        before = after;
+      }
+      assert.deepEqual(new Map([...lost].filter(([name]) => !before.has(name))), ACCEPTED_IMPLICIT_LOSSES);
 
-      // 2. page_briefings_reader_done_updated_idx for page_briefing_earlier_v3.
-      await f.client.query(`
-        INSERT INTO data.page_briefings (space_id, source_hash, state, reader_user_id, stretch_from, stretch_to, source_json, body_json, attempts, started_at, updated_at)
-        SELECT 'sp-1', lpad(to_hex(g), 64, '0'),
-          CASE WHEN g % 5 = 0 THEN 'failed' ELSE 'done' END,
-          CASE WHEN g % 3 = 0 THEN 'reader-1' ELSE 'reader-other' END,
-          now() - ((g + 1) || ' days')::interval,
-          now() - (g || ' days')::interval,
-          '{}'::jsonb,
-          CASE WHEN g % 5 = 0 THEN NULL ELSE '{}'::jsonb END,
-          1, now() - (g || ' hours')::interval, now() - (g || ' hours')::interval
-        FROM generate_series(1, 1500) g`);
-      await f.client.query("VACUUM ANALYZE data.page_briefings");
-      await checkPlans(f.client, `SELECT body_json,source_json,updated_at FROM data.page_briefings
-        WHERE space_id=$1 AND reader_user_id=$2 AND stretch_to - stretch_from = $4::timestamptz - $3::timestamptz
-          AND stretch_to <= $4::timestamptz AND state='done' AND source_hash<>$5
-        ORDER BY updated_at DESC LIMIT 1`,
-      ["sp-1", "reader-1", dayAgoIso, nowIso, "f".repeat(64)], {
-        name: "page_briefing_earlier_v3",
-        noSeqScan: ["page_briefings"],
-        expectedIndexes: ["page_briefings_reader_done_updated_idx"],
-        maxBuffers: 40,
-      });
-
-      // 3. app_gmail_notifications_pending_idx for gmail_route_pending_v1 & gmail_route_outbox_capacity_v1.
-      await f.client.query(`
-        INSERT INTO data.app_gmail_routes (route_id, space_id, connection_id, credential_version, connection_generation, created_by, mailbox_digest, token_digest, oauth_nonce_digest, encrypted_value_json, history_id, enabled)
-        VALUES ('route-hot', 'sp-1', 'conn-1', 1, 'gen-1', 'user-1', repeat('a', 64), repeat('b', 64), repeat('c', 64), '{}'::jsonb, '1', true),
-               ('route-cold', 'sp-1', 'conn-2', 1, 'gen-1', 'user-1', repeat('d', 64), repeat('e', 64), repeat('f', 64), '{}'::jsonb, '1', true);
-        INSERT INTO data.app_gmail_notifications (route_id, message_id, delivered_at, created_at)
-        SELECT CASE WHEN g <= 3900 THEN 'route-hot' ELSE 'route-cold' END,
-          'msg-' || lpad(g::text, 6, '0'),
-          CASE WHEN g <= 2 THEN NULL ELSE now() - (g || ' minutes')::interval END,
-          now() - (g || ' minutes')::interval
-        FROM generate_series(1, 4000) g`);
-      await f.client.query("VACUUM ANALYZE data.app_gmail_notifications");
-      await checkPlans(f.client, `SELECT message_id FROM data.app_gmail_notifications
-        WHERE route_id=$1 AND delivered_at IS NULL ORDER BY message_id LIMIT 50`,
-      ["route-hot"], {
-        name: "gmail_route_pending_v1",
-        noSeqScan: ["app_gmail_notifications"],
-        expectedIndexes: ["app_gmail_notifications_pending_idx"],
-        maxBuffers: 20,
-      });
-      await checkPlans(f.client, `SELECT count(*) AS count
-        FROM (SELECT 1 FROM data.app_gmail_notifications WHERE route_id=$1 AND delivered_at IS NULL LIMIT 201) n`,
-      ["route-hot"], {
-        name: "gmail_route_outbox_capacity_v1",
-        noSeqScan: ["app_gmail_notifications"],
-        expectedIndexes: ["app_gmail_notifications_pending_idx"],
-        maxBuffers: 20,
-      });
-
-      // 4. Lifecycle maintenance uses stable now() so partial expiry batches bound the index scan.
-      await f.client.query(`
-        INSERT INTO data.idempotency_keys (space_id, idempotency_key, command_kind, request_digest, result_json, created_at, expires_at)
-        SELECT 'sp-1', 'idem-' || g, 'message.append', repeat('1', 64), '{}'::jsonb,
-          now() - interval '2 days',
-          CASE WHEN g <= 5 THEN now() - (g || ' minutes')::interval ELSE now() + (g || ' minutes')::interval END
-        FROM generate_series(1, 5005) g;
-        INSERT INTO data.message_sequence_reservations (space_id, command_id, channel_id, sequence, state, created_at, updated_at, expires_at)
-        SELECT 'sp-1', 'cmd-' || g, 'ch-1', g, 'committed',
-          now() - interval '2 days', now() - interval '2 days',
-          CASE WHEN g <= 5 THEN now() - (g || ' minutes')::interval ELSE now() + (g || ' minutes')::interval END
-        FROM generate_series(1, 5005) g;
-        INSERT INTO data.agent_message_executions (binding_id, space_id, channel_id, run_id, instance_id, execution_id, revision, binding_digest, report_digest, source_message_id, source_entity_version, source_body_hash, source_sequence, source_count, state, started_at_millis, updated_at_millis, created_at, observed_at, expires_at)
-        SELECT 'bind-' || g, 'sp-1', 'ch-1', 'run-' || g, 'inst-' || g, 'exec-' || g, 1,
-          repeat('2', 64), repeat('3', 64), 'msg-' || g, 1, repeat('4', 64), g, 1, 'completed',
-          1000, 1000, now() - interval '2 days', now() - interval '2 days',
-          CASE WHEN g <= 5 THEN now() - (g || ' minutes')::interval ELSE now() + (g || ' minutes')::interval END
-        FROM generate_series(1, 5005) g`);
-      await f.client.query("VACUUM ANALYZE data.idempotency_keys, data.message_sequence_reservations, data.agent_message_executions");
-
-      for (const [name, table, orderBy, idx] of [
-        ["lifecycle_idempotency_partial", "data.idempotency_keys", "expires_at,space_id,idempotency_key", "idempotency_keys_expiry_idx"],
-        ["lifecycle_seq_res_partial", "data.message_sequence_reservations", "expires_at,space_id,command_id", "message_sequence_reservations_expiry_idx"],
-        ["lifecycle_msg_exec_partial", "data.agent_message_executions", "expires_at,binding_id", "agent_message_execution_expiry_idx"],
+      // Daemon open-work queries avoid Seq Scans across 40k historical rows.
+      await client.query(`
+        INSERT INTO data.machine_run_routes (run_id,owner_user_id,machine_id,channel_id,execution_key,created_at,updated_at,terminal_at)
+        SELECT 'run-'||n,'owner-'||(n%20),'machine-'||(n%40),'channel-'||(n%300),'key-'||n,now(),now(), CASE WHEN n%500=0 THEN NULL ELSE now() END FROM generate_series(1,40000) n;
+        INSERT INTO data.agent_launches (launch_id,space_id,channel_id,trigger_id,launch_kind,owner_user_id,run_id,instance_id,execution_key,control_id,machine_id,state,spawn_payload_json,attempt,next_attempt_at,retryable,daemon_offline,version,created_at,updated_at)
+        SELECT 'launch-'||n,'space','channel-'||(n%300),'trigger-'||n,'message','owner-'||(n%20),'run-'||n,'instance-'||n,'key-'||n,'control-'||n,'machine-'||(n%40),CASE WHEN n%500=0 THEN 'queued' ELSE 'connected' END,'{}',0,now(),false,false,1,now(),now() FROM generate_series(1,40000) n;
+        ANALYZE data.machine_run_routes; ANALYZE data.agent_launches`);
+      const machine = ["owner-0", "machine-0"];
+      for (const [query, values] of [
+        ["SELECT DISTINCT channel_id FROM data.machine_run_routes WHERE owner_user_id=$1 AND machine_id=$2 AND terminal_at IS NULL AND (run_id=ANY($3::text[]) OR updated_at>$4) ORDER BY channel_id LIMIT 1001", [...machine, ["run-500"], new Date()]],
+        ["UPDATE data.machine_run_routes SET updated_at=$1 WHERE owner_user_id=$2 AND machine_id=$3 AND terminal_at IS NULL AND run_id=ANY($4::text[])", [new Date(), ...machine, ["run-500"]]],
+        ["SELECT run_id FROM data.machine_run_routes WHERE owner_user_id=$1 AND machine_id=$2 AND terminal_at IS NULL ORDER BY run_id LIMIT 101", machine],
+        ["SELECT DISTINCT channel_id FROM data.agent_launches WHERE owner_user_id=$1 AND machine_id=$2 AND state IN ('prepared','queued') LIMIT 100", machine],
       ]) {
-        const plan = await explainPlanNodes(f.client,
-          `SELECT ctid FROM ${table} WHERE expires_at<=now() ORDER BY ${orderBy} LIMIT $1`, [1000],
-          { generic: false, statementName: name, readOnly: true });
-        assert.ok(indexNames(plan).has(idx), `${name}: expected ${idx}`);
-        const idxNode = plan.nodes.find((n) => n["Index Name"] === idx);
-        assert.match(idxNode?.["Index Cond"] ?? "", /expires_at <= now\(\)/u, `${name}: expected Index Cond on expires_at <= now()`);
-        assert.ok(planBuffers(plan.root) <= 60, `${name}: buffers ${planBuffers(plan.root)} > 60`);
+        const plan = (await client.query(`EXPLAIN (FORMAT JSON) ${query}`, values)).rows[0]["QUERY PLAN"][0].Plan;
+        const walk = function* (n) { yield n; for (const c of n.Plans ?? []) yield* walk(c); };
+        assert.deepEqual([...walk(plan)].filter((n) => n["Node Type"] === "Seq Scan").map((n) => n["Relation Name"]), [], query);
+      }
+      assert.ok(dropAutomationsCheck);
+      await dropAutomationsCheck;
+    } finally {
+      if (dropAutomationsCheck) await dropAutomationsCheck.catch(() => {});
+      if (tplCreated) await admin.query(`DROP DATABASE ${tplName}`).catch(() => {});
+      await admin.end().catch(() => {});
+      if (client !== isolated.client) await client.end().catch(() => {});
+      await isolated.close();
+    }
+  });
+
+  integration("release expand migrations refuse empty ledger, wrong shard, and foreign indexes, and resume idempotently", async () => {
+    const fixtureRoot = await realpath(await mkdtemp(new URL("../node_modules/.release-migration-", import.meta.url)));
+    let isolated = null;
+    try {
+      const scriptsDir = join(fixtureRoot, "scripts");
+      await mkdir(scriptsDir, { recursive: true });
+      await Promise.all(["migrate.mjs", "online-index-migration.mjs", "sql-source.mjs", "cli.mjs"].map((name) =>
+        cp(new URL(`../scripts/${name}`, import.meta.url), join(scriptsDir, name)),
+      ));
+      await cp(new URL("../migrations", import.meta.url), join(fixtureRoot, "migrations"), { recursive: true });
+      const baseline = await loadMigrationManifest();
+      await writeFile(join(fixtureRoot, "migrations", `${baseline.length.toString().padStart(4, "0")}_expand_release_resume_fixture.sql`),
+        "-- xmatrix:online-indexes\nCREATE INDEX CONCURRENTLY release_resume_fixture_idx ON data.messages (sent_at);\n");
+      await writeFile(join(fixtureRoot, "migrations", `${(baseline.length + 1).toString().padStart(4, "0")}_expand_release_following_fixture.sql`),
+        "CREATE TABLE data.release_following_fixture (id TEXT PRIMARY KEY);\n");
+      const revision = "b".repeat(40);
+      const invokeOn = (targetUrl, targetRole, shard = "shard-0") => execute(process.execPath,
+        [join(fixtureRoot, "scripts", "migrate.mjs"), "apply", "--existing-expand-only", `--revision=${revision}`],
+        { timeout: 35_000, env: { ...process.env, DATABASE_URL: targetUrl.toString(), POSTGRES_RUNTIME_ROLE: targetRole, POSTGRES_SHARD_ID: shard } });
+
+      const empty = await isolatedPostgres("release_migration_empty", { migrate: false });
+      try {
+        await assert.rejects(invokeOn(empty.url, empty.role), /empty ledger/u);
+        assert.equal((await empty.client.query("SELECT to_regclass('control.schema_migrations') AS ledger")).rows[0].ledger, null);
+      } finally {
+        await empty.close();
       }
 
-      const report = await runLifecycleMaintenance(f.client, parseLifecycleOptions(["--batch-size=1000", "--max-rows=1000"]));
-      assert.equal(report.deletedExpiredIdempotencyRows, 5);
-      assert.equal(report.deletedExpiredSequenceReservationRows, 5);
-      assert.equal(report.deletedExpiredMessageExecutionRows, 5);
-      assert.equal(report.after.expiredIdempotencyRowsCapped, 0);
-      assert.equal(report.after.expiredSequenceReservationRowsCapped, 0);
-      assert.equal(report.after.expiredMessageExecutionRowsCapped, 0);
-      assert.equal((await f.client.query("SELECT count(*)::int AS n FROM data.idempotency_keys")).rows[0].n, 5000);
-      assert.equal((await f.client.query("SELECT count(*)::int AS n FROM data.message_sequence_reservations")).rows[0].n, 5000);
-      assert.equal((await f.client.query("SELECT count(*)::int AS n FROM data.agent_message_executions")).rows[0].n, 5000);
+      isolated = await isolatedPostgres("release_migration");
+      const { client, role, url } = isolated;
+      const invoke = (shard = "shard-0") => invokeOn(url, role, shard);
+      const manifest = await loadMigrationManifest(join(fixtureRoot, "migrations"));
+      const last = manifest[baseline.length];
+      const [index] = last.onlineIndexes;
+      const indexName = `${index.schema}.${index.name}`;
+      await client.query("INSERT INTO control.postgres_shards (shard_id,state,capacity_class,created_at,updated_at) VALUES ('shard-0','active','fixture',now(),now())");
+      await client.query("INSERT INTO control.postgres_local_identity (singleton,shard_id,created_at) VALUES (true,'shard-0',now())");
+      await assert.rejects(invoke("shard-1"), /identity differs/u);
+      const [col] = (await client.query("SELECT column_name FROM information_schema.columns WHERE table_schema=$1 AND table_name=$2 ORDER BY ordinal_position LIMIT 1", [index.schema, index.table])).rows;
+      await client.query(`CREATE INDEX ${index.name} ON ${index.schema}.${index.table}(${col.column_name})`);
+      await assert.rejects(invoke(), /already owned/u);
+      assert.equal((await client.query("SELECT count(*)::int AS n FROM control.schema_migrations WHERE migration_id=$1", [last.id])).rows[0].n, 0);
+      await client.query(`DROP INDEX ${indexName}`);
+      const results = await Promise.all([invoke(), invoke()]);
+      assert.equal(results.flatMap(({ stdout }) => JSON.parse(stdout).applied).length, manifest.slice(baseline.length).length);
+      assert.deepEqual((await client.query("SELECT app_revision,checksum_sha256 FROM control.schema_migrations WHERE migration_id=$1", [last.id])).rows,
+        [{ app_revision: revision, checksum_sha256: last.checksumSha256 }]);
+      assert.ok((await client.query("SELECT to_regclass($1) AS index", [indexName])).rows[0].index);
+      assert.deepEqual(JSON.parse((await invoke()).stdout).applied, []);
     } finally {
-      await f.close();
+      await isolated?.client?.query("ROLLBACK").catch(() => undefined);
+      await isolated?.close();
+      await rm(fixtureRoot, { recursive: true, force: true });
     }
+  });
+
+  integration("legacy attachment backfill, optional hostname expansion, and legacy hostname contraction guards", async () => {
+    // 1. 0161 legacy attachment refs backfill.
+    const hash = (d) => d.repeat(64);
+    const att = (id, d, extra = {}) => ({ id, kind: "image", name: `${id}.png`, size: 120, version: 1, mimeType: "image/png", objectKey: `objects/${hash(d)}`, contentHash: hash(d), ...extra });
+    const mig0161 = await readFile(new URL("../migrations/0161_expand_backfill_legacy_attachment_refs.sql", import.meta.url), "utf8");
+    const schema0027 = await readFile(new URL("../migrations/0027_expand_message_attachment_refs.sql", import.meta.url), "utf8");
+    const fAtt = await isolatedPostgres("legacy_attachment_refs", { migrate: false, runtimeRole: false });
+    try {
+      await fAtt.client.query("CREATE SCHEMA data; CREATE TABLE data.messages (space_id text, channel_id text, message_id text, author_kind text, author_id text, sent_at timestamptz, deleted_at timestamptz, recalled_at timestamptz, attachments_json jsonb)");
+      await fAtt.client.query(schema0027.slice(0, schema0027.indexOf("CREATE INDEX")));
+      const ins = (id, author, list, extra = {}) => fAtt.client.query("INSERT INTO data.messages VALUES ('s','c',$1,$2,$3,'2026-08-01T00:00Z',$4,$5,$6::jsonb)",
+        [id, author[0], author[1], extra.deletedAt ?? null, extra.recalledAt ?? null, JSON.stringify(list)]);
+      await ins("user-message", ["user", "owner"], [att("a1", "1"), att("a2", "2", { width: 640, height: 480 })]);
+      await ins("agent-message", ["agent", "agent:owner:abc123"], [att("a3", "3")]);
+      await ins("app-message", ["app", "github"], [att("a4", "4")]);
+      await ins("refed-message", ["user", "owner"], [att("a5", "5")]);
+      await ins("broken-message", ["user", "owner"], [att("a6", "6", { objectKey: "elsewhere/x" }), att("a7", "7", { channelId: "another" }), att("a8", "8", { size: 0 })]);
+      await ins("deleted-message", ["user", "owner"], [att("a9", "9")], { deletedAt: "2026-08-02T00:00Z" });
+      await fAtt.client.query(`INSERT INTO data.message_attachment_refs VALUES ('s','a5','refed-message','c','kept','objects/${hash("5")}','${hash("5")}',999,'image/png','kept.png',NULL,3,'2026-08-01T00:00Z','2026-08-01T00:00Z')`);
+      for (let i = 0; i < 2; i++) { await fAtt.client.query("BEGIN"); await fAtt.client.query(mig0161); await fAtt.client.query("COMMIT"); }
+      const refs = (await fAtt.client.query("SELECT attachment_id, owner_user_id, encoded_bytes, presentation_residual_json AS residual, version, object_key FROM data.message_attachment_refs ORDER BY attachment_id")).rows;
+      assert.deepEqual(refs.map((r) => [r.attachment_id, r.owner_user_id, Number(r.encoded_bytes), r.residual, Number(r.version)]),
+        [["a1", "owner", 120, null, 1], ["a2", "owner", 120, { width: 640, height: 480 }, 1], ["a3", "owner", 120, null, 1], ["a4", null, 120, null, 1], ["a5", "kept", 999, null, 3]]);
+      assert.equal(refs[0].object_key, `objects/${hash("1")}`);
+      await fAtt.client.query("INSERT INTO data.messages SELECT 's','c','large-'||n,'user','owner','2026-08-01T00:00Z',NULL,NULL,jsonb_build_array(jsonb_build_object('id','x'||n)) FROM generate_series(1,100001) n");
+      await assertMigrationTooLarge(fAtt.client, mig0161, "SELECT count(*)::int AS n FROM data.messages WHERE message_id LIKE 'large-%'");
+    } finally {
+      await fAtt.client.query("ROLLBACK").catch(() => {});
+      await fAtt.close();
+    }
+
+    // 2. 0134 optional legacy hostname expansion & terminal report leases.
+    const fOpt = await isolatedPostgres("optional_hostname", { migrate: false, runtimeRole: false });
+    try {
+      await fOpt.client.query("CREATE SCHEMA data");
+      const optTables = ["agent_launches", "agent_reborn_intents", "machine_daemon_commands", "machine_daemons", "machine_run_routes"];
+      for (const table of optTables) {
+        await fOpt.client.query(`CREATE TABLE data.${table} (owner_user_id text NOT NULL,machine_id text NOT NULL,host_id text NOT NULL, UNIQUE(owner_user_id,machine_id,host_id)); INSERT INTO data.${table} VALUES ('owner','machine','observed-host')`);
+      }
+      await fOpt.client.query(await readFile(new URL("../migrations/0092_expand_machine_run_terminal_reports.sql", import.meta.url), "utf8"));
+      const mig0134 = await readFile(new URL("../migrations/0134_expand_optional_legacy_hostname.sql", import.meta.url), "utf8");
+      await fOpt.client.query(mig0134);
+      await fOpt.client.query(mig0134);
+      for (const table of optTables) {
+        await fOpt.client.query(`INSERT INTO data.${table} VALUES ('owner','without-hostname',NULL)`);
+        assert.equal((await fOpt.client.query(`SELECT host_id FROM data.${table} WHERE machine_id='machine'`)).rows[0].host_id, "observed-host");
+        await assert.rejects(fOpt.client.query(`INSERT INTO data.${table} VALUES ('owner',NULL,NULL)`), /not-null/u);
+      }
+      await fOpt.client.query("ALTER TABLE data.machine_run_terminal_reports ADD COLUMN hostname text");
+      const txDb = {
+        transaction: async (_ctx, cb) => {
+          await fOpt.client.query("BEGIN");
+          try {
+            const val = await cb({ query: async (q) => { const { rows } = await fOpt.client.query(q.text, q.values); assert.ok(rows.length <= q.maxRows, q.name); return rows; } });
+            await fOpt.client.query("COMMIT");
+            return val;
+          } catch (err) { await fOpt.client.query("ROLLBACK"); throw err; }
+        },
+      };
+      const termInput = { runId: "run", eventType: "machine_run_exited", ownerUserId: "owner", ownerEmail: "owner@example.test", machineId: "machine", hostId: "", channelId: "channel", connectionEpoch: 4, requestId: "first", payload: { executionKey: "execution" } };
+      await txDb.transaction({}, (tx) => recordMachineRunTerminalReport(tx, termInput));
+      await txDb.transaction({}, (tx) => recordMachineRunTerminalReport(tx, { ...termInput, requestId: "retry", payload: { executionKey: "other" } }));
+      assert.deepEqual((await fOpt.client.query("SELECT host_id,request_id,payload_json FROM data.machine_run_terminal_reports")).rows, [{ host_id: null, request_id: "first", payload_json: { executionKey: "execution" } }]);
+      const termRepo = new PostgresMachineRunTerminalReportRepository(txDb);
+      const [claimed] = await termRepo.claim("worker", "channel");
+      assert.deepEqual([claimed.hostId, claimed.machineId, claimed.connectionEpoch], ["", "machine", 4]);
+      await termRepo.settle({ report: { ...claimed, leaseOwner: "other" }, finalized: true });
+      assert.equal((await fOpt.client.query("SELECT state FROM data.machine_run_terminal_reports")).rows[0].state, "pending");
+      await termRepo.settle({ report: claimed, finalized: true });
+      assert.equal((await fOpt.client.query("SELECT state FROM data.machine_run_terminal_reports")).rows[0].state, "finalized");
+    } finally {
+      await fOpt.close();
+    }
+
+    // 3. 0137 legacy hostname contraction: idempotency, missing replacement column, oversized metadata, lock budget.
+    const mig0137 = await readFile(new URL("../migrations/0137_contract_retire_legacy_hostname.sql", import.meta.url), "utf8");
+    const obsTables = ["agent_launches", "agent_reborn_intents", "machine_daemon_commands", "machine_daemons", "machine_run_routes", "machine_run_snapshot_heads", "machine_run_terminal_reports", "registration_stop_intents"];
+    async function withHostnameFixture(body) {
+      const f = await isolatedPostgres("hostname_retirement", { migrate: false, runtimeRole: false });
+      try {
+        await f.client.query("CREATE SCHEMA data");
+        for (const table of obsTables) {
+          await f.client.query(`CREATE TABLE data.${table} (owner_user_id text NOT NULL, machine_id text NOT NULL, hostname text, host_id text, metadata_json jsonb NOT NULL DEFAULT '{}', channel_id text NOT NULL DEFAULT 'channel', connection_epoch bigint NOT NULL DEFAULT 7, execution_key text NOT NULL DEFAULT 'exact-execution');
+            INSERT INTO data.${table} (owner_user_id,machine_id,hostname,host_id) VALUES ('owner','machine:exact','current-observation','historical-computer')`);
+        }
+        await f.client.query(`ALTER TABLE data.machine_daemons ADD COLUMN host_name text; ALTER TABLE data.machine_run_terminal_reports ADD COLUMN host_name text;
+          ALTER TABLE data.machine_run_snapshot_heads ADD PRIMARY KEY (owner_user_id,machine_id,channel_id);
+          ALTER TABLE data.machine_run_snapshot_heads ADD UNIQUE (owner_user_id,machine_id,host_id,channel_id);
+          CREATE TABLE data.workspaces (id integer PRIMARY KEY,metadata_json jsonb NOT NULL);
+          CREATE TABLE data.runs (id integer PRIMARY KEY,metadata_json jsonb NOT NULL);
+          CREATE TABLE data.machines (machine_id text PRIMARY KEY,name text NOT NULL);
+          INSERT INTO data.machines VALUES ('machine:exact','Laptop');
+          CREATE TABLE data.secret_grant_audit (command_id text PRIMARY KEY,action text NOT NULL,machine_id text,host_id text,space_id text);
+          INSERT INTO data.secret_grant_audit VALUES ('space-read','space_read',NULL,'space:exact',NULL),('machine-read','read','machine:exact','historical-computer',NULL)`);
+        const apply = async () => {
+          await f.client.query("BEGIN");
+          try { await f.client.query(mig0137); await f.client.query("COMMIT"); }
+          catch (err) { await f.client.query("ROLLBACK"); throw err; }
+        };
+        await body(f.client, apply, f.url.toString());
+      } finally {
+        await f.close();
+      }
+    }
+    await withHostnameFixture(async (c, apply) => {
+      const legacy = { ownerUserId: "owner", machineId: "machine:exact", executionKey: "exact-execution", machineName: "Laptop", hostId: "old-id", hostName: "old-observation" };
+      await c.query("INSERT INTO data.workspaces VALUES (1,$1),(2,$2)", [legacy, { ...legacy, hostname: "preferred-observation" }]);
+      await c.query("INSERT INTO data.runs VALUES (1,$1),(2,$2)", [legacy, { ...legacy, hostname: null }]);
+      await c.query("UPDATE data.machine_daemons SET metadata_json=$1", [legacy]);
+      await apply();
+      await apply();
+      assert.deepEqual((await c.query("SELECT table_name,column_name FROM information_schema.columns WHERE table_schema='data' AND column_name IN ('host_id','host_name')")).rows, []);
+      const { hostId: _h, hostName: _hn, ...identity } = legacy;
+      assert.deepEqual((await c.query("SELECT metadata_json FROM data.workspaces ORDER BY id")).rows, [{ metadata_json: { ...identity, hostname: "old-observation" } }, { metadata_json: { ...identity, hostname: "preferred-observation" } }]);
+      assert.deepEqual((await c.query("SELECT metadata_json FROM data.runs ORDER BY id")).rows, [{ metadata_json: { ...identity, hostname: "old-observation" } }, { metadata_json: { ...identity, hostname: null } }]);
+      assert.deepEqual((await c.query("SELECT command_id,machine_id,space_id FROM data.secret_grant_audit ORDER BY command_id")).rows,
+        [{ command_id: "machine-read", machine_id: "machine:exact", space_id: null }, { command_id: "space-read", machine_id: null, space_id: "space:exact" }]);
+    });
+    await withHostnameFixture(async (c, apply) => {
+      await c.query("INSERT INTO data.workspaces VALUES (1,'{\"hostId\":\"legacy\"}')");
+      await c.query("ALTER TABLE data.machine_run_routes DROP COLUMN hostname");
+      await assert.rejects(apply(), /no replacement hostname column/u);
+      assert.equal((await c.query("SELECT metadata_json->>'hostId' AS host FROM data.workspaces")).rows[0].host, "legacy");
+    });
+    await withHostnameFixture(async (c, apply) => {
+      await c.query("INSERT INTO data.workspaces SELECT id,'{\"hostId\":\"legacy\"}'::jsonb FROM generate_series(1,100001) id");
+      await assert.rejects(apply(), /exceeds 100000 rows/u);
+      assert.equal((await c.query("SELECT count(*) FROM data.workspaces WHERE metadata_json ? 'hostId'")).rows[0].count, "100001");
+    });
+    await withHostnameFixture(async (c, apply, url) => {
+      const writer = new Client({ connectionString: url });
+      await writer.connect();
+      try {
+        await writer.query("BEGIN");
+        await writer.query("LOCK TABLE data.machine_run_routes IN ROW EXCLUSIVE MODE");
+        await assert.rejects(apply(), /lock timeout/u);
+        assert.equal((await c.query("SELECT host_id FROM data.agent_launches")).rows[0].host_id, "historical-computer");
+      } finally {
+        await writer.query("ROLLBACK");
+        await writer.end();
+      }
+    });
   });
 
   integration("0341 online indexes eliminate Seq Scans across launch intents, waiting instances, page agents, and coordinator stop queries", async () => {
@@ -477,7 +651,7 @@ describe("index and migration postgres", { concurrency: 2 }, () => {
       await client.query("VACUUM ANALYZE data.channels, data.messages, data.content_objects, data.content_refs, data.message_attention, data.message_annotations, data.app_connector_executions, data.runs, data.instances, data.run_agent_registrations, data.registration_access_changes, data.machine_daemon_commands");
 
       // Functional checks: outlineCandidates, page_conversations_v1, completeChanges, readRecentHarnessActions, textTaskWatermark.
-      const candidates = await new PostgresMessageRepository(db).outlineCandidates({ requestId: "req-out", spaceId: "sp-hot", channelId: "ch-outline", principal: { kind: "user", id: "u-owner" }, limit: 2 });
+      const candidates = await readChannelOutlineCandidates(db, { requestId: "req-out", spaceId: "sp-hot", channelId: "ch-outline", principal: { kind: "user", id: "u-owner" }, limit: 2 });
       assert.deepEqual(candidates.map((r) => r.messageId), ["m-prose-1", "m-prose-2"]);
 
       const convSpy = captureQuery(db, "page_conversations_v1");
@@ -555,311 +729,141 @@ describe("index and migration postgres", { concurrency: 2 }, () => {
     }
   });
 
-  integration("migration index drift guard, 0253 drop automations, and daemon open-work index plans", async () => {
-    const DROP_AUTOMATIONS_ID = "0253_contract_drop_automations";
-    const manifest = await loadMigrationManifest();
-    const targetMigration = manifest.find(({ id }) => id === DROP_AUTOMATIONS_ID);
-    assert.ok(targetMigration);
-    const isolated = await isolatedPostgres("index_drift", { migrate: false });
-    const { role } = isolated;
-    let client = isolated.client;
-    const isolatedDbName = isolated.url.pathname.slice(1);
-    const tplName = `drop_auto_tpl_${randomUUID().replaceAll("-", "")}`;
-    const admin = new Client({ connectionString });
-    await admin.connect();
-    let tplCreated = false;
-    let dropAutomationsCheck = null;
+  integration("0346 online indexes and stable now() lifecycle bounds eliminate Seq Scans and full-index expiry scans", async () => {
+    const f = await isolatedPostgres("p24_patrol_idx");
     try {
-      const readIndexes = async () => new Map((await client.query(`SELECT i.relname AS indexname, n.nspname || '.' || c.relname AS relation
-        FROM pg_index x JOIN pg_class c ON c.oid = x.indrelid JOIN pg_class i ON i.oid = x.indexrelid JOIN pg_namespace n ON n.oid = c.relnamespace
-        WHERE n.nspname IN ('control', 'data') AND c.relkind IN ('r', 'm', 'p') AND i.relkind IN ('i', 'I')`)).rows.map((r) => [r.indexname, r.relation]));
-      const lost = new Map();
-      let before = new Map();
-      for (const migration of manifest) {
-        if (migration.id === DROP_AUTOMATIONS_ID) {
-          // Snapshot the exact pre-0253 schema once during the forward pass
-          // instead of replaying migrations 0000..0252 from scratch.
-          await client.end();
-          await admin.query(`CREATE DATABASE ${tplName} TEMPLATE ${isolatedDbName}`);
-          tplCreated = true;
-          client = new Client({ connectionString: isolated.url.toString() });
-          await client.connect();
-          dropAutomationsCheck = (async () => {
-            const cloneAdmin = new Client({ connectionString });
-            await cloneAdmin.connect();
-            try {
-              const relations = async (c) => (await c.query(`SELECT to_regclass('data.automations') AS automations,
-                to_regclass('data.automation_occurrences') AS occurrences, to_regclass('data.automation_occurrence_runs') AS runs,
-                to_regprocedure('data.automation_occurrence_conversation_id(text)') AS conversation`)).rows[0];
-              for (const [shouldDrop, rows] of [
-                [false, [["paused", false, false], ["running", true, false]]],
-                [true, [["paused", false, false], ["detached", true, true]]],
-              ]) {
-                const cloneName = `drop_auto_${randomUUID().replaceAll("-", "")}`;
-                await cloneAdmin.query(`CREATE DATABASE ${cloneName} TEMPLATE ${tplName}`);
-                const cloneUrl = new URL(connectionString);
-                cloneUrl.pathname = `/${cloneName}`;
-                const cloneClient = new Client({ connectionString: cloneUrl.toString() });
-                await cloneClient.connect();
-                try {
-                  for (const [id, enabled, detached] of rows) {
-                    await cloneClient.query("INSERT INTO data.automations (automation_id,owner_user_id,channel_id,next_run_at,enabled,version,payload_json,page_id,detached_at,created_at,updated_at) VALUES ($1,'owner','channel',now(),$2,1,'{}','page',$3,now(),now())",
-                      [id, enabled, detached ? new Date() : null]);
-                    await cloneClient.query("INSERT INTO data.automation_occurrences (occurrence_id,automation_id,automation_version,owner_user_id,scheduled_for,status,attempts,next_attempt_at,control_id,created_at,updated_at,finished_at) VALUES ($1,$2,1,'owner',now(),'dispatched',1,now(),$1,now(),now(),now())", [`${id}:occurrence`, id]);
-                  }
-                  if (shouldDrop) {
-                    assert.equal(await applyMigration(cloneClient, targetMigration, "fixture", role), true);
-                    assert.deepEqual(await relations(cloneClient), { automations: null, occurrences: null, runs: null, conversation: null });
-                    assert.equal((await cloneClient.query("SELECT count(*)::int AS n FROM control.schema_migrations WHERE migration_id=$1", [DROP_AUTOMATIONS_ID])).rows[0].n, 1);
-                  } else {
-                    await assert.rejects(applyMigration(cloneClient, targetMigration, "fixture", role), (e) => e.code === "55006" && Boolean(e.message.match(/1 Automation\(s\) are still enabled/u)));
-                    assert.equal((await cloneClient.query("SELECT count(*)::int AS n FROM data.automations")).rows[0].n, 2);
-                    assert.ok(Object.values(await relations(cloneClient)).every(Boolean));
-                    assert.equal((await cloneClient.query("SELECT count(*)::int AS n FROM control.schema_migrations WHERE migration_id=$1", [DROP_AUTOMATIONS_ID])).rows[0].n, 0);
-                  }
-                } finally {
-                  await cloneClient.end();
-                  await cloneAdmin.query(`DROP DATABASE ${cloneName}`);
-                }
-              }
-            } finally {
-              await cloneAdmin.end();
-            }
-          })();
-        }
-        await applyMigration(client, migration, "fixture", role);
-        const after = await readIndexes();
-        for (const [name, relation] of before) {
-          if (after.has(name) || migration.source.match(new RegExp(`\\b${name}\\b`, "iu"))) continue;
-          if ((await client.query("SELECT to_regclass($1) IS NOT NULL AS present", [relation])).rows[0].present) lost.set(name, migration.id);
-        }
-        before = after;
-      }
-      assert.deepEqual(new Map([...lost].filter(([name]) => !before.has(name))), ACCEPTED_IMPLICIT_LOSSES);
+      // 1. page_revisions_space_created_idx for page_briefing_spans_v1.
+      const pageIds = Array.from({ length: 200 }, (_, i) => `page-${i + 1}`);
+      await f.client.query(`
+        INSERT INTO data.page_revisions (space_id, page_id, revision, body, authors_json, conversation_ids, kind, created_at)
+        SELECT 'sp-1', 'page-' || ((g % 200) + 1), (g / 200) + 1, '# Page ' || g || E'\n' || repeat('x', 500),
+          '[]'::jsonb, '{}'::text[], 'edit',
+          CASE WHEN g <= 10 THEN now() - (g || ' minutes')::interval ELSE now() - ((g % 45 + 3) || ' days')::interval END
+        FROM generate_series(1, 6000) g`);
+      await f.client.query("VACUUM ANALYZE data.page_revisions");
+      const nowIso = new Date().toISOString();
+      const dayAgoIso = new Date(Date.now() - 86_400_000).toISOString();
+      await checkPlans(f.client, `SELECT page_id, min(revision)::text AS first, max(revision)::text AS last, max(created_at) AS at
+        FROM data.page_revisions
+        WHERE space_id=$1 AND page_id=ANY($2::text[]) AND created_at >= $3 AND created_at < $4
+          AND created_at > now() - make_interval(days => $5)
+        GROUP BY page_id ORDER BY max(created_at) DESC, page_id LIMIT 50`,
+      ["sp-1", pageIds, dayAgoIso, nowIso, 366], {
+        name: "page_briefing_spans_v1",
+        noSeqScan: ["page_revisions"],
+        expectedIndexes: ["page_revisions_space_created_idx"],
+        maxBuffers: 60,
+      });
+      await checkPlans(f.client, `SELECT r.space_id, r.page_id, r.revision, r.based_on_revision, r.created_at, r.authors_json
+        FROM data.page_revisions r
+        WHERE r.space_id=$1 AND r.page_id = ANY($2::text[]) AND r.conversation_ids @> ARRAY[$3::text]
+          AND r.kind IN ('edit','accepted','restore')`,
+      ["sp-1", ["page-1"], "conv-1"], {
+        name: "page_message_edits_revs_no_regression",
+        noSeqScan: ["page_revisions"],
+        forbiddenIndexes: ["page_revisions_space_created_idx"],
+      });
 
-      // Daemon open-work queries avoid Seq Scans across 40k historical rows.
-      await client.query(`
-        INSERT INTO data.machine_run_routes (run_id,owner_user_id,machine_id,channel_id,execution_key,created_at,updated_at,terminal_at)
-        SELECT 'run-'||n,'owner-'||(n%20),'machine-'||(n%40),'channel-'||(n%300),'key-'||n,now(),now(), CASE WHEN n%500=0 THEN NULL ELSE now() END FROM generate_series(1,40000) n;
-        INSERT INTO data.agent_launches (launch_id,space_id,channel_id,trigger_id,launch_kind,owner_user_id,run_id,instance_id,execution_key,control_id,machine_id,state,spawn_payload_json,attempt,next_attempt_at,retryable,daemon_offline,version,created_at,updated_at)
-        SELECT 'launch-'||n,'space','channel-'||(n%300),'trigger-'||n,'message','owner-'||(n%20),'run-'||n,'instance-'||n,'key-'||n,'control-'||n,'machine-'||(n%40),CASE WHEN n%500=0 THEN 'queued' ELSE 'connected' END,'{}',0,now(),false,false,1,now(),now() FROM generate_series(1,40000) n;
-        ANALYZE data.machine_run_routes; ANALYZE data.agent_launches`);
-      const machine = ["owner-0", "machine-0"];
-      for (const [query, values] of [
-        ["SELECT DISTINCT channel_id FROM data.machine_run_routes WHERE owner_user_id=$1 AND machine_id=$2 AND terminal_at IS NULL AND (run_id=ANY($3::text[]) OR updated_at>$4) ORDER BY channel_id LIMIT 1001", [...machine, ["run-500"], new Date()]],
-        ["UPDATE data.machine_run_routes SET updated_at=$1 WHERE owner_user_id=$2 AND machine_id=$3 AND terminal_at IS NULL AND run_id=ANY($4::text[])", [new Date(), ...machine, ["run-500"]]],
-        ["SELECT run_id FROM data.machine_run_routes WHERE owner_user_id=$1 AND machine_id=$2 AND terminal_at IS NULL ORDER BY run_id LIMIT 101", machine],
-        ["SELECT DISTINCT channel_id FROM data.agent_launches WHERE owner_user_id=$1 AND machine_id=$2 AND state IN ('prepared','queued') LIMIT 100", machine],
+      // 2. page_briefings_reader_done_updated_idx for page_briefing_earlier_v3.
+      await f.client.query(`
+        INSERT INTO data.page_briefings (space_id, source_hash, state, reader_user_id, stretch_from, stretch_to, source_json, body_json, attempts, started_at, updated_at)
+        SELECT 'sp-1', lpad(to_hex(g), 64, '0'),
+          CASE WHEN g % 5 = 0 THEN 'failed' ELSE 'done' END,
+          CASE WHEN g % 3 = 0 THEN 'reader-1' ELSE 'reader-other' END,
+          now() - ((g + 1) || ' days')::interval,
+          now() - (g || ' days')::interval,
+          '{}'::jsonb,
+          CASE WHEN g % 5 = 0 THEN NULL ELSE '{}'::jsonb END,
+          1, now() - (g || ' hours')::interval, now() - (g || ' hours')::interval
+        FROM generate_series(1, 1500) g`);
+      await f.client.query("VACUUM ANALYZE data.page_briefings");
+      await checkPlans(f.client, `SELECT body_json,source_json,updated_at FROM data.page_briefings
+        WHERE space_id=$1 AND reader_user_id=$2 AND stretch_to - stretch_from = $4::timestamptz - $3::timestamptz
+          AND stretch_to <= $4::timestamptz AND state='done' AND source_hash<>$5
+        ORDER BY updated_at DESC LIMIT 1`,
+      ["sp-1", "reader-1", dayAgoIso, nowIso, "f".repeat(64)], {
+        name: "page_briefing_earlier_v3",
+        noSeqScan: ["page_briefings"],
+        expectedIndexes: ["page_briefings_reader_done_updated_idx"],
+        maxBuffers: 40,
+      });
+
+      // 3. app_gmail_notifications_pending_idx for gmail_route_pending_v1 & gmail_route_outbox_capacity_v1.
+      await f.client.query(`
+        INSERT INTO data.app_gmail_routes (route_id, space_id, connection_id, credential_version, connection_generation, created_by, mailbox_digest, token_digest, oauth_nonce_digest, encrypted_value_json, history_id, enabled)
+        VALUES ('route-hot', 'sp-1', 'conn-1', 1, 'gen-1', 'user-1', repeat('a', 64), repeat('b', 64), repeat('c', 64), '{}'::jsonb, '1', true),
+               ('route-cold', 'sp-1', 'conn-2', 1, 'gen-1', 'user-1', repeat('d', 64), repeat('e', 64), repeat('f', 64), '{}'::jsonb, '1', true);
+        INSERT INTO data.app_gmail_notifications (route_id, message_id, delivered_at, created_at)
+        SELECT CASE WHEN g <= 3900 THEN 'route-hot' ELSE 'route-cold' END,
+          'msg-' || lpad(g::text, 6, '0'),
+          CASE WHEN g <= 2 THEN NULL ELSE now() - (g || ' minutes')::interval END,
+          now() - (g || ' minutes')::interval
+        FROM generate_series(1, 4000) g`);
+      await f.client.query("VACUUM ANALYZE data.app_gmail_notifications");
+      await checkPlans(f.client, `SELECT message_id FROM data.app_gmail_notifications
+        WHERE route_id=$1 AND delivered_at IS NULL ORDER BY message_id LIMIT 50`,
+      ["route-hot"], {
+        name: "gmail_route_pending_v1",
+        noSeqScan: ["app_gmail_notifications"],
+        expectedIndexes: ["app_gmail_notifications_pending_idx"],
+        maxBuffers: 20,
+      });
+      await checkPlans(f.client, `SELECT count(*) AS count
+        FROM (SELECT 1 FROM data.app_gmail_notifications WHERE route_id=$1 AND delivered_at IS NULL LIMIT 201) n`,
+      ["route-hot"], {
+        name: "gmail_route_outbox_capacity_v1",
+        noSeqScan: ["app_gmail_notifications"],
+        expectedIndexes: ["app_gmail_notifications_pending_idx"],
+        maxBuffers: 20,
+      });
+
+      // 4. Lifecycle maintenance uses stable now() so partial expiry batches bound the index scan.
+      await f.client.query(`
+        INSERT INTO data.idempotency_keys (space_id, idempotency_key, command_kind, request_digest, result_json, created_at, expires_at)
+        SELECT 'sp-1', 'idem-' || g, 'message.append', repeat('1', 64), '{}'::jsonb,
+          now() - interval '2 days',
+          CASE WHEN g <= 5 THEN now() - (g || ' minutes')::interval ELSE now() + (g || ' minutes')::interval END
+        FROM generate_series(1, 5005) g;
+        INSERT INTO data.message_sequence_reservations (space_id, command_id, channel_id, sequence, state, created_at, updated_at, expires_at)
+        SELECT 'sp-1', 'cmd-' || g, 'ch-1', g, 'committed',
+          now() - interval '2 days', now() - interval '2 days',
+          CASE WHEN g <= 5 THEN now() - (g || ' minutes')::interval ELSE now() + (g || ' minutes')::interval END
+        FROM generate_series(1, 5005) g;
+        INSERT INTO data.agent_message_executions (binding_id, space_id, channel_id, run_id, instance_id, execution_id, revision, binding_digest, report_digest, source_message_id, source_entity_version, source_body_hash, source_sequence, source_count, state, started_at_millis, updated_at_millis, created_at, observed_at, expires_at)
+        SELECT 'bind-' || g, 'sp-1', 'ch-1', 'run-' || g, 'inst-' || g, 'exec-' || g, 1,
+          repeat('2', 64), repeat('3', 64), 'msg-' || g, 1, repeat('4', 64), g, 1, 'completed',
+          1000, 1000, now() - interval '2 days', now() - interval '2 days',
+          CASE WHEN g <= 5 THEN now() - (g || ' minutes')::interval ELSE now() + (g || ' minutes')::interval END
+        FROM generate_series(1, 5005) g`);
+      await f.client.query("VACUUM ANALYZE data.idempotency_keys, data.message_sequence_reservations, data.agent_message_executions");
+
+      for (const [name, table, orderBy, idx] of [
+        ["lifecycle_idempotency_partial", "data.idempotency_keys", "expires_at,space_id,idempotency_key", "idempotency_keys_expiry_idx"],
+        ["lifecycle_seq_res_partial", "data.message_sequence_reservations", "expires_at,space_id,command_id", "message_sequence_reservations_expiry_idx"],
+        ["lifecycle_msg_exec_partial", "data.agent_message_executions", "expires_at,binding_id", "agent_message_execution_expiry_idx"],
       ]) {
-        const plan = (await client.query(`EXPLAIN (FORMAT JSON) ${query}`, values)).rows[0]["QUERY PLAN"][0].Plan;
-        const walk = function* (n) { yield n; for (const c of n.Plans ?? []) yield* walk(c); };
-        assert.deepEqual([...walk(plan)].filter((n) => n["Node Type"] === "Seq Scan").map((n) => n["Relation Name"]), [], query);
+        const plan = await explainPlanNodes(f.client,
+          `SELECT ctid FROM ${table} WHERE expires_at<=now() ORDER BY ${orderBy} LIMIT $1`, [1000],
+          { generic: false, statementName: name, readOnly: true });
+        assert.ok(indexNames(plan).has(idx), `${name}: expected ${idx}`);
+        const idxNode = plan.nodes.find((n) => n["Index Name"] === idx);
+        assert.match(idxNode?.["Index Cond"] ?? "", /expires_at <= now\(\)/u, `${name}: expected Index Cond on expires_at <= now()`);
+        assert.ok(planBuffers(plan.root) <= 60, `${name}: buffers ${planBuffers(plan.root)} > 60`);
       }
-      assert.ok(dropAutomationsCheck);
-      await dropAutomationsCheck;
+
+      const report = await runLifecycleMaintenance(f.client, parseLifecycleOptions(["--batch-size=1000", "--max-rows=1000"]));
+      assert.equal(report.deletedExpiredIdempotencyRows, 5);
+      assert.equal(report.deletedExpiredSequenceReservationRows, 5);
+      assert.equal(report.deletedExpiredMessageExecutionRows, 5);
+      assert.equal(report.after.expiredIdempotencyRowsCapped, 0);
+      assert.equal(report.after.expiredSequenceReservationRowsCapped, 0);
+      assert.equal(report.after.expiredMessageExecutionRowsCapped, 0);
+      assert.equal((await f.client.query("SELECT count(*)::int AS n FROM data.idempotency_keys")).rows[0].n, 5000);
+      assert.equal((await f.client.query("SELECT count(*)::int AS n FROM data.message_sequence_reservations")).rows[0].n, 5000);
+      assert.equal((await f.client.query("SELECT count(*)::int AS n FROM data.agent_message_executions")).rows[0].n, 5000);
     } finally {
-      if (dropAutomationsCheck) await dropAutomationsCheck.catch(() => {});
-      if (tplCreated) await admin.query(`DROP DATABASE ${tplName}`).catch(() => {});
-      await admin.end().catch(() => {});
-      if (client !== isolated.client) await client.end().catch(() => {});
-      await isolated.close();
+      await f.close();
     }
-  });
-
-  integration("release expand migrations refuse empty ledger, wrong shard, and foreign indexes, and resume idempotently", async () => {
-    const fixtureRoot = await realpath(await mkdtemp(new URL("../node_modules/.release-migration-", import.meta.url)));
-    let isolated = null;
-    try {
-      await cp(new URL("../scripts", import.meta.url), join(fixtureRoot, "scripts"), { recursive: true });
-      await cp(new URL("../migrations", import.meta.url), join(fixtureRoot, "migrations"), { recursive: true });
-      const baseline = await loadMigrationManifest();
-      await writeFile(join(fixtureRoot, "migrations", `${baseline.length.toString().padStart(4, "0")}_expand_release_resume_fixture.sql`),
-        "-- xmatrix:online-indexes\nCREATE INDEX CONCURRENTLY release_resume_fixture_idx ON data.messages (sent_at);\n");
-      await writeFile(join(fixtureRoot, "migrations", `${(baseline.length + 1).toString().padStart(4, "0")}_expand_release_following_fixture.sql`),
-        "CREATE TABLE data.release_following_fixture (id TEXT PRIMARY KEY);\n");
-      const revision = "b".repeat(40);
-      const invokeOn = (targetUrl, targetRole, shard = "shard-0") => execute(process.execPath,
-        [join(fixtureRoot, "scripts", "migrate.mjs"), "apply", "--existing-expand-only", `--revision=${revision}`],
-        { timeout: 35_000, env: { ...process.env, DATABASE_URL: targetUrl.toString(), POSTGRES_RUNTIME_ROLE: targetRole, POSTGRES_SHARD_ID: shard } });
-
-      const empty = await isolatedPostgres("release_migration_empty", { migrate: false });
-      try {
-        await assert.rejects(invokeOn(empty.url, empty.role), /empty ledger/u);
-        assert.equal((await empty.client.query("SELECT to_regclass('control.schema_migrations') AS ledger")).rows[0].ledger, null);
-      } finally {
-        await empty.close();
-      }
-
-      isolated = await isolatedPostgres("release_migration");
-      const { client, role, url } = isolated;
-      const invoke = (shard = "shard-0") => invokeOn(url, role, shard);
-      const manifest = await loadMigrationManifest(join(fixtureRoot, "migrations"));
-      const last = manifest[baseline.length];
-      const [index] = last.onlineIndexes;
-      const indexName = `${index.schema}.${index.name}`;
-      await client.query("INSERT INTO control.postgres_shards (shard_id,state,capacity_class,created_at,updated_at) VALUES ('shard-0','active','fixture',now(),now())");
-      await client.query("INSERT INTO control.postgres_local_identity (singleton,shard_id,created_at) VALUES (true,'shard-0',now())");
-      await assert.rejects(invoke("shard-1"), /identity differs/u);
-      const [col] = (await client.query("SELECT column_name FROM information_schema.columns WHERE table_schema=$1 AND table_name=$2 ORDER BY ordinal_position LIMIT 1", [index.schema, index.table])).rows;
-      await client.query(`CREATE INDEX ${index.name} ON ${index.schema}.${index.table}(${col.column_name})`);
-      await assert.rejects(invoke(), /already owned/u);
-      assert.equal((await client.query("SELECT count(*)::int AS n FROM control.schema_migrations WHERE migration_id=$1", [last.id])).rows[0].n, 0);
-      await client.query(`DROP INDEX ${indexName}`);
-      const results = await Promise.all([invoke(), invoke()]);
-      assert.equal(results.flatMap(({ stdout }) => JSON.parse(stdout).applied).length, manifest.slice(baseline.length).length);
-      assert.deepEqual((await client.query("SELECT app_revision,checksum_sha256 FROM control.schema_migrations WHERE migration_id=$1", [last.id])).rows,
-        [{ app_revision: revision, checksum_sha256: last.checksumSha256 }]);
-      assert.ok((await client.query("SELECT to_regclass($1) AS index", [indexName])).rows[0].index);
-      assert.deepEqual(JSON.parse((await invoke()).stdout).applied, []);
-    } finally {
-      await isolated?.client?.query("ROLLBACK").catch(() => undefined);
-      await isolated?.close();
-      await rm(fixtureRoot, { recursive: true, force: true });
-    }
-  });
-
-  integration("legacy attachment backfill, optional hostname expansion, and legacy hostname contraction guards", async () => {
-    // 1. 0161 legacy attachment refs backfill.
-    const hash = (d) => d.repeat(64);
-    const att = (id, d, extra = {}) => ({ id, kind: "image", name: `${id}.png`, size: 120, version: 1, mimeType: "image/png", objectKey: `objects/${hash(d)}`, contentHash: hash(d), ...extra });
-    const mig0161 = await readFile(new URL("../migrations/0161_expand_backfill_legacy_attachment_refs.sql", import.meta.url), "utf8");
-    const schema0027 = await readFile(new URL("../migrations/0027_expand_message_attachment_refs.sql", import.meta.url), "utf8");
-    const fAtt = await isolatedPostgres("legacy_attachment_refs", { migrate: false, runtimeRole: false });
-    try {
-      await fAtt.client.query("CREATE SCHEMA data; CREATE TABLE data.messages (space_id text, channel_id text, message_id text, author_kind text, author_id text, sent_at timestamptz, deleted_at timestamptz, recalled_at timestamptz, attachments_json jsonb)");
-      await fAtt.client.query(schema0027.slice(0, schema0027.indexOf("CREATE INDEX")));
-      const ins = (id, author, list, extra = {}) => fAtt.client.query("INSERT INTO data.messages VALUES ('s','c',$1,$2,$3,'2026-08-01T00:00Z',$4,$5,$6::jsonb)",
-        [id, author[0], author[1], extra.deletedAt ?? null, extra.recalledAt ?? null, JSON.stringify(list)]);
-      await ins("user-message", ["user", "owner"], [att("a1", "1"), att("a2", "2", { width: 640, height: 480 })]);
-      await ins("agent-message", ["agent", "agent:owner:abc123"], [att("a3", "3")]);
-      await ins("app-message", ["app", "github"], [att("a4", "4")]);
-      await ins("refed-message", ["user", "owner"], [att("a5", "5")]);
-      await ins("broken-message", ["user", "owner"], [att("a6", "6", { objectKey: "elsewhere/x" }), att("a7", "7", { channelId: "another" }), att("a8", "8", { size: 0 })]);
-      await ins("deleted-message", ["user", "owner"], [att("a9", "9")], { deletedAt: "2026-08-02T00:00Z" });
-      await fAtt.client.query(`INSERT INTO data.message_attachment_refs VALUES ('s','a5','refed-message','c','kept','objects/${hash("5")}','${hash("5")}',999,'image/png','kept.png',NULL,3,'2026-08-01T00:00Z','2026-08-01T00:00Z')`);
-      for (let i = 0; i < 2; i++) { await fAtt.client.query("BEGIN"); await fAtt.client.query(mig0161); await fAtt.client.query("COMMIT"); }
-      const refs = (await fAtt.client.query("SELECT attachment_id, owner_user_id, encoded_bytes, presentation_residual_json AS residual, version, object_key FROM data.message_attachment_refs ORDER BY attachment_id")).rows;
-      assert.deepEqual(refs.map((r) => [r.attachment_id, r.owner_user_id, Number(r.encoded_bytes), r.residual, Number(r.version)]),
-        [["a1", "owner", 120, null, 1], ["a2", "owner", 120, { width: 640, height: 480 }, 1], ["a3", "owner", 120, null, 1], ["a4", null, 120, null, 1], ["a5", "kept", 999, null, 3]]);
-      assert.equal(refs[0].object_key, `objects/${hash("1")}`);
-      await fAtt.client.query("INSERT INTO data.messages SELECT 's','c','large-'||n,'user','owner','2026-08-01T00:00Z',NULL,NULL,jsonb_build_array(jsonb_build_object('id','x'||n)) FROM generate_series(1,100001) n");
-      await assertMigrationTooLarge(fAtt.client, mig0161, "SELECT count(*)::int AS n FROM data.messages WHERE message_id LIKE 'large-%'");
-    } finally {
-      await fAtt.client.query("ROLLBACK").catch(() => {});
-      await fAtt.close();
-    }
-
-    // 2. 0134 optional legacy hostname expansion & terminal report leases.
-    const fOpt = await isolatedPostgres("optional_hostname", { migrate: false, runtimeRole: false });
-    try {
-      await fOpt.client.query("CREATE SCHEMA data");
-      const optTables = ["agent_launches", "agent_reborn_intents", "machine_daemon_commands", "machine_daemons", "machine_run_routes"];
-      for (const table of optTables) {
-        await fOpt.client.query(`CREATE TABLE data.${table} (owner_user_id text NOT NULL,machine_id text NOT NULL,host_id text NOT NULL, UNIQUE(owner_user_id,machine_id,host_id)); INSERT INTO data.${table} VALUES ('owner','machine','observed-host')`);
-      }
-      await fOpt.client.query(await readFile(new URL("../migrations/0092_expand_machine_run_terminal_reports.sql", import.meta.url), "utf8"));
-      const mig0134 = await readFile(new URL("../migrations/0134_expand_optional_legacy_hostname.sql", import.meta.url), "utf8");
-      await fOpt.client.query(mig0134);
-      await fOpt.client.query(mig0134);
-      for (const table of optTables) {
-        await fOpt.client.query(`INSERT INTO data.${table} VALUES ('owner','without-hostname',NULL)`);
-        assert.equal((await fOpt.client.query(`SELECT host_id FROM data.${table} WHERE machine_id='machine'`)).rows[0].host_id, "observed-host");
-        await assert.rejects(fOpt.client.query(`INSERT INTO data.${table} VALUES ('owner',NULL,NULL)`), /not-null/u);
-      }
-      await fOpt.client.query("ALTER TABLE data.machine_run_terminal_reports ADD COLUMN hostname text");
-      const txDb = {
-        transaction: async (_ctx, cb) => {
-          await fOpt.client.query("BEGIN");
-          try {
-            const val = await cb({ query: async (q) => { const { rows } = await fOpt.client.query(q.text, q.values); assert.ok(rows.length <= q.maxRows, q.name); return rows; } });
-            await fOpt.client.query("COMMIT");
-            return val;
-          } catch (err) { await fOpt.client.query("ROLLBACK"); throw err; }
-        },
-      };
-      const termInput = { runId: "run", eventType: "machine_run_exited", ownerUserId: "owner", ownerEmail: "owner@example.test", machineId: "machine", hostId: "", channelId: "channel", connectionEpoch: 4, requestId: "first", payload: { executionKey: "execution" } };
-      await txDb.transaction({}, (tx) => recordMachineRunTerminalReport(tx, termInput));
-      await txDb.transaction({}, (tx) => recordMachineRunTerminalReport(tx, { ...termInput, requestId: "retry", payload: { executionKey: "other" } }));
-      assert.deepEqual((await fOpt.client.query("SELECT host_id,request_id,payload_json FROM data.machine_run_terminal_reports")).rows, [{ host_id: null, request_id: "first", payload_json: { executionKey: "execution" } }]);
-      const termRepo = new PostgresMachineRunTerminalReportRepository(txDb);
-      const [claimed] = await termRepo.claim("worker", "channel");
-      assert.deepEqual([claimed.hostId, claimed.machineId, claimed.connectionEpoch], ["", "machine", 4]);
-      await termRepo.settle({ report: { ...claimed, leaseOwner: "other" }, finalized: true });
-      assert.equal((await fOpt.client.query("SELECT state FROM data.machine_run_terminal_reports")).rows[0].state, "pending");
-      await termRepo.settle({ report: claimed, finalized: true });
-      assert.equal((await fOpt.client.query("SELECT state FROM data.machine_run_terminal_reports")).rows[0].state, "finalized");
-    } finally {
-      await fOpt.close();
-    }
-
-    // 3. 0137 legacy hostname contraction: idempotency, missing replacement column, oversized metadata, lock budget.
-    const mig0137 = await readFile(new URL("../migrations/0137_contract_retire_legacy_hostname.sql", import.meta.url), "utf8");
-    const obsTables = ["agent_launches", "agent_reborn_intents", "machine_daemon_commands", "machine_daemons", "machine_run_routes", "machine_run_snapshot_heads", "machine_run_terminal_reports", "registration_stop_intents"];
-    async function withHostnameFixture(body) {
-      const f = await isolatedPostgres("hostname_retirement", { migrate: false, runtimeRole: false });
-      try {
-        await f.client.query("CREATE SCHEMA data");
-        for (const table of obsTables) {
-          await f.client.query(`CREATE TABLE data.${table} (owner_user_id text NOT NULL, machine_id text NOT NULL, hostname text, host_id text, metadata_json jsonb NOT NULL DEFAULT '{}', channel_id text NOT NULL DEFAULT 'channel', connection_epoch bigint NOT NULL DEFAULT 7, execution_key text NOT NULL DEFAULT 'exact-execution');
-            INSERT INTO data.${table} (owner_user_id,machine_id,hostname,host_id) VALUES ('owner','machine:exact','current-observation','historical-computer')`);
-        }
-        await f.client.query(`ALTER TABLE data.machine_daemons ADD COLUMN host_name text; ALTER TABLE data.machine_run_terminal_reports ADD COLUMN host_name text;
-          ALTER TABLE data.machine_run_snapshot_heads ADD PRIMARY KEY (owner_user_id,machine_id,channel_id);
-          ALTER TABLE data.machine_run_snapshot_heads ADD UNIQUE (owner_user_id,machine_id,host_id,channel_id);
-          CREATE TABLE data.workspaces (id integer PRIMARY KEY,metadata_json jsonb NOT NULL);
-          CREATE TABLE data.runs (id integer PRIMARY KEY,metadata_json jsonb NOT NULL);
-          CREATE TABLE data.machines (machine_id text PRIMARY KEY,name text NOT NULL);
-          INSERT INTO data.machines VALUES ('machine:exact','Laptop');
-          CREATE TABLE data.secret_grant_audit (command_id text PRIMARY KEY,action text NOT NULL,machine_id text,host_id text,space_id text);
-          INSERT INTO data.secret_grant_audit VALUES ('space-read','space_read',NULL,'space:exact',NULL),('machine-read','read','machine:exact','historical-computer',NULL)`);
-        const apply = async () => {
-          await f.client.query("BEGIN");
-          try { await f.client.query(mig0137); await f.client.query("COMMIT"); }
-          catch (err) { await f.client.query("ROLLBACK"); throw err; }
-        };
-        await body(f.client, apply, f.url.toString());
-      } finally {
-        await f.close();
-      }
-    }
-    await withHostnameFixture(async (c, apply) => {
-      const legacy = { ownerUserId: "owner", machineId: "machine:exact", executionKey: "exact-execution", machineName: "Laptop", hostId: "old-id", hostName: "old-observation" };
-      await c.query("INSERT INTO data.workspaces VALUES (1,$1),(2,$2)", [legacy, { ...legacy, hostname: "preferred-observation" }]);
-      await c.query("INSERT INTO data.runs VALUES (1,$1),(2,$2)", [legacy, { ...legacy, hostname: null }]);
-      await c.query("UPDATE data.machine_daemons SET metadata_json=$1", [legacy]);
-      await apply();
-      await apply();
-      assert.deepEqual((await c.query("SELECT table_name,column_name FROM information_schema.columns WHERE table_schema='data' AND column_name IN ('host_id','host_name')")).rows, []);
-      const { hostId: _h, hostName: _hn, ...identity } = legacy;
-      assert.deepEqual((await c.query("SELECT metadata_json FROM data.workspaces ORDER BY id")).rows, [{ metadata_json: { ...identity, hostname: "old-observation" } }, { metadata_json: { ...identity, hostname: "preferred-observation" } }]);
-      assert.deepEqual((await c.query("SELECT metadata_json FROM data.runs ORDER BY id")).rows, [{ metadata_json: { ...identity, hostname: "old-observation" } }, { metadata_json: { ...identity, hostname: null } }]);
-      assert.deepEqual((await c.query("SELECT command_id,machine_id,space_id FROM data.secret_grant_audit ORDER BY command_id")).rows,
-        [{ command_id: "machine-read", machine_id: "machine:exact", space_id: null }, { command_id: "space-read", machine_id: null, space_id: "space:exact" }]);
-    });
-    await withHostnameFixture(async (c, apply) => {
-      await c.query("INSERT INTO data.workspaces VALUES (1,'{\"hostId\":\"legacy\"}')");
-      await c.query("ALTER TABLE data.machine_run_routes DROP COLUMN hostname");
-      await assert.rejects(apply(), /no replacement hostname column/u);
-      assert.equal((await c.query("SELECT metadata_json->>'hostId' AS host FROM data.workspaces")).rows[0].host, "legacy");
-    });
-    await withHostnameFixture(async (c, apply) => {
-      await c.query("INSERT INTO data.workspaces SELECT id,'{\"hostId\":\"legacy\"}'::jsonb FROM generate_series(1,100001) id");
-      await assert.rejects(apply(), /exceeds 100000 rows/u);
-      assert.equal((await c.query("SELECT count(*) FROM data.workspaces WHERE metadata_json ? 'hostId'")).rows[0].count, "100001");
-    });
-    await withHostnameFixture(async (c, apply, url) => {
-      const writer = new Client({ connectionString: url });
-      await writer.connect();
-      try {
-        await writer.query("BEGIN");
-        await writer.query("LOCK TABLE data.machine_run_routes IN ROW EXCLUSIVE MODE");
-        await assert.rejects(apply(), /lock timeout/u);
-        assert.equal((await c.query("SELECT host_id FROM data.agent_launches")).rows[0].host_id, "historical-computer");
-      } finally {
-        await writer.query("ROLLBACK");
-        await writer.end();
-      }
-    });
   });
 
   integration("isolated Postgres fixture lifecycle handles drain, leaked connection failure, and concurrent template clones", async () => {

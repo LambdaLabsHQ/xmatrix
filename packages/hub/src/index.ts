@@ -109,7 +109,8 @@ import { aiCreditLedger } from "./billing-credit-packs";
 import { createDefaultDocAiLedger } from "./doc-ai-ledger";
 import { createHubDocAiToolExecutor } from "./doc-ai-tools";
 import { registerDocAiRoutes } from "./index-routes-doc-ai";
-import { registerXMatrixAiToolExecutorFactory } from "./xmatrix-ai-flow";
+import { isXMatrixAiFlowEnabled, registerXMatrixAiToolExecutorFactory, runXMatrixAiInFlow } from "./xmatrix-ai-flow";
+import { registerXMatrixAiFlowRuntime } from "./xmatrix-ai-flow-runtime";
 import { registerSearchRerankRoutes } from "./index-routes-search-rerank";
 import { registerClientCompatibilityGate } from "./client-compatibility-gate";
 import { registerDirectReadCors } from "./direct-read-cors";
@@ -145,6 +146,10 @@ registerIndexRoutesGooglePlayBilling(app);
 registerIndexRoutesPush(app);
 registerIndexRoutesJev(app);
 registerXMatrixAiToolExecutorFactory(createHubDocAiToolExecutor);
+registerXMatrixAiFlowRuntime({
+  isEnabled: isXMatrixAiFlowEnabled,
+  runInFlow: runXMatrixAiInFlow,
+});
 registerDocAiRoutes(app, {
   createLedger: (env) => createDefaultDocAiLedger(env, aiCreditLedger),
 });

@@ -10,7 +10,6 @@ import {
 import type { Hono } from "hono";
 import { listAgentRegistrations } from "./agent-registrations";
 import { deterministicConversationId } from "./deterministic-id";
-import { createDocAiGateway } from "./doc-ai-gateway";
 import { listOwnerMachineDaemons, machineRepository } from "./machines";
 import { postgresMessageExists, withPostgresMessageRequestScope } from "./postgres-message-authority";
 import { productAgentSystemNoticeSenderSnapshot } from "./product-agent-mention-authority-adapter";
@@ -19,7 +18,7 @@ import { hubRouter, PRIVATE_NO_STORE as NO_STORE, readJsonObjectOrNull } from ".
 import { channelSpaceId, createChannel, getSpace, personalSpaceId } from "./spaces";
 import type { Env } from "./types";
 import { readLocalePreference } from "./user-preference-postgres-authority";
-import { runXMatrixAiInFlow } from "./xmatrix-ai-flow";
+import { isRegisteredXMatrixAiEnabled, runRegisteredXMatrixAiInFlow } from "./xmatrix-ai-flow-runtime";
 import { XMATRIX_SYSTEM_AVATAR_URL, XMATRIX_SYSTEM_LABEL } from "./xmatrix-system-identity";
 
 const WELCOME: Record<OnboardingLocale, {
@@ -97,12 +96,12 @@ export async function guideAgentlessMessage(
   deps: {
     resolveSpaceId?: typeof channelSpaceId;
     listHandles?: typeof enabledAgentHandles;
-    runAi?: typeof runXMatrixAiInFlow;
+    runAi?: typeof runRegisteredXMatrixAiInFlow;
     readLocale?: typeof readLocalePreference;
     appendStep?: typeof appendOnboardingStep;
   } = {},
 ): Promise<boolean> {
-  if (!input.summon && input.allowStaticFallback === false && !deps.runAi && !createDocAiGateway(env).enabled) {
+  if (!input.summon && input.allowStaticFallback === false && !deps.runAi && !isRegisteredXMatrixAiEnabled(env)) {
     return false;
   }
   const spaceId = await (deps.resolveSpaceId ?? channelSpaceId)(env, input.channelId);
@@ -110,7 +109,7 @@ export async function guideAgentlessMessage(
   // An explicit BYO agent summon (e.g. `@codex read pricing page`) that failed with
   // `registration_not_found` must never invoke commercial AI or reserve AI Credits.
   if (!input.summon) {
-    const aiResult = await (deps.runAi ?? runXMatrixAiInFlow)({
+    const aiResult = await (deps.runAi ?? runRegisteredXMatrixAiInFlow)({
       env,
       channelId: input.channelId,
       messageId: input.messageId,

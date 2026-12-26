@@ -2,10 +2,10 @@ import { enqueueQuestionnaireAnswer, type QuestionnaireAnswerRoute, type Questio
 import { writeWithCommitCheck } from "./transaction-recovery.js";
 import type { QueryResultRow } from "pg";
 import {
-  CHANNEL_DOCUMENT_COMMENT_NAMESPACE, CHANNEL_ACTIVITY_MESSAGE_KIND, CHANNEL_MEDIA_OWNER_KIND,
-  CHANNEL_MEDIA_SCHEME, CHANNEL_QUIET_MESSAGE_KIND, channelMediaRefId, parseChannelMedia,
+  CHANNEL_DOCUMENT_COMMENT_NAMESPACE, CHANNEL_MEDIA_OWNER_KIND,
+  CHANNEL_MEDIA_SCHEME, channelMediaRefId, parseChannelMedia,
   isValidMessagePosition, channelVisibilityScope, isReservedAnnotationNamespace,
-  QUESTIONNAIRE_STATE_ANNOTATION_NAMESPACE, questionnaireStateOf, sha256Hex, SYSTEM_ANNOTATION_AUTHOR,
+  QUESTIONNAIRE_STATE_ANNOTATION_NAMESPACE, questionnaireStateOf, SYSTEM_ANNOTATION_AUTHOR,
   type ChannelMemberPresence, type QuestionnaireState,
 } from "@xmatrix/protocol";
 import {
@@ -15,8 +15,10 @@ import {
   planSenderSnapshotRepairs, projectInlineMediaSizesJson, validateAttachmentAuthorityRow,
   validateSearchCandidatesInput, verifyLockedSenderRepairCandidatesJson,
 } from "#mbt/page_message_control";
-import { ActiveInstanceLimitError, loadChannelInstanceRecords, readChannelInstances, type AgentInstanceRecord } from "./channel-agent-presence.js";
-import { PostgresChannelSpaceDirectory } from "./placement.js";
+import { readChannelInstances, type AgentInstanceRecord } from "./channel-agent-presence.js";
+import { readChannelOutlineCandidates } from "./message-outline-candidates.js";
+import { readMessagePageEditTargets } from "./message-page-edit-targets.js";
+import { patchSystemMessageAnnotation, type PatchSystemMessageAnnotationInput } from "./message-system-annotation.js";
 import { mirrorLegacyDocumentCommentInTx, syncBlockAttachmentsInTx } from "./document-comment-control.js";
 import { serializeFreshInkCursorRow, upsertDeliveryCursorWithFreshInk, validateFreshInkAckInput } from "./fresh-ink-cursor.js";
 import type { DatabaseTransaction } from "./contracts.js";
@@ -41,7 +43,7 @@ import {
   maybeSyncMessageSummonDispatchesOnEditInTx,
 } from "./message-summon-dispatches.js";
 import {
-  IDEMPOTENCY_TTL_MS, MAX_HISTORY_PAGE, MAX_OUTLINE_CANDIDATE_SCAN, MAX_SEARCH_CANDIDATE_PAGE,
+  IDEMPOTENCY_TTL_MS, MAX_HISTORY_PAGE, MAX_SEARCH_CANDIDATE_PAGE,
   MESSAGE_MUTATION_ACCESS, activeMessagePlacement, applyMessageEditRowUpdate, applyMessageRestoreRowUpdate,
   applyMessageTombstoneRowUpdate, assertRecallUndoAuthor, attachmentNamesOf, bounded, channelRequest,
   digest, finalizeMutation, iso, liveChannelAudience, liveRecipientUserIds, messageCapabilityError,
@@ -551,40 +553,8 @@ export class PostgresMessageRepository extends PostgresMessageMutationRepository
     return this.patchSystemAnnotation({ ...input, transform: () => input.payload });
   }
 
-  async patchSystemAnnotation(input: { requestId: string; spaceId: string; channelId: string; messageId: string;
-    namespace: string; annotationId: string; requestDigest?: string;
-    transform: (previousPayload: Record<string, unknown> | undefined) => Record<string, unknown> | null }): Promise<Record<string, unknown> | null> {
-    const { requestId, spaceId, channelId } = channelRequest(input);
-    const messageId = bounded(input.messageId, "messageId"), namespace = bounded(input.namespace, "namespace", 160);
-    if (!isReservedAnnotationNamespace(namespace)) throw new MessageAuthorityError("invalid_command", 400, "A system annotation needs a reserved namespace");
-    const annotationId = bounded(input.annotationId, "annotationId");
-    const explicitDigest = input.requestDigest ? digest(input.requestDigest, "requestDigest") : undefined;
-    const principal = { kind: "system" as const, id: "xmatrix" };
-    return this.retryInSpace(requestId, "message.system-annotation", spaceId, async (transaction) => {
-      const [candidate] = await transaction.query<MutableMessageRow>({ name: "message_system_annotation_candidate_v1",
-        text: `SELECT m.* FROM data.messages m WHERE m.space_id = $1 AND m.channel_id = $2
-          AND m.message_id = $3 AND m.deleted_at IS NULL AND m.recalled_at IS NULL LIMIT 1 FOR UPDATE`,
-        values: [spaceId, channelId, messageId], maxRows: 1 });
-      if (!candidate) return null;
-      const collection = structuredClone(candidate.annotations_json) as Record<string, unknown>[];
-      const index = collection.findIndex((entry) => entry.id === annotationId);
-      const previous = index >= 0 ? collection[index] : undefined;
-      const previousPayload = previous?.payload && typeof previous.payload === "object" && !Array.isArray(previous.payload)
-        ? previous.payload as Record<string, unknown> : undefined;
-      const nextPayload = input.transform(previousPayload);
-      if (!nextPayload || (previous && JSON.stringify(previous.payload) === JSON.stringify(nextPayload))) return null;
-      const requestDigest = explicitDigest ?? await sha256Hex(JSON.stringify([namespace, messageId, nextPayload]));
-      const now = new Date().toISOString(), expectedVersion = Number(candidate.entity_version), entityVersion = expectedVersion + 1;
-      const annotation = await putMessageAnnotation(transaction, "message_system_annotation_upsert_v2", {
-        spaceId, channelId, messageId, annotationId, namespace, collection, index, authorUserId: SYSTEM_ANNOTATION_AUTHOR, authorLabel: "xMatrix", payload: nextPayload, now });
-      await writeMessageCollection(transaction, "message_system_annotation_collection_update_v1", {
-        spaceId, channelId, messageId, column: "annotations_json", invocationInputVersion: null, collection, entityVersion, expectedVersion, now });
-      await finalizeMutation(transaction, {
-        spaceId, channelId, messageId, requestDigest, entityVersion,
-        commandId: `system-annotation:${annotationId}:${entityVersion}`.slice(0, 200),
-        commandKind: "message-system-annotation", mutationKind: "annotation", mutation: annotation, principal, result: annotation, now });
-      return annotation;
-    });
+  async patchSystemAnnotation(input: PatchSystemMessageAnnotationInput): Promise<Record<string, unknown> | null> {
+    return patchSystemMessageAnnotation(this.database, input, this.ownsRequestSession);
   }
 
   async repairSenderSnapshots(input: PostgresSenderSnapshotRepair): Promise<Record<string, unknown>> {
@@ -914,33 +884,7 @@ export class PostgresMessageRepository extends PostgresMessageMutationRepository
 
   /** Resolve the linked Channels first. A Page's Space need not own every source Channel. */
   async pageEditTargets(requestId: string, channelIds: readonly string[]) {
-    const routes = await new PostgresChannelSpaceDirectory(this.database).resolveMany(
-      { requestId, operation: "channel.resolve-space.page-edit" }, channelIds);
-    const groups = new Map<string, string[]>();
-    for (const { spaceId, channelId } of routes.values()) {
-      const ids = groups.get(spaceId) ?? [];
-      ids.push(channelId);
-      groups.set(spaceId, ids);
-    }
-    const targets = new Map<string, ChannelLiveAudience & { instanceRecords: AgentInstanceRecord[] }>();
-    await Promise.all([...groups].map(([spaceId, ids]) =>
-      this.inSpaceSingleReadStatements(requestId, "message.page-edit-targets", spaceId, async (tx) => {
-        // A combined window can exceed the live Instance bound even if each Channel fits.
-        const windows = await loadChannelInstanceRecords(tx, spaceId, ids).catch((error) => {
-          if (ids.length > 1 && error instanceof ActiveInstanceLimitError) return undefined;
-          throw error;
-        });
-        for (const id of ids) {
-          const records = windows ?? await loadChannelInstanceRecords(tx, spaceId, [id]).catch(() => undefined);
-          const instanceRecords = records?.get(id);
-          if (!instanceRecords) continue;
-          const audience = await liveChannelAudience(tx, spaceId, id).catch(() => undefined);
-          // Resting wakes still need reader evidence when live owners are unavailable.
-          const recipientUserIds = audience?.recipientUserIds ?? await liveRecipientUserIds(tx, spaceId, id).catch(() => undefined);
-          if (recipientUserIds) targets.set(id, { recipientUserIds, instanceRecords, instanceOwnerUserIds: audience?.instanceOwnerUserIds ?? [] });
-        }
-      }).catch(() => undefined)));
-    return targets;
+    return readMessagePageEditTargets(this.database, requestId, channelIds, this.ownsRequestSession);
   }
 
   async searchCandidates(input: MessageSearchCandidatesInput): Promise<MessageSearchCandidate[]> {
@@ -1071,45 +1015,6 @@ export class PostgresMessageRepository extends PostgresMessageMutationRepository
   }
 
   async outlineCandidates(input: MessageOutlineCandidatesInput): Promise<MessageOutlineCandidate[]> {
-    if (this.ownsRequestSession) return this.outlineCandidatesInSession(input);
-    const session = this.database.openSession();
-    try { return await new PostgresMessageRepository(session, true).outlineCandidatesInSession(input); }
-    finally { await session.close(); }
-  }
-
-  private async outlineCandidatesInSession(input: MessageOutlineCandidatesInput): Promise<MessageOutlineCandidate[]> {
-    const { requestId, spaceId, channelId, principal } = messageScope(input);
-    const limit = Math.min(input.limit ?? MAX_OUTLINE_CANDIDATE_SCAN, MAX_OUTLINE_CANDIDATE_SCAN);
-    if (!Number.isSafeInteger(limit) || limit < 1) throw new MessageAuthorityError("invalid_request", 400, "Outline limit is invalid");
-    const placement = input.resolvedPlacement ? activeMessagePlacement(spaceId, input.resolvedPlacement) : await this.placement(requestId, "message.outline", spaceId);
-    const effPos = `(COALESCE(position, lpad(timeline_sequence::text, 19, '0')) COLLATE "C")`;
-    const rows = await this.database.transaction({ requestId, operation: "message.outline", statement: "single_read",
-      placement: { spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch } }, (tx) => tx.query<QueryResultRow>({
-        name: "message_outline_candidates_v2",
-        text: `WITH outline_input AS (
-            SELECT $1::text AS space_id, $2::text AS channel_id, $3::text AS principal_kind, $4::text AS principal_id
-          ), ${channelCapabilityCte({ capability: "message_content_read", inputCte: "outline_input" })},
-          outline_meta AS MATERIALIZED (
-            SELECT COALESCE(granted.authorized, FALSE) AS outline_authorized FROM (SELECT 1) one LEFT JOIN authorized_channel granted ON TRUE
-          ),
-          outline_rows AS MATERIALIZED (
-            SELECT message_id, timeline_sequence, position, author_kind, message_kind, payload_bundle_base64, legacy_body
-            FROM data.messages WHERE EXISTS (SELECT 1 FROM authorized_channel) AND space_id = $1 AND channel_id = $2
-              AND deleted_at IS NULL AND recalled_at IS NULL AND author_kind <> 'system'
-              AND message_kind NOT IN ('${CHANNEL_ACTIVITY_MESSAGE_KIND}', '${CHANNEL_QUIET_MESSAGE_KIND}', 'event')
-            ORDER BY ${effPos} ASC, (message_id COLLATE "C") ASC LIMIT $5
-          )
-          SELECT meta.outline_authorized, r.message_id, r.timeline_sequence, r.position, r.author_kind, r.message_kind, r.payload_bundle_base64, r.legacy_body
-          FROM outline_meta meta LEFT JOIN outline_rows r ON meta.outline_authorized
-          ORDER BY (COALESCE(r.position, lpad(r.timeline_sequence::text, 19, '0')) COLLATE "C") ASC, (r.message_id COLLATE "C") ASC`,
-        values: [spaceId, channelId, principal.kind, principal.id, limit], maxRows: limit + 1 }));
-    requireAuthorizedChannel(rows[0]?.outline_authorized, messageCapabilityError);
-    return rows.flatMap((r) => r.message_id == null ? [] : [{
-      messageId: String(r.message_id), timelineSequence: Number(r.timeline_sequence),
-      position: typeof r.position === "string" && r.position.length > 0 ? r.position : null,
-      authorKind: String(r.author_kind), messageKind: String(r.message_kind),
-      payloadBundleBase64: typeof r.payload_bundle_base64 === "string" ? r.payload_bundle_base64 : null,
-      legacyBody: typeof r.legacy_body === "string" ? r.legacy_body : null,
-    }]);
+    return readChannelOutlineCandidates(this.database, input, this.ownsRequestSession);
   }
 }

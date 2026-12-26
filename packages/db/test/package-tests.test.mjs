@@ -59,10 +59,11 @@ test("DB_PARALLEL_FILE_WEIGHTS matches current parallel PostgreSQL files and pac
     assert.ok(parallelBasenames.has(name), `stale DB_PARALLEL_FILE_WEIGHTS entry not in parallel suite: ${name}`);
     assert.ok(Number.isFinite(weight) && weight > 0, `weight must be positive for ${name}`);
   }
-  const weightedCount = [...parallelBasenames].filter((name) => Object.hasOwn(DB_PARALLEL_FILE_WEIGHTS, name)).length;
-  assert.ok(
-    weightedCount >= parallelBasenames.size - 4,
-    `too many unweighted parallel PostgreSQL tests (${parallelBasenames.size - weightedCount}); update DB_PARALLEL_FILE_WEIGHTS`,
+  const unweighted = [...parallelBasenames].filter((name) => !Object.hasOwn(DB_PARALLEL_FILE_WEIGHTS, name));
+  assert.deepEqual(
+    unweighted,
+    [],
+    `every parallel PostgreSQL test must have an entry in DB_PARALLEL_FILE_WEIGHTS; missing: ${unweighted.join(", ")}`,
   );
   const buckets = packPostgresParallelLanes(plan.parallel, 5);
   assert.equal(buckets.length, 5);
