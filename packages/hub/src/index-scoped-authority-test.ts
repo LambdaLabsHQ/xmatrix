@@ -29,6 +29,7 @@ const OVERRIDABLE_TEST_ENV_KEYS = new Set<string>([
   "GITHUB_APP_ID",
   "GITHUB_APP_PRIVATE_KEY",
   "GITHUB_WEBHOOK_SECRET",
+  "XMATRIX_SECRET_CATALOG_KEY",
 ]);
 
 let testEnvOverrides: Record<string, string | undefined> | null = null;
