@@ -25,7 +25,7 @@ import {
   hubSuiteIncludesCampaign,
   listHubSuiteFiles,
 } from "./hub-suite-inventory.mjs";
-import { prebundleHubTestWorkers } from "./support/prebundle-worker.mjs";
+import { prebundleHubTestWorkers, prebundleWorkerdTestWorker } from "./support/prebundle-worker.mjs";
 import {
   createNodeSuiteTelemetry,
   parseShard,
@@ -34,6 +34,7 @@ import {
 } from "../../../scripts/test-telemetry/node-suite.mjs";
 import { dedicatedMachine } from "../../../scripts/ci-machine.mjs";
 import { partitionCachedTests } from "../../../scripts/test-content-cache.mjs";
+import { templateCloneLockKey } from "../../db/test/template-clone-lock.mjs";
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
 const hubDir = path.resolve(testDir, "..");
@@ -241,10 +242,13 @@ const needsInprocPrebundle = process.env.XMATRIX_HUB_PREBUNDLE !== "0"
   && filesToRun.some((file) => HUB_IN_PROCESS_HTTP_E2E_FILES.has(file));
 const needsSourcePretranspile = process.env.XMATRIX_HUB_PREBUNDLE !== "0"
   && !process.env.XMATRIX_HUB_PRETRANSPILED_SRC;
-const prebundle = needsWorkerdPrebundle || needsInprocPrebundle || needsSourcePretranspile
+// Build fast esbuild artifacts (source pretranspile + inproc worker) upfront
+// (~1.2s) and overlap Wrangler Workerd bundling (~4-5s) with Wave 1 of
+// non-Workerd suites inside `runAdaptivePool`.
+const prebundle = needsInprocPrebundle || needsSourcePretranspile
   ? await prebundleHubTestWorkers({
       hubDir,
-      includeWorkerd: needsWorkerdPrebundle,
+      includeWorkerd: false,
       includeInproc: needsInprocPrebundle,
     })
   : null;
@@ -401,6 +405,15 @@ function scanHubTestSafety(absolutePath, visiting = new Set()) {
 
 function classifyHubTestFile(relativeFile) {
   if (process.env.XMATRIX_HUB_TEST_ISOLATION === "process") return "runtime-isolated";
+  if (
+    relativeFile === "test/connector-dingtalk-crossdb.test.mjs"
+    && !process.env.XMATRIX_DINGTALK_CROSSDB_SERVERS?.trim()
+  ) {
+    // Runs only `test.skip` unless cross-cluster servers are provided (verified
+    // in `hub (packages)` via `test-dingtalk-crossdb.mjs`). Avoid booting an
+    // isolated Node process + bash orphan cleanup just to skip one test.
+    return "pure";
+  }
   const absolutePath = path.join(hubDir, relativeFile);
   if (relativeFile.endsWith(".e2e.mjs")) {
     if (HUB_IN_PROCESS_HTTP_E2E_FILES.has(relativeFile)) return "in-process-e2e";
@@ -471,6 +484,7 @@ function buildHubPoolTasks(files, workerFloor, history) {
         kind: "isolated",
         label: file,
         files: [file],
+        requiresWorkerd: file.endsWith(".e2e.mjs") && !HUB_IN_PROCESS_HTTP_E2E_FILES.has(file),
         estimatedMs: knownDuration(file, 20_000),
       });
     }
@@ -504,6 +518,7 @@ function buildHubPoolTasks(files, workerFloor, history) {
         kind: "e2e-shared",
         label: `e2e-shared#${index + 1} (${bin.files.length} files)`,
         files: bin.files,
+        requiresWorkerd: true,
         // Account for Workerd boot + post-batch cleanup under 6-worker
         // contention so split e2e-shared batches start early instead of tailing
         // alone at workers=1.
@@ -515,8 +530,8 @@ function buildHubPoolTasks(files, workerFloor, history) {
   if (pgBatched.length > 0) {
     // Balance PG batch count against cold Node+ESM+PG-pool boot cost (~8-10s
     // per worker on 4-vCPU runners): keep light subsets in 2 lanes and full
-    // runs in 4 lanes (+ pg-error-batch) so we avoid redundant cold boots while
-    // keeping every PG batch shorter than the 30s http-inproc/e2e-shared lanes.
+    // runs in 4 balanced lanes (+ pg-error-batch) so PG batches stay shorter
+    // than Wave-1 http-inproc/e2e-shared lanes and never crowd Wave 1.
     const totalPgWeightMs = pgBatched.reduce((sum, file) => sum + knownDuration(file, 1_800), 0);
     const maxPgBatches = totalPgWeightMs <= 20_000 ? 2 : 4;
     const batchCount = Math.max(1, Math.min(pgBatched.length, maxPgBatches));
@@ -524,6 +539,7 @@ function buildHubPoolTasks(files, workerFloor, history) {
     bins.forEach((bin, index) => {
       pgBatches.push({
         kind: "pg-batch",
+        pgLaneIndex: index,
         label: `pg-batch#${index + 1} (${bin.files.length} files)`,
         files: bin.files,
         // Account for Node + pretranspiled Hub/DB/Protocol ESM import + PG pool boot
@@ -536,6 +552,7 @@ function buildHubPoolTasks(files, workerFloor, history) {
   if (pgErrorBatched.length > 0) {
     pgBatches.push({
       kind: "pg-batch",
+      pgLaneIndex: pgBatches.length,
       label: `pg-error-batch (${pgErrorBatched.length} files)`,
       files: pgErrorBatched,
       // Match `pg-batch` boot cost (Node + pretranspiled ESM graph + PG pool)
@@ -632,29 +649,96 @@ function buildHubPoolTasks(files, workerFloor, history) {
   };
 }
 
+const POSTGRES_IDENTIFIER = /^[a-z_][a-z0-9_]{0,62}$/u;
+
+/**
+ * Clone one dedicated clean template database per extra `pg-batch` lane during
+ * Wave 1 so concurrent Wave-2 `pg-batch` lanes never serialize behind a single
+ * global `pg_advisory_lock` in `isolatedPostgres()`.
+ */
+function preparePerLanePgTemplates(pgBatchCount) {
+  const baseUrl = process.env.XMATRIX_TEST_POSTGRES_URL?.trim() || "";
+  const baseTemplate = process.env.XMATRIX_TEST_POSTGRES_CLEAN_TEMPLATE?.trim() || "";
+  if (pgBatchCount <= 1 || !baseUrl || !baseTemplate || !POSTGRES_IDENTIFIER.test(baseTemplate)) {
+    return { templateForLane: () => Promise.resolve(baseTemplate), done: Promise.resolve() };
+  }
+  const laneResolvers = new Map();
+  const lanePromises = new Map();
+  lanePromises.set(0, Promise.resolve(baseTemplate));
+  for (let lane = 1; lane < pgBatchCount; lane += 1) {
+    let resolveLane;
+    lanePromises.set(lane, new Promise((resolve) => { resolveLane = resolve; }));
+    laneResolvers.set(lane, resolveLane);
+  }
+  const done = (async () => {
+    let admin = null;
+    try {
+      const { Client } = await import("pg");
+      admin = new Client({ connectionString: baseUrl });
+      await admin.connect();
+      const lockKey = templateCloneLockKey(baseTemplate);
+      const pidTag = process.pid.toString(36);
+      const prefix = baseTemplate.slice(0, 44);
+      for (let lane = 1; lane < pgBatchCount; lane += 1) {
+        const laneTemplate = `${prefix}_h${lane}_${pidTag}`;
+        let resolved = baseTemplate;
+        if (POSTGRES_IDENTIFIER.test(laneTemplate)) {
+          await admin.query("SELECT pg_advisory_lock($1)", [lockKey]);
+          try {
+            await admin.query(`CREATE DATABASE ${laneTemplate} TEMPLATE ${baseTemplate}`);
+            resolved = laneTemplate;
+          } catch {
+            resolved = baseTemplate;
+          } finally {
+            await admin.query("SELECT pg_advisory_unlock($1)", [lockKey]).catch(() => undefined);
+          }
+        }
+        laneResolvers.get(lane)?.(resolved);
+      }
+    } catch {
+      for (const resolveLane of laneResolvers.values()) resolveLane(baseTemplate);
+    } finally {
+      for (const resolveLane of laneResolvers.values()) resolveLane(baseTemplate);
+      await admin?.end().catch(() => undefined);
+    }
+  })();
+  return {
+    templateForLane: (lane) => lanePromises.get(lane) ?? Promise.resolve(baseTemplate),
+    done,
+  };
+}
+
+let workerdPrebundle = null;
+let workerdReady = true;
+let pgTemplates = { templateForLane: () => Promise.resolve(""), done: Promise.resolve() };
+
 // One file per short-lived runner process for stateful/Workerd/e2e files so
 // completed Workerd fixtures can never accumulate, and its orphans are
 // reclaimed as soon as it ends. Strictly pure unit files share a worker,
 // HTTP-only E2Es run in-process against the real Hono app + real PostgreSQL,
-// and non-Workerd mock/global-mutating unit files run in process-isolated
-// Node batches without per-file bash orphan cleanup.
+// and non-Workerd mock/global-mutating unit files run sequentially in one
+// dedicated isolated worker process without spawning extra nested children.
 async function runTask(task, batchId, currentWorkers) {
   const startedAt = process.hrtime.bigint();
   const needsCleanup = task.kind === "isolated" || task.kind === "e2e-shared";
+  let pgLaneTemplateEnv = {};
+  if (task.kind === "pg-batch" && typeof task.pgLaneIndex === "number") {
+    const laneTemplate = await pgTemplates.templateForLane(task.pgLaneIndex);
+    if (laneTemplate) pgLaneTemplateEnv = { XMATRIX_TEST_POSTGRES_CLEAN_TEMPLATE: laneTemplate };
+  }
+  const workerdEnv = task.requiresWorkerd && workerdPrebundle ? workerdPrebundle.env : {};
   const batchEnvironment = task.kind === "e2e-shared"
-    ? { ...prebundleEnv, XMATRIX_HUB_SHARED_E2E_WORKER: "1", XMATRIX_ACTIONS_CLEANUP_BATCH: batchId }
+    ? { ...prebundleEnv, ...workerdEnv, XMATRIX_HUB_SHARED_E2E_WORKER: "1", XMATRIX_ACTIONS_CLEANUP_BATCH: batchId }
     : task.kind === "in-process-e2e"
       ? { ...prebundleEnv, XMATRIX_HUB_IN_PROCESS_HTTP_E2E: "1" }
       : task.kind === "isolated"
-        ? { ...prebundleEnv, XMATRIX_ACTIONS_CLEANUP_BATCH: batchId }
-        : prebundleEnv;
-  const result = task.kind === "pure-batch" || task.kind === "pg-batch"
+        ? { ...prebundleEnv, ...workerdEnv, XMATRIX_ACTIONS_CLEANUP_BATCH: batchId }
+        : { ...prebundleEnv, ...pgLaneTemplateEnv };
+  const result = task.kind === "pure-batch" || task.kind === "pg-batch" || task.kind === "process-batch"
     ? await telemetry.runLaneAsync(task.label, 1, task.files, { isolation: "none", env: batchEnvironment })
     : task.kind === "e2e-shared" || task.kind === "in-process-e2e"
       ? await telemetry.runLaneAsync(task.label, 1, task.files, { isolation: "none", env: batchEnvironment })
-      : task.kind === "process-batch"
-        ? await telemetry.runLaneAsync(task.label, 1, task.files, { env: batchEnvironment })
-        : await telemetry.runLaneAsync(task.files[0], 1, task.files, { env: batchEnvironment });
+      : await telemetry.runLaneAsync(task.files[0], 1, task.files, { env: batchEnvironment });
   const seconds = Number(process.hrtime.bigint() - startedAt) / 1e9;
   const outcome = result.error ? "spawn error" : result.status === 0 ? "passed" : `exit ${result.status ?? result.signal}`;
   console.log(`[hub-tests] ${task.label}: ${outcome} in ${seconds.toFixed(1)}s (workers=${currentWorkers()})`);
@@ -723,6 +807,16 @@ const acquireSlot = hostSlotsEnabled
 // the pool.
 const hostPressureGated = !resourcePlan.dedicated;
 if (!hostPressureGated) console.log("[hub-tests] host CPU-pressure admission gate: off (machine of its own)");
+const hasWorkerdTasks = poolPlan.tasks.some((task) => task.requiresWorkerd);
+const workerdPrebundlePromise = needsWorkerdPrebundle && hasWorkerdTasks
+  ? prebundleWorkerdTestWorker({ hubDir }).then((bundle) => {
+      workerdPrebundle = bundle;
+      workerdReady = true;
+      return bundle;
+    })
+  : null;
+workerdReady = !workerdPrebundlePromise;
+pgTemplates = preparePerLanePgTemplates(poolPlan.pgBatchCount);
 let poolResults;
 try {
   poolResults = await runAdaptivePool(poolPlan.tasks, {
@@ -730,6 +824,13 @@ try {
     max: resourcePlan.maxConcurrency,
     acquireSlot,
     runTask,
+    isTaskReady: (task) => !task.requiresWorkerd || workerdReady,
+    // Cap Wave-1 head-start workers to 2 while multi-threaded Wrangler esbuild
+    // runs (~4s) so Wrangler keeps 2 free vCPUs and finishes without thrashing,
+    // while the two heaviest non-Workerd lanes (`http-inproc#1/#2`) already
+    // start 3-4s early and warm NODE_COMPILE_CACHE for the full pool.
+    effectiveFloor: () => (workerdReady ? resourcePlan.concurrency : Math.max(1, Math.min(2, resourcePlan.concurrency - 1))),
+    readySignals: workerdPrebundlePromise ? [workerdPrebundlePromise] : [],
     samplePressure: hostPressureGated
       ? readHostPressure
       : () => ({ ...readHostPressure(), cpuPressure: null }),
@@ -738,6 +839,9 @@ try {
       : "  host slots are off"),
   });
 } finally {
+  await pgTemplates.done.catch(() => undefined);
+  await workerdPrebundlePromise?.catch(() => undefined);
+  await workerdPrebundle?.cleanup();
   await prebundle?.cleanup();
   if (ownedCompileCacheDir) rmSync(ownedCompileCacheDir, { recursive: true, force: true });
 }

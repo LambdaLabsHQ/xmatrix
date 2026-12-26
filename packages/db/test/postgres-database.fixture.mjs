@@ -7,6 +7,7 @@ import { setTimeout } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { Client, Pool } from "pg";
 import { createAuthorityDatabase } from "../dist/index.js";
+import { templateCloneLockKey } from "./template-clone-lock.mjs";
 
 export const connectionString = process.env.XMATRIX_TEST_POSTGRES_URL;
 export const integration = connectionString || process.env.XMATRIX_REQUIRE_POSTGRES_TEST === "true"
@@ -155,16 +156,6 @@ export function savepointDatabase(client, rewrite, checkContext = () => {}) {
 }
 
 const POSTGRES_IDENTIFIER = /^[a-z_][a-z0-9_]{0,62}$/u;
-// Serializes CREATE DATABASE ... TEMPLATE per template name across concurrent
-// callers so PostgreSQL never rejects overlapping clones with SQLSTATE 55006
-// while distinct per-lane templates clone in parallel.
-function templateCloneLockKey(templateName) {
-  let hash = 0x786d6174;
-  for (let index = 0; index < templateName.length; index += 1) {
-    hash = ((hash * 31) ^ templateName.charCodeAt(index)) | 0;
-  }
-  return hash;
-}
 
 /** A uniquely named database and runtime role, removed even if setup fails. */
 export async function isolatedPostgres(
