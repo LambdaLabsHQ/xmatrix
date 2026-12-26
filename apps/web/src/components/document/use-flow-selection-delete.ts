@@ -13,7 +13,11 @@ import {
 import { useEffect, useLayoutEffect, useRef, type RefObject } from "react";
 import { clearSelectionWithin } from "@/lib/clear-selection-within";
 import { lookupLiveBlockEditorView, lookupLiveBlockEditorViewInside, resolveLiveBlockMarkdownOffsetAtDom } from "@/components/dashboard/live-block-view-registry";
-import { restingMarkdownPoint } from "@/components/dashboard/resting-markdown-point";
+import {
+  clipRangeToProseTextNodes,
+  restingMarkdownPoint,
+  restingProseHighlightRanges,
+} from "@/components/dashboard/resting-markdown-point";
 import { resolveMarkdownCaretOffsetInSlice } from "@/components/dashboard/live-block-dom-helpers";
 import { editableMarkdownOf, markdownCursorOffsetsOf, proseMirrorPosOfMarkdownOffset } from "@/components/dashboard/live-block-editor-helpers";
 import { MESSAGE_BODY_ATTRIBUTE } from "@/components/dashboard/selection-discussion";
@@ -119,7 +123,9 @@ function resolveFallbackOffsetInBody(bodyHost: HTMLElement, markdown: string, no
     const afterRange = bodyHost.ownerDocument.createRange();
     afterRange.selectNodeContents(bodyHost);
     afterRange.setStart(node, offset);
-    return resolveMarkdownCaretOffsetInSlice(markdown, 0, markdown.length, beforeRange.toString(), afterRange.toString());
+    const beforeText = clipRangeToProseTextNodes(bodyHost, beforeRange).map((r) => r.toString()).join("");
+    const afterText = clipRangeToProseTextNodes(bodyHost, afterRange).map((r) => r.toString()).join("");
+    return resolveMarkdownCaretOffsetInSlice(markdown, 0, markdown.length, beforeText, afterText);
   } catch { return 0; }
 }
 
@@ -186,7 +192,7 @@ function clearCrossHighlight(highlightedFlowMedia: Set<HTMLElement>): void {
 
 function paintCrossHighlight(
   container: HTMLElement,
-  mounted: readonly { readonly el: HTMLElement; readonly rowIndex: number }[],
+  mounted: readonly { readonly el: HTMLElement; readonly rowIndex: number; readonly body: string }[],
   start: CrossBlockEndpoint,
   end: CrossBlockEndpoint,
   highlightedFlowMedia: Set<HTMLElement>,
@@ -223,22 +229,28 @@ function paintCrossHighlight(
         try {
           const domStart = view.domAtPos(pmFrom);
           const domEnd = view.domAtPos(pmTo);
-          const r = doc.createRange();
-          r.setStart(domStart.node, domStart.offset);
-          r.setEnd(domEnd.node, domEnd.offset);
-          ranges.push(r);
+          const boundary = doc.createRange();
+          boundary.setStart(domStart.node, domStart.offset);
+          boundary.setEnd(domEnd.node, domEnd.offset);
+          ranges.push(...clipRangeToProseTextNodes(view.dom, boundary));
         } catch {}
       }
     } else if (!singleRowAttachmentGrid) {
       const bodyHost = entry.el.querySelector<HTMLElement>(`[${MESSAGE_BODY_ATTRIBUTE}]`) ?? entry.el;
+      const rowBody = i === start.rowIndex ? start.body : i === end.rowIndex ? end.body : entry.body;
+      const fromOff = i === start.rowIndex ? startOff : 0;
+      const toOff = i === end.rowIndex ? endOff : rowBody.length;
       try {
-        const r = doc.createRange();
-        r.selectNodeContents(bodyHost);
-        if (i === start.rowIndex && startOff > 0) { const f = restingMarkdownPoint(bodyHost, start.body, startOff, "start"); if (f) r.setStart(f.node, f.offset); }
-        if (i === end.rowIndex && endOff < end.body.length) { const t = restingMarkdownPoint(bodyHost, end.body, endOff, "end"); if (t) r.setEnd(t.node, t.offset); }
-        ranges.push(r);
-        for (const media of bodyHost.querySelectorAll<HTMLElement>(".message-image-attachment, .message-video-attachment, .message-markdown-image")) {
-          if (r.intersectsNode(media)) markFlowMediaHighlight(highlightedFlowMedia, media);
+        ranges.push(...restingProseHighlightRanges(bodyHost, rowBody, fromOff, toOff));
+        const mediaNodes = bodyHost.querySelectorAll<HTMLElement>(".message-image-attachment, .message-video-attachment, .message-markdown-image");
+        if (mediaNodes.length > 0 && toOff > fromOff) {
+          const spanRange = doc.createRange();
+          spanRange.selectNodeContents(bodyHost);
+          if (fromOff > 0) { const f = restingMarkdownPoint(bodyHost, rowBody, fromOff, "start"); if (f) spanRange.setStart(f.node, f.offset); }
+          if (toOff < rowBody.length) { const t = restingMarkdownPoint(bodyHost, rowBody, toOff, "end"); if (t) spanRange.setEnd(t.node, t.offset); }
+          for (const media of mediaNodes) {
+            if (spanRange.intersectsNode(media)) markFlowMediaHighlight(highlightedFlowMedia, media);
+          }
         }
       } catch {}
     }
