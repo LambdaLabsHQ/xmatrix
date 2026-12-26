@@ -1,3 +1,4 @@
+import { agentPresetById, refusedAgentHarness } from "./agent-presets.js";
 import { utf8ByteLength as bytes } from "./hex.js";
 
 /**
@@ -9,15 +10,30 @@ import { utf8ByteLength as bytes } from "./hex.js";
 export const MACHINE_TEXT_TASK_CAPABILITY = "machine_text_task_v1";
 /** Daemons advertising this capability also execute one-shot text tasks on Antigravity and Grok. */
 export const MACHINE_TEXT_TASK_EXTENDED_HARNESSES_CAPABILITY = "machine_text_task_extended_v1";
+/** Advertised by daemons that can run isolated text tasks on any non-PTY harness (native one-shot or ACP). */
+export const MACHINE_TEXT_TASK_UNIVERSAL_CAPABILITY = "machine_text_task_v2";
 
-/** The harnesses with a one-shot mode a daemon knows how to start. */
-export const TEXT_TASK_HARNESSES: readonly string[] = ["claude", "codex", "antigravity", "grok"];
+/** Harnesses supported by legacy daemons carrying only `machine_text_task_v1`. */
+export const TEXT_TASK_V1_HARNESSES: readonly string[] = ["claude", "codex"];
+/** Additional harnesses supported by daemons carrying `machine_text_task_extended_v1`. */
+export const TEXT_TASK_EXTENDED_V1_HARNESSES: readonly string[] = ["antigravity", "grok"];
+
+const SAFE_TEXT_TASK_HARNESS_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/u;
+
+/** Whether `presetId` can run isolated text tasks (every non-PTY, non-refused harness). */
+export function textTaskSupportsPreset(presetId: string): boolean {
+  if (!SAFE_TEXT_TASK_HARNESS_ID.test(presetId) || presetId === "custom" || refusedAgentHarness(presetId)) {
+    return false;
+  }
+  const preset = agentPresetById(presetId);
+  return preset ? preset.backend !== "pty" : true;
+}
 
 /** The daemon capability required to execute a text task on `harness`. */
 export function textTaskRequiredCapability(harness: string): string {
-  return harness === "claude" || harness === "codex"
-    ? MACHINE_TEXT_TASK_CAPABILITY
-    : MACHINE_TEXT_TASK_EXTENDED_HARNESSES_CAPABILITY;
+  if (TEXT_TASK_V1_HARNESSES.includes(harness)) return MACHINE_TEXT_TASK_CAPABILITY;
+  if (TEXT_TASK_EXTENDED_V1_HARNESSES.includes(harness)) return MACHINE_TEXT_TASK_EXTENDED_HARNESSES_CAPABILITY;
+  return MACHINE_TEXT_TASK_UNIVERSAL_CAPABILITY;
 }
 
 export const TEXT_TASK_INSTRUCTION_MAX_BYTES = 4 * 1024;
@@ -63,7 +79,7 @@ export function parseTextTaskRequest(value: unknown): TextTaskRequest {
   const task = record(value);
   const { requestId, presetId, instruction, input } = task;
   if (typeof requestId !== "string" || !requestId || requestId.length > 200) throw new Error("Text task has no request id");
-  if (typeof presetId !== "string" || !TEXT_TASK_HARNESSES.includes(presetId)) throw new Error("Text task names no one-shot harness");
+  if (typeof presetId !== "string" || !textTaskSupportsPreset(presetId)) throw new Error("Text task names no supported harness");
   if (typeof instruction !== "string" || !instruction.trim() || bytes(instruction) > TEXT_TASK_INSTRUCTION_MAX_BYTES) {
     throw new Error("Text task instruction is empty or too long");
   }

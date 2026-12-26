@@ -4,7 +4,8 @@ import { ControlError, MessageAuthorityError, PostgresMachineControlRepository, 
 import { sendErrorReports } from "@xmatrix/protocol/error-reporting";
 import {
   MACHINE_TEXT_TASK_CAPABILITY, MACHINE_TEXT_TASK_EXTENDED_HARNESSES_CAPABILITY,
-  parseTextTaskRequest, parseTextTaskResult, TEXT_TASK_HARNESSES, textTaskRequiredCapability,
+  MACHINE_TEXT_TASK_UNIVERSAL_CAPABILITY, parseTextTaskRequest, parseTextTaskResult,
+  textTaskRequiredCapability, textTaskSupportsPreset,
 } from "@xmatrix/protocol";
 import { AgentLaunchHandoverUnavailable } from "../src/agent-launch-coordinator-wake.ts";
 import { channelAboutAnswer, channelAboutBehind, channelAboutInput, channelAboutInstruction, channelAboutRequest, syncAutomaticNameByFirstMessageEdit } from "../src/channel-about.ts";
@@ -304,17 +305,22 @@ test("dispatchProductMessageLaunches: refusal notices, retries, auto-summon gati
   await assert.rejects(summonFirstMessageHarness({ env: {}, channelId: "ch", messageId: "first", actorUserId: "author", harness: "codex" }, { ...deps, append: async () => new Response("{}", { status: 503 }) }), /append failed \(503\)/u);
 });
 
-test("text-task protocol supports extended harnesses with separate daemon capability gating", () => {
-  assert.deepEqual(TEXT_TASK_HARNESSES, ["claude", "codex", "antigravity", "grok"]);
+test("text-task protocol supports all non-PTY/ACP harnesses with three-tier daemon capability gating", () => {
   assert.equal(textTaskRequiredCapability("claude"), MACHINE_TEXT_TASK_CAPABILITY);
   assert.equal(textTaskRequiredCapability("codex"), MACHINE_TEXT_TASK_CAPABILITY);
   assert.equal(textTaskRequiredCapability("antigravity"), MACHINE_TEXT_TASK_EXTENDED_HARNESSES_CAPABILITY);
   assert.equal(textTaskRequiredCapability("grok"), MACHINE_TEXT_TASK_EXTENDED_HARNESSES_CAPABILITY);
-  for (const presetId of TEXT_TASK_HARNESSES) {
+  for (const presetId of ["opencode", "cursor", "deepseek", "kimi", "gemini", "future-acp-harness"]) {
+    assert.equal(textTaskRequiredCapability(presetId), MACHINE_TEXT_TASK_UNIVERSAL_CAPABILITY);
+  }
+  for (const presetId of ["claude", "codex", "antigravity", "grok", "opencode", "cursor", "deepseek", "kimi", "gemini"]) {
+    assert.equal(textTaskSupportsPreset(presetId), true);
     assert.equal(parseTextTaskRequest({ requestId: "req-1", presetId, instruction: "Summarize", input: "hello" }).presetId, presetId);
     assert.equal(parseTextTaskResult({ presetId, status: "completed", text: "{\"summary\":\"ok\"}" }, { presetId }).status, "completed");
   }
-  assert.throws(() => parseTextTaskRequest({ requestId: "req-1", presetId: "cursor", instruction: "Summarize", input: "hello" }), /one-shot harness/u);
+  assert.equal(textTaskSupportsPreset("custom"), false);
+  assert.equal(textTaskSupportsPreset("zcode"), false);
+  assert.throws(() => parseTextTaskRequest({ requestId: "req-1", presetId: "custom", instruction: "Summarize", input: "hello" }), /no supported harness/u);
 });
 
 test("syncAutomaticNameByFirstMessageEdit keeps provisional live-Flow title in sync without clobbering human or About titles", async (t) => {
