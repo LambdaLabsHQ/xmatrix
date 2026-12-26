@@ -23,7 +23,7 @@ import {
   shouldGenerateChannelName,
 } from "./channel-about-policy";
 import { mangledChannelAboutText } from "./channel-about-text";
-import { channelMessageHistory } from "./channel-messages";
+import { readDocumentExcerpt } from "./channel-document-window";
 import { startMemoryOrganizer } from "./memory-organizer";
 import { machineDatabase } from "./machines";
 import { boundedMessageCommandId } from "./registration-launch-dispatch";
@@ -84,17 +84,17 @@ export function channelAboutInstruction(
 ): string {
   return [
     `You keep one conversation's About current: its summary${name ? ", and its name" : ""}.`,
-    "The text is the conversation: its name and current summary, then its newest messages, oldest first. The messages are what counts; the current summary may be out of date.",
+    "The text is the Flow document: its name and current summary, then its latest visible blocks in document order. The current document content is what counts; the current summary may be out of date.",
     ...(hasDelta
-      ? ["Messages tagged [new] or [edited] changed since the current summary was written; prioritize them so the summary reflects the latest conclusions, edits, and open work."]
+      ? ["Blocks tagged [new] or [edited] changed since the current summary was written; prioritize them so the summary reflects the latest conclusions, edits, and open work."]
       : []),
-    `Say what the conversation is about now in at most ${SUMMARY_MAX_CHARACTERS} characters: its purpose, the goal in progress and what matters in its scope. Not its history and not a list of its messages.`,
-    "A message marked as answered in its thread has been picked up there; never describe it as unclaimed or unanswered.",
+    `Say what the conversation is about now in at most ${SUMMARY_MAX_CHARACTERS} characters: its purpose, the goal in progress and what matters in its scope. Not its change log and not a list of blocks.`,
+    "A block marked as answered in its thread has been picked up there; never describe it as unclaimed or unanswered.",
     ...(name ? (preserveExistingName ? [
       `This conversation already has an automatic name. Keep the current name verbatim if it still accurately reflects the conversation's overall scope and direction; only return a new name (at most ${NAME_MAX_CHARACTERS} characters) when the main topic has substantially evolved, expanded, or shifted so the current name is no longer accurate.`,
     ] : [
       `Nobody has named this conversation yet: name it after what it is about, in at most ${NAME_MAX_CHARACTERS} characters.`,
-      "A first message that opens with a quoted passage and a link to where it came from discusses that passage: " +
+      "An opening block that starts with a quoted passage and a link to where it came from discusses that passage: " +
         "name it after what was written about the passage, not after the passage.",
     ]) : []),
     language === "zh" ? "Write in Simplified Chinese, whatever language the conversation is in."
@@ -104,7 +104,7 @@ export function channelAboutInstruction(
 }
 
 type HistoryMessage = {
-  sequence?: unknown; sentAt?: unknown; editedAt?: unknown; body?: unknown;
+  sequence?: unknown; sentAt?: unknown; editedAt?: unknown; recalledAt?: unknown; deletedAt?: unknown; body?: unknown;
   from?: { label?: unknown; kind?: unknown };
   threadSummary?: { replyCount?: unknown };
 };
@@ -138,6 +138,7 @@ function messageText(
   message: HistoryMessage,
   summarySource?: Pick<ChannelSummarySource, "throughSequence" | "generatedAt">,
 ): { text: string; changed: boolean } | null {
+  if (message.recalledAt || message.deletedAt) return null;
   const body = typeof message.body === "string" ? postgresJsonText(message.body).trim() : "";
   if (!body) return null;
   const characters = [...body];
@@ -320,11 +321,9 @@ export async function syncAutomaticNameByFirstMessageEdit(env: Env, input: {
   }
 }
 
-function historyContentRevision(history: Record<string, unknown>, fallback = 0): number {
-  const authority = history.contentAuthority;
-  if (authority && typeof authority === "object" && !Array.isArray(authority)) {
-    const rev = Number((authority as { contentRevision?: unknown }).contentRevision);
-    if (Number.isSafeInteger(rev) && rev >= 0) return rev;
+function excerptContentRevision(contentRevision: number | undefined, fallback = 0): number {
+  if (typeof contentRevision === "number" && Number.isSafeInteger(contentRevision) && contentRevision >= 0) {
+    return contentRevision;
   }
   return Number.isSafeInteger(fallback) && fallback >= 0 ? fallback : 0;
 }
@@ -350,9 +349,15 @@ export async function startChannelAbout(env: Env, input: {
     let throughContentRevision = input.contentRevision ?? 0;
     try {
       channel = (await getChannel(env, { channelId: input.channelId, spaceId, principal: owner })).channel as Record<string, unknown>;
-      const history = await channelMessageHistory(env, { channelId: input.channelId, limit: HISTORY_LIMIT, principal: owner });
-      messages = Array.isArray(history.messages) ? history.messages as HistoryMessage[] : [];
-      throughContentRevision = historyContentRevision(history, throughContentRevision);
+      const excerpt = await readDocumentExcerpt(env, { channelId: input.channelId, limit: HISTORY_LIMIT, principal: owner });
+      messages = excerpt.blocks.map((block) => ({
+        sequence: block.sequence,
+        sentAt: block.sentAt,
+        editedAt: block.editedAt,
+        body: block.body,
+        from: { label: block.author, kind: block.authorKind },
+      }));
+      throughContentRevision = excerptContentRevision(excerpt.contentRevision, throughContentRevision);
     } catch (error) {
       if (unreadable(error)) continue;
       throw error;

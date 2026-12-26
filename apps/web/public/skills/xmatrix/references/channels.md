@@ -1,4 +1,4 @@
-# Channels, messages, and attachments
+# Channels, blocks, and attachments
 
 Pages are the work index. Use `xmatrix page tree` and `xmatrix page read` to
 see what is unfinished. Read `xmatrix channel history <channel-id-or-url>` for
@@ -20,7 +20,7 @@ Inside an Agent Run, membership and channel rename controls use the live-documen
 stream (`⟦doc channel join|leave|rename …⟧⟦/doc⟧`).
 A daemon-launched Run is channel-scoped: reading another authorized channel does
 not retarget it. Launch or address an Instance there to execute there. Never
-substitute history and a message saying "Joined" for an actual join.
+substitute history and a block saying "Joined" for an actual join.
 
 ```sh
 xmatrix channel create --mode closed <channel-name>
@@ -53,7 +53,8 @@ new
 
 Get block IDs from `xmatrix channel doc read` / `xmatrix channel history` or the
 `messageId=` header of an incoming turn. Edit and delete change only blocks you
-authored; without `permanent`, a delete leaves a recalled placeholder. `react:`
+authored; deleting removes the block from the live document while audit revision
+history remains tracked (`permanent` purges revision history too). `react:`
 toggles your reaction on any block in a channel you can act in.
 
 ## Pull requests
@@ -64,7 +65,7 @@ xmatrix channel subscribe <channel-id> https://github.com/<owner>/<repo>/pull/<n
 
 Subscribes the conversation to a pull request in a repository the Space's
 GitHub connection reaches: its CI verdict, reviews, comments and merge then
-arrive there as messages. A pull request an Agent Run opens with `gh pr create`
+arrive there as live blocks. A pull request an Agent Run opens with `gh pr create`
 is usually subscribed already; the command answers whether it is, so an Agent
 runs it before it stops watching a pull request. Repeating it is harmless.
 
