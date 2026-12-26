@@ -256,9 +256,13 @@ function restingWindowSql(columns: string, channels: string, perChannel: string)
       LIMIT 2048`;
 }
 
+export class ActiveInstanceLimitError extends DatabaseContractError {
+  constructor() { super("Active Agent Instance presence limit exceeded"); }
+}
+
 function placeLive(byChannel: Map<string, AgentInstanceRecord[]>, live: readonly InstanceRecordRow[]): void {
   if (live.length > MAX_ACTIVE_AGENT_INSTANCES) {
-    throw new DatabaseContractError("Active Agent Instance presence limit exceeded");
+    throw new ActiveInstanceLimitError();
   }
   for (const row of live) {
     const record = instanceRecord(row);

@@ -1890,6 +1890,11 @@ export async function postgresMessageLiveAudience(env: Env, channelId: string, d
   return ctx.messages.liveAudience({ requestId: ctx.requestId, spaceId: ctx.spaceId, channelId: ctx.channelId });
 }
 
+export function postgresPageEditTargets(scope: PostgresRequestScope, channelIds: readonly string[]) {
+  return new PostgresMessageRepository(scope.database, scope.requestScoped)
+    .pageEditTargets(`page-edit-targets:${crypto.randomUUID()}`, channelIds);
+}
+
 export async function postgresMessageRepairSenderSnapshots(
   env: Env, input: Record<string, unknown>, dependencies: PostgresMessageDependencies = {},
 ): Promise<Record<string, unknown>> {

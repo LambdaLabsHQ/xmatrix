@@ -256,20 +256,17 @@ test("deliverPageEditToLinkedAgents closes PG request scope before DO delivery a
       "./postgres-message-authority": {
         withPostgresMessageRequestScope: tracker.withPostgresMessageRequestScope,
         postgresMessageHistory: async () => ({ messages: [] }),
-        postgresMessageLiveAgentPresence: async () => {
+        postgresPageEditTargets: async (_scope, ids) => {
           assert.equal(tracker.active, 1);
-          return {
+          assert.deepEqual(ids, ["ch-1"]);
+          return new Map([["ch-1", {
             recipientUserIds: ["u-1"],
-            memberPresence: {},
+            instanceOwnerUserIds: ["u-1"],
             instanceRecords: [
               { id: "ch-1:1", status: "online", agentName: "codex", channelInstanceId: "1" },
               { id: "ch-1:2", status: "offline", rest: "sleeping", agentName: "claude", channelInstanceId: "2" },
             ],
-          };
-        },
-        postgresMessageLiveAudience: async () => {
-          assert.equal(tracker.active, 1);
-          return { recipientUserIds: ["u-1"], instanceOwnerUserIds: ["u-1"] };
+          }]]);
         },
       },
       "./postgres-authority-fleet": { createPostgresAuthorityDatabase: () => ({}) },

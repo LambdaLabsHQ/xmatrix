@@ -15,7 +15,8 @@ import {
   planSenderSnapshotRepairs, projectInlineMediaSizesJson, validateAttachmentAuthorityRow,
   validateSearchCandidatesInput, verifyLockedSenderRepairCandidatesJson,
 } from "#mbt/page_message_control";
-import { readChannelInstances, type AgentInstanceRecord } from "./channel-agent-presence.js";
+import { ActiveInstanceLimitError, loadChannelInstanceRecords, readChannelInstances, type AgentInstanceRecord } from "./channel-agent-presence.js";
+import { PostgresChannelSpaceDirectory } from "./placement.js";
 import { mirrorLegacyDocumentCommentInTx, syncBlockAttachmentsInTx } from "./document-comment-control.js";
 import { serializeFreshInkCursorRow, upsertDeliveryCursorWithFreshInk, validateFreshInkAckInput } from "./fresh-ink-cursor.js";
 import type { DatabaseTransaction } from "./contracts.js";
@@ -909,6 +910,37 @@ export class PostgresMessageRepository extends PostgresMessageMutationRepository
   async liveAudience(input: { requestId: string; spaceId: string; channelId: string }): Promise<ChannelLiveAudience> {
     const { requestId, spaceId, channelId } = channelRequest(input);
     return this.inSpaceSingleRead(requestId, "message.live-audience", spaceId, (tx) => liveChannelAudience(tx, spaceId, channelId));
+  }
+
+  /** Resolve the linked Channels first. A Page's Space need not own every source Channel. */
+  async pageEditTargets(requestId: string, channelIds: readonly string[]) {
+    const routes = await new PostgresChannelSpaceDirectory(this.database).resolveMany(
+      { requestId, operation: "channel.resolve-space.page-edit" }, channelIds);
+    const groups = new Map<string, string[]>();
+    for (const { spaceId, channelId } of routes.values()) {
+      const ids = groups.get(spaceId) ?? [];
+      ids.push(channelId);
+      groups.set(spaceId, ids);
+    }
+    const targets = new Map<string, ChannelLiveAudience & { instanceRecords: AgentInstanceRecord[] }>();
+    await Promise.all([...groups].map(([spaceId, ids]) =>
+      this.inSpaceSingleReadStatements(requestId, "message.page-edit-targets", spaceId, async (tx) => {
+        // A combined window can exceed the live Instance bound even if each Channel fits.
+        const windows = await loadChannelInstanceRecords(tx, spaceId, ids).catch((error) => {
+          if (ids.length > 1 && error instanceof ActiveInstanceLimitError) return undefined;
+          throw error;
+        });
+        for (const id of ids) {
+          const records = windows ?? await loadChannelInstanceRecords(tx, spaceId, [id]).catch(() => undefined);
+          const instanceRecords = records?.get(id);
+          if (!instanceRecords) continue;
+          const audience = await liveChannelAudience(tx, spaceId, id).catch(() => undefined);
+          // Resting wakes still need reader evidence when live owners are unavailable.
+          const recipientUserIds = audience?.recipientUserIds ?? await liveRecipientUserIds(tx, spaceId, id).catch(() => undefined);
+          if (recipientUserIds) targets.set(id, { recipientUserIds, instanceRecords, instanceOwnerUserIds: audience?.instanceOwnerUserIds ?? [] });
+        }
+      }).catch(() => undefined)));
+    return targets;
   }
 
   async searchCandidates(input: MessageSearchCandidatesInput): Promise<MessageSearchCandidate[]> {
