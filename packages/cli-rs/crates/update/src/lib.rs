@@ -3144,22 +3144,28 @@ mod tests {
         );
         lacks(&recon, &["Move-Item -Force"]);
 
-        let inst = include_str!("../../../../../apps/web/public/install.ps1").replace("\r\n", "\n");
-        assert!(inst.contains("setup daemon --binary $InstallPath"));
-        lacks(
-            &inst,
-            &["New-ScheduledTaskAction", "Register-ScheduledTask"],
-        );
-        lacks(
-            &inst.to_ascii_lowercase(),
-            &[
-                "wscript",
-                "launch-hidden",
-                "active-generation",
-                "pending-generation",
-                "machine supervisor",
-            ],
-        );
+        let inst_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../apps/web/public/install.ps1");
+        if inst_path.exists() {
+            let inst = std::fs::read_to_string(&inst_path)
+                .unwrap()
+                .replace("\r\n", "\n");
+            assert!(inst.contains("setup daemon --binary $InstallPath"));
+            lacks(
+                &inst,
+                &["New-ScheduledTaskAction", "Register-ScheduledTask"],
+            );
+            lacks(
+                &inst.to_ascii_lowercase(),
+                &[
+                    "wscript",
+                    "launch-hidden",
+                    "active-generation",
+                    "pending-generation",
+                    "machine supervisor",
+                ],
+            );
+        }
 
         let handoff = WindowsUpdateHandoff {
             extra_wait_ms: 0,

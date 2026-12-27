@@ -1,0 +1,76 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [beta]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  TZ: UTC
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust-linux:
+    name: Rust clippy & test (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: packages/cli-rs
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: packages/cli-rs -> target
+      - name: Clippy (-D warnings)
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Test workspace
+        run: cargo test --workspace --locked
+
+  rust-clippy-windows:
+    name: Rust clippy (Windows target)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: packages/cli-rs
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: packages/cli-rs -> target
+          key: windows-clippy
+      - name: Clippy x86_64-pc-windows-msvc (-D warnings)
+        run: cargo clippy --workspace --all-targets --locked --target x86_64-pc-windows-msvc --config 'target.x86_64-pc-windows-msvc.ring_core_0_17_14_.rustc-link-lib=[]' -- -D warnings
+
+  ci:
+    name: ci
+    needs: [rust-linux, rust-clippy-windows]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check required jobs
+        env:
+          LINUX_RESULT: ${{ needs.rust-linux.result }}
+          WINDOWS_RESULT: ${{ needs.rust-clippy-windows.result }}
+        run: |
+          set -euo pipefail
+          if [ "$LINUX_RESULT" != "success" ] || [ "$WINDOWS_RESULT" != "success" ]; then
+            echo "CI failed: rust-linux=$LINUX_RESULT rust-clippy-windows=$WINDOWS_RESULT" >&2
+            exit 1
+          fi
