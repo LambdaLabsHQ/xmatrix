@@ -13,7 +13,9 @@ Cloud Hub, Web, Desktop, iOS, Android, Chrome Extension, database, and billing c
    - Default branch is `beta`; `stable` tracks released baselines.
    - Create branches normally from `beta` (`git checkout -b <branch>` + `git push -u origin <branch>`). Never force-push `beta` or `stable`.
    - External fork PRs are closed automatically; accept community input via Issues / Prompt Requests.
-3. **Verification before merging**:
+3. **Public storefront README**:
+   - `LambdaLabsHQ/xmatrix` is xMatrix's public flagship repository. Keep `README.md` (and `docs/readme/README.*.md`) focused on product positioning, vision, visuals, and developer onboarding—never flatten it into a bare CLI tool manual—while keeping license and repo-layout statements accurate to Apache-2.0 local daemon & CLI + hosted cloud workspace.
+4. **Verification before merging**:
    - Run from `packages/cli-rs`:
      - `cargo clippy --workspace --all-targets --locked -- -D warnings`
      - `cargo test --workspace --locked`
