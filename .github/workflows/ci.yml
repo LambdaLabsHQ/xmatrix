@@ -57,9 +57,21 @@ jobs:
       - name: Clippy x86_64-pc-windows-msvc (-D warnings)
         run: cargo clippy --workspace --all-targets --locked --target x86_64-pc-windows-msvc --config 'target.x86_64-pc-windows-msvc.ring_core_0_17_14_.rustc-link-lib=[]' -- -D warnings
 
+  release-scripts:
+    name: Release branch scripts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+      - name: Test sync-stable script
+        run: node --test scripts/sync-stable.test.mjs
+
   ci:
     name: ci
-    needs: [rust-linux, rust-clippy-windows]
+    needs: [rust-linux, rust-clippy-windows, release-scripts]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -68,9 +80,10 @@ jobs:
         env:
           LINUX_RESULT: ${{ needs.rust-linux.result }}
           WINDOWS_RESULT: ${{ needs.rust-clippy-windows.result }}
+          SCRIPTS_RESULT: ${{ needs.release-scripts.result }}
         run: |
           set -euo pipefail
-          if [ "$LINUX_RESULT" != "success" ] || [ "$WINDOWS_RESULT" != "success" ]; then
-            echo "CI failed: rust-linux=$LINUX_RESULT rust-clippy-windows=$WINDOWS_RESULT" >&2
+          if [ "$LINUX_RESULT" != "success" ] || [ "$WINDOWS_RESULT" != "success" ] || [ "$SCRIPTS_RESULT" != "success" ]; then
+            echo "CI failed: rust-linux=$LINUX_RESULT rust-clippy-windows=$WINDOWS_RESULT release-scripts=$SCRIPTS_RESULT" >&2
             exit 1
           fi
