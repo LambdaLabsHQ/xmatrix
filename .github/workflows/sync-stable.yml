@@ -1,0 +1,57 @@
+name: Sync stable source
+run-name: Sync stable for ${{ inputs.release_tag }}
+
+# Advances the protected `stable` source pointer to a verified `beta` commit
+# after a stable release succeeds, matching `LambdaLabsHQ/xmatrix-cloud`.
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Verified stable release tag (e.g. xmatrix-v5.1.67 or xmatrix-v5.1.67+wave.2)
+        required: true
+        type: string
+      source_sha:
+        description: Optional 40-char commit SHA on beta (defaults to resolving release_tag in this repo)
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-stable-source
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.ref == 'refs/heads/beta' && github.event.repository.default_branch == 'beta'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+      - name: Verify release tag and source ancestry
+        id: plan
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          GITHUB_SHA: ${{ github.sha }}
+        run: node scripts/sync-stable.mjs
+      - name: Advance stable pointer if not already current
+        if: steps.plan.outputs.target != ''
+        env:
+          GH_TOKEN: ${{ secrets.XMATRIX_RELEASE_GITHUB_TOKEN || github.token }}
+          EXPECTED: ${{ steps.plan.outputs.expected }}
+          TARGET: ${{ steps.plan.outputs.target }}
+        run: |
+          set -euo pipefail
+          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+            push --force-with-lease="refs/heads/stable:$EXPECTED" origin "$TARGET:refs/heads/stable"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/stable" --jq .object.sha)" = "$TARGET"
