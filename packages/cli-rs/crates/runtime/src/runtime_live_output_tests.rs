@@ -1014,6 +1014,23 @@ fn block_stream_v1_lifecycle_edges_utf16_emoji_and_upgrade() {
         fid
     );
 
+    // Standalone connector command appends must never hijack `self`, so a
+    // subsequent `edit:self` continues updating the prose block instead of
+    // overwriting the connector command block.
+    let mut r = Reporter::new("connector-does-not-hijack-self");
+    r.turn_started();
+    let prose_id = closed(r.text("⟦doc under:q⟧Initial prose.⟦/doc⟧"))
+        .reply
+        .message_id;
+    let cmd_id = closed(r.text(
+        r#"⟦doc append⟧@gcp:create_cost_report:proj-1 {"from":"2026-12-01T00:00:00Z"}⟦/doc⟧"#,
+    ))
+    .reply
+    .message_id;
+    assert_ne!(cmd_id, prose_id);
+    let updated = closed(r.text("⟦doc edit:self final⟧Updated prose.⟦/doc⟧"));
+    assert_eq!(updated.target_block_id.as_deref(), Some(prose_id.as_str()));
+
     // 3. Upgrade pre-connect unshown draft; delta drop rollback; surrogate-pair emoji UTF-16 split.
     let mut r = started();
     assert!(

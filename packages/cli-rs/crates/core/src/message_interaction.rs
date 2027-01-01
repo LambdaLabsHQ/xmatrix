@@ -294,6 +294,39 @@ pub fn runtime_control_operation(token: &str) -> Option<&'static str> {
         })
 }
 
+/// Returns true when `body`'s first non-empty line parses as a connector command
+/// (`connector.action.v1`) outside an indented code block, matching
+/// `@xmatrix/protocol`'s `parseConnectorInvocation` first-line detection.
+pub fn is_connector_command_block(body: &str) -> bool {
+    let is_ignorable = |c: char| {
+        is_js_whitespace(c) || matches!(c, '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{FEFF}')
+    };
+    let Some((line_start, first_char)) = body.char_indices().find(|&(_, c)| !is_ignorable(c))
+    else {
+        return false;
+    };
+    if first_char != '@' && first_char != '＠' {
+        return false;
+    }
+    let prev_break = body[..line_start]
+        .rfind(['\n', '\r'])
+        .map_or(0, |idx| idx + 1);
+    let indent = &body[prev_break..line_start];
+    if indent.len() >= 4 || indent.bytes().any(|b| b != b' ') {
+        return false;
+    }
+    let line_end = body[line_start..]
+        .find('\n')
+        .map_or(body.len(), |rel| line_start + rel);
+    let first_line = body[line_start..line_end].trim_end();
+    let after_at = &first_line[first_char.len_utf8()..];
+    let cleaned_after = after_at.trim_start_matches(['\u{200B}', '\u{200C}', '\u{200D}', '\u{FEFF}']);
+    let mut candidate = String::with_capacity(first_char.len_utf8() + cleaned_after.len());
+    candidate.push(first_char);
+    candidate.push_str(cleaned_after);
+    !match_interaction_grammar("connector.action.v1", &candidate).is_empty()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -354,5 +387,12 @@ mod tests {
         assert_eq!(runtime_control_operation("/model"), Some("model"));
         assert_eq!(runtime_control_operation("/reasoning"), Some("effort"));
         assert_eq!(runtime_control_operation("/goal"), Some("goal"));
+        assert!(is_connector_command_block(
+            r#"@gcp:create_cost_report:gen-lang-client-0796664402 {"from":"2026-12-01T00:00:00Z"}"#
+        ));
+        assert!(is_connector_command_block("  @github:comment:o/r#1 ship"));
+        assert!(!is_connector_command_block("    @github:comment:o/r#1 indented code"));
+        assert!(!is_connector_command_block("Report:\n@gcp:create_cost_report:p {}"));
+        assert!(!is_connector_command_block("@antigravity please check"));
     }
 }
