@@ -1675,20 +1675,28 @@ impl Reporter {
             && draft.attrs.control.is_none()
         {
             let creating = draft.target_block_id.is_none() && draft.attrs.patch.is_none();
+            let connector_command = creating
+                && xmatrix_cli_core::message_interaction::is_connector_command_block(body);
             let anchor = draft
                 .target_block_id
                 .as_ref()
                 .or(creating.then_some(&draft.message_id));
             if let Some(id) = anchor {
-                self.anchor_message_id = Some(id.clone());
+                if !connector_command {
+                    self.anchor_message_id = Some(id.clone());
+                }
                 // The first explicit edit may establish self. Editing a different
-                // passage later must not move an existing write cursor.
-                if creating
-                    || self
-                        .turn
-                        .target()
-                        .as_ref()
-                        .is_none_or(|current| current == id)
+                // passage later must not move an existing write cursor. Newly
+                // created connector command blocks (`@provider:action:...`) never
+                // claim `self` so later `edit:self`/`patch:self` prose updates
+                // cannot clobber them.
+                if !connector_command
+                    && (creating
+                        || self
+                            .turn
+                            .target()
+                            .as_ref()
+                            .is_none_or(|current| current == id))
                 {
                     self.turn.stage(&draft.message_id, id, progress);
                 }
