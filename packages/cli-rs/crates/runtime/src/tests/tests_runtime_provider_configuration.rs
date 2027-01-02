@@ -573,9 +573,10 @@ fn trusted_rules_vendor_capabilities_and_prompt_image_inlining() {
         crate::runtime_trusted_role_prompt::grok_acp_reporting_note("channel-1", true);
     for n in [
         "Grok note:",
+        "⟦doc patch⟧",
+        "⟦doc insert-after …⟧",
         "⟦doc edit:self⟧",
-        "⟦doc patch:self⟧",
-        "⟦doc edit:self final⟧",
+        "high-readability, high-information-density",
         "for the reader",
         "unfinished mid-thought",
         "advance it on turn 1",
@@ -600,9 +601,10 @@ fn trusted_rules_vendor_capabilities_and_prompt_image_inlining() {
     let marked_agy =
         crate::runtime_trusted_role_prompt::antigravity_acp_reporting_note("channel-1", true);
     for n in [
+        "⟦doc patch⟧",
+        "⟦doc insert-after …⟧",
         "⟦doc edit:self⟧",
-        "⟦doc patch:self⟧",
-        "⟦doc edit:self final⟧",
+        "high-readability, high-information-density",
         "text-only response without tool calls ends the turn",
         "for the reader",
         "still typing",
