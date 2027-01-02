@@ -203,7 +203,7 @@ async fn send_recovery_checks_receipts_before_replaying_saved_content() {
                 super::runtime_reply_recovery::recover(&fixture.broker, "run", "instance", if scenario == "execution_wrong_key" { "wrong" } else { "EXECUTION_SECRET" }, "channel",
                     "11111111-1111-4111-8111-111111111111", None).await
             } else if scenario.starts_with("auto_") {
-                super::runtime_daemon_message_send::execute(&fixture.broker, &fixture.request, fixture.payload()).await
+                super::runtime_daemon_block_write::execute(&fixture.broker, &fixture.request, fixture.payload()).await
             } else {
                 super::runtime_send_recovery::recover(&fixture.broker, &fixture.request, fixture.recovery()).await
             };
@@ -299,7 +299,7 @@ async fn journaled_send_keeps_lost_responses_and_uses_only_registered_run_auth()
         let mut invalid = payload();
         invalid.body.as_mut().unwrap()["senderRunId"] = serde_json::json!("different-run");
         assert!(
-            super::runtime_daemon_message_send::execute(broker, request, invalid)
+            super::runtime_daemon_block_write::execute(broker, request, invalid)
                 .await
                 .is_err()
         );
@@ -308,11 +308,11 @@ async fn journaled_send_keeps_lost_responses_and_uses_only_registered_run_auth()
             "foreign identity must fail before storage or network"
         );
         assert!(
-            super::runtime_daemon_message_send::execute(broker, request, payload())
+            super::runtime_daemon_block_write::execute(broker, request, payload())
                 .await
                 .is_err()
         );
-        let response = super::runtime_daemon_message_send::execute(broker, request, payload())
+        let response = super::runtime_daemon_block_write::execute(broker, request, payload())
             .await
             .unwrap();
         assert_eq!(response["sendOperation"]["committed"], true);

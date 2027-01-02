@@ -1,8 +1,5 @@
 mod trace_fixture_socket {
-    include!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../core/tests/support/agent_socket_fixture.rs"
-    ));
+    include!("../../../core/tests/support/agent_socket_fixture.rs");
 }
 
 // Shared real-socket fixture for each trace adapter, on every platform.

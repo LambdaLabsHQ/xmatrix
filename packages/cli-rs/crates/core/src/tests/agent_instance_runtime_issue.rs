@@ -204,3 +204,41 @@ fn racing_presence_and_retry_cannot_publish_a_final_state_without_the_retry() {
         assert_eq!(frame(&mut rx)["runtimeState"]["issue"]["kind"], "retrying");
     }
 }
+
+#[test]
+fn same_execution_turn_recovery_and_active_turn_switch_clear_failed_badge() {
+    let (c, mut rx) = client("antigravity");
+    send_presence(&c, "busy");
+    frame(&mut rx);
+    send_trace(&c, "turn_started", json!({"threadId": "s1", "turnId": "1"}));
+    send_trace(&c, "turn_failed", json!({"threadId": "s1", "turnId": "1"}));
+    assert_eq!(frame(&mut rx)["runtimeState"]["issue"]["kind"], "failed");
+
+    // Recovery turn starting while still busy clears Failed and publishes cleared presence.
+    send_trace(&c, "turn_started", json!({"threadId": "s1", "turnId": "2"}));
+    assert!(frame(&mut rx)["runtimeState"].get("issue").is_none());
+    send_trace(
+        &c,
+        "runtime_event",
+        json!({"threadId": "s1", "turnId": "2", "category": "connection", "status": "retrying"}),
+    );
+    assert_eq!(frame(&mut rx)["runtimeState"]["issue"]["kind"], "retrying");
+    send_trace(
+        &c,
+        "assistant_delta",
+        json!({"threadId": "s1", "turnId": "2", "delta": "recovered"}),
+    );
+    assert!(frame(&mut rx)["runtimeState"].get("issue").is_none());
+
+    // Busy presence advancing activeTurnId clears prior turn's Failed badge.
+    send_trace(&c, "turn_failed", json!({"threadId": "s1", "turnId": "2"}));
+    assert_eq!(frame(&mut rx)["runtimeState"]["issue"]["kind"], "failed");
+    let switch_msg = serde_json::from_value(json!({
+        "type": "presence_update",
+        "status": "busy",
+        "runtimeState": {"status": "running", "activeChannelId": "ch1", "activeThreadId": "s1", "activeTurnId": "3"}
+    }))
+    .unwrap();
+    c.send_message(switch_msg).unwrap();
+    assert!(frame(&mut rx)["runtimeState"].get("issue").is_none());
+}

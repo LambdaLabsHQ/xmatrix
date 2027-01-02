@@ -101,7 +101,7 @@ the goal inbox, and run-status sidecars, and will move here in later steps:
   failure, background tasks, and rate-limit rejection. It will come with pure
   parsers for Claude stream-json frames, Codex app-server notifications, and
   ACP session updates. Today the runtime parses those frames itself
-  (`runtime_claude_messages.rs`, `runtime_claude_stream_io.rs`,
+  (`runtime_claude_blocks.rs`, `runtime_claude_stream_io.rs`,
   `runtime_codex_turn_errors.rs`, `runtime_agent_goal_status.rs`,
   `runtime_codex_channel_presentation.rs`).
 - **Session drivers and transport.** Process spawning, the stdio and WebSocket

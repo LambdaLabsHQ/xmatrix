@@ -29,6 +29,8 @@ static TRIGGER_MESSAGES: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::ne
 static DEFAULT_REPLY_PLACEMENTS: LazyLock<Mutex<HashMap<String, DraftPlacement>>> =
     LazyLock::new(Default::default);
 static HUMAN_TURNS: LazyLock<Mutex<HashMap<String, bool>>> = LazyLock::new(Default::default);
+static CRYSTALLIZE_COMMENTS: LazyLock<Mutex<HashMap<String, Vec<String>>>> =
+    LazyLock::new(Default::default);
 
 pub(super) fn trigger_message_for_channel(channel_id: &str) -> Option<String> {
     locked(&TRIGGER_MESSAGES).get(channel_id).cloned()
@@ -59,6 +61,34 @@ pub(super) fn is_human_turn(channel_id: &str) -> bool {
 
 pub(super) fn take_human_turn(channel_id: &str) -> bool {
     locked(&HUMAN_TURNS).remove(channel_id).unwrap_or(false)
+}
+
+pub(crate) fn set_crystallize_comments(channel_id: Option<&str>, comment_ids: Vec<String>) {
+    let Some(channel_id) = channel_id.and_then(crate::non_empty_trimmed) else {
+        return;
+    };
+    let mut table = locked(&CRYSTALLIZE_COMMENTS);
+    if comment_ids.is_empty() {
+        table.remove(channel_id);
+    } else {
+        table.insert(channel_id.to_string(), comment_ids);
+    }
+}
+
+pub(crate) fn mark_crystallize_comment_handled(channel_id: &str, comment_id: &str) {
+    let mut table = locked(&CRYSTALLIZE_COMMENTS);
+    if let Some(ids) = table.get_mut(channel_id) {
+        ids.retain(|id| id != comment_id);
+        if ids.is_empty() {
+            table.remove(channel_id);
+        }
+    }
+}
+
+pub(super) fn take_crystallize_comments(channel_id: &str) -> Vec<String> {
+    locked(&CRYSTALLIZE_COMMENTS)
+        .remove(channel_id)
+        .unwrap_or_default()
 }
 
 fn update_channel_slot<T: Clone + 'static>(
@@ -584,12 +614,7 @@ pub(crate) fn observe_trace(
                 && !writes_a_page(channel_id)
                 && xmatrix_cli_core::bootstrap::marked_replies_enabled();
             if needs_first_reply {
-                let target_hint = match default_reply_placement_for_channel(channel_id) {
-                    Some(DraftPlacement::Under(id)) => Some(format!("under:{id}")),
-                    Some(DraftPlacement::After(id)) => Some(format!("after:{id}")),
-                    _ => trigger_message_for_channel(channel_id).map(|id| format!("under:{id}")),
-                };
-                crate::runtime_first_doc_gate::arm_turn(channel_id, target_hint);
+                crate::runtime_first_doc_gate::arm_turn(channel_id);
             } else {
                 crate::runtime_first_doc_gate::disarm_turn(channel_id);
             }
@@ -607,6 +632,7 @@ pub(crate) fn observe_trace(
             let (ends, summary) = report(relay, channel_id, Reporter::turn_ended_with_summary);
             set_default_reply_anchor(Some(channel_id), None);
             let human_turn = take_human_turn(channel_id);
+            let pending_crystallize = take_crystallize_comments(channel_id);
             // Only a turn that ran to its end hears of the reply it left
             // open: one a person stopped is not started again to be told.
             let completed = phase == "turn_completed";
@@ -632,6 +658,12 @@ pub(crate) fn observe_trace(
                 crate::runtime_marked_reply::maybe_notify_unmarked_turn(relay, channel_id);
             } else if pending_non_final && !defer_non_final {
                 crate::runtime_marked_reply::maybe_notify_non_final_turn(relay, channel_id);
+            } else if can_recover_base && !pending_crystallize.is_empty() {
+                crate::runtime_marked_reply::maybe_notify_unresolved_crystallize_turn(
+                    relay,
+                    channel_id,
+                    &pending_crystallize,
+                );
             }
             return true;
         }

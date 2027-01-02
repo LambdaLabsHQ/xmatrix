@@ -364,16 +364,6 @@ async fn request_daemon_json_over_socket(
         .map(Some)
 }
 
-/// Whether the daemon on the other end serves this route at all.
-///
-/// A daemon built before a route answers it through its fallback arm, which
-/// wrote `200 OK` with `{"error":"not found"}`; one built after answers `404`.
-/// Both mean "this daemon is too old for what you asked", and only the second
-/// used to be recognised, so the upgrade hint never reached anyone.
-fn daemon_route_is_unserved(status: u16, error: Option<&str>) -> bool {
-    status == 404 || error == Some("not found")
-}
-
 #[derive(serde::Deserialize)]
 struct DaemonBrokerPayload {
     #[serde(default)]
@@ -385,18 +375,10 @@ struct DaemonBrokerPayload {
 }
 
 fn check_daemon_broker_payload(
-    path: &str,
     status: u16,
     payload: DaemonBrokerPayload,
     fallback_message: String,
 ) -> std::result::Result<Option<serde_json::Value>, DaemonBrokerRequestError> {
-    if path == "/request/send-recovery"
-        && daemon_route_is_unserved(status, payload.error.as_deref())
-    {
-        return Err(DaemonBrokerRequestError::Other(CliError::UpgradeRequired(
-            "This daemon does not support send recovery".into(),
-        )));
-    }
     if status == 401 {
         return Err(DaemonBrokerRequestError::Unauthorized {
             message: payload.error.unwrap_or(fallback_message),
@@ -449,7 +431,6 @@ async fn daemon_json_over_stream<S: tokio::io::AsyncRead + tokio::io::AsyncWrite
         )))
     })?;
     let value = check_daemon_broker_payload(
-        path,
         status,
         payload,
         format!("Local daemon Hub broker rejected the request ({status})"),
@@ -583,23 +564,6 @@ fn agent_send_may_use_run_token(err: &CliError) -> bool {
     })
 }
 
-pub async fn recover_message_send<T: DeserializeOwned>(
-    hub_url: &str,
-    channel_id: &str,
-    message_id: &str,
-) -> Result<T> {
-    let (broker_url, capability) = crate::access::daemon_request_broker().ok_or_else(|| {
-        CliError::Auth("Send recovery requires the original Agent's daemon Run capability".into())
-    })?;
-    request_daemon_json(
-        &broker_url,
-        &capability,
-        "/request/send-recovery",
-        serde_json::json!({ "hubUrl": hub_url, "channelId": channel_id, "messageId": message_id }),
-    )
-    .await
-}
-
 async fn request_daemon_json<T: DeserializeOwned>(
     broker_url: &str,
     capability: &str,
@@ -681,13 +645,10 @@ async fn request_daemon_json_once<T: DeserializeOwned>(
             )))
         });
     }
-    let mut request = reqwest::Client::new()
+    let request = reqwest::Client::new()
         .post(format!("{broker_url}{path}"))
         .header("x-xmatrix-request-capability", capability)
         .json(&body);
-    if path == "/request/send-recovery" {
-        request = request.timeout(Duration::from_secs(75));
-    }
     let response = request.send().await.map_err(|err| {
         DaemonBrokerRequestError::Other(CliError::Auth(format!(
             "Local daemon Hub broker unavailable: {err}"
@@ -700,7 +661,6 @@ async fn request_daemon_json_once<T: DeserializeOwned>(
         )))
     })?;
     let value = check_daemon_broker_payload(
-        path,
         status.as_u16(),
         payload,
         format!("Local daemon Hub broker failed with {status}"),
@@ -1153,27 +1113,6 @@ mod daemon_socket_transport_tests {
         assert!(
             matches!(err.unwrap_err(), DaemonBrokerRequestError::Other(CliError::Http(ref m)) if m.contains("unauthorized"))
         );
-
-        for (st, body) in [
-            ("404 Not Found", r#"{"value":null}"#),
-            ("200 OK", r#"{"error":"not found"}"#),
-        ] {
-            let (err, _) = call_uds("/request/send-recovery", json!({}), st, body).await;
-            assert!(matches!(
-                err.unwrap_err(),
-                DaemonBrokerRequestError::Other(CliError::UpgradeRequired(_))
-            ));
-        }
-
-        for (st, err_msg, want) in [
-            (404, None, true),
-            (200, Some("not found"), true),
-            (500, Some("run refused"), false),
-            (200, None, false),
-            (400, Some("invalid run payload: x"), false),
-        ] {
-            assert_eq!(daemon_route_is_unserved(st, err_msg), want);
-        }
     }
 }
 

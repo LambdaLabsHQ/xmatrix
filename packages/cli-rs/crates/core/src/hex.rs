@@ -51,7 +51,9 @@ mod tests {
     /// Crates that depend on core read hex from here, not from a local copy.
     #[test]
     fn no_crate_on_core_writes_its_own_hex_encoder() {
-        let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let crates = Path::new(xmatrix_test_support::crate_manifest_dir())
+            .parent()
+            .unwrap();
         let standalone = ["harness", "windows-continuity"];
         let mut offenders = Vec::new();
         for entry in std::fs::read_dir(crates).unwrap().flatten() {
@@ -74,6 +76,37 @@ mod tests {
         assert!(
             offenders.is_empty(),
             "use xmatrix_cli_core::hex instead of a local hex encoder: {offenders:?}"
+        );
+    }
+
+    /// Compile-time `env!("CARGO_MANIFEST_DIR")` forces `kache` to hash the
+    /// absolute worktree path into the crate's cache key, causing 100% cache
+    /// misses across self-hosted runner slots and local worktrees. Use relative
+    /// `include!()` paths or `xmatrix_test_support::crate_manifest_dir()` instead.
+    #[test]
+    fn no_workspace_crate_uses_compile_time_cargo_manifest_dir() {
+        let crates = Path::new(xmatrix_test_support::crate_manifest_dir())
+            .parent()
+            .unwrap();
+        let mut offenders = Vec::new();
+        for entry in std::fs::read_dir(crates).unwrap().flatten() {
+            let mut files = Vec::new();
+            rust_sources(&entry.path().join("src"), &mut files);
+            for file in files {
+                let source = std::fs::read_to_string(&file).unwrap();
+                for (index, line) in source.lines().enumerate() {
+                    let code = line.split("//").next().unwrap_or("");
+                    if code.contains("env!(\"CARGO_MANIFEST_DIR\")")
+                        || code.contains("option_env!(\"CARGO_MANIFEST_DIR\")")
+                    {
+                        offenders.push(format!("{}:{}", file.display(), index + 1));
+                    }
+                }
+            }
+        }
+        assert!(
+            offenders.is_empty(),
+            "use xmatrix_test_support::crate_manifest_dir() or relative include!() instead of compile-time CARGO_MANIFEST_DIR: {offenders:?}"
         );
     }
 }

@@ -17,6 +17,8 @@ const CONTROL_REQUEST_TIMEOUT_SECS: u64 = 5;
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum DaemonLifecycleState {
     Disabled,
+    #[serde(rename = "machine-name-required")]
+    NameRequired,
     Starting,
     Ready,
     Reconnecting,
@@ -28,6 +30,9 @@ pub(crate) enum DaemonLifecycleState {
 pub(crate) fn lifecycle_label(state: DaemonLifecycleState) -> &'static str {
     match state {
         DaemonLifecycleState::Disabled => "disabled",
+        DaemonLifecycleState::NameRequired => {
+            xmatrix_cli_core::daemon_control::MACHINE_NAME_REQUIRED
+        }
         DaemonLifecycleState::Starting => "starting",
         DaemonLifecycleState::Ready => "ready",
         DaemonLifecycleState::Reconnecting => "reconnecting",
@@ -122,7 +127,7 @@ impl DaemonStateTracker {
 }
 
 pub(crate) struct DaemonRestartCommand {
-    pub(crate) only_if_disabled: bool,
+    pub(crate) only_if_idle: Option<DaemonLifecycleState>,
     pub(crate) response: tokio::sync::oneshot::Sender<Result<DaemonControlResponse>>,
 }
 
@@ -234,14 +239,27 @@ async fn route_control_request(
             struct Restart {
                 #[serde(default)]
                 only_if_disabled: bool,
+                #[serde(default)]
+                only_if_name_required: bool,
             }
             let Ok(restart) = serde_json::from_slice::<Restart>(&request.body) else {
                 return ("400 Bad Request", error_body(&"Invalid restart request"));
             };
+            let only_if_idle = match (restart.only_if_disabled, restart.only_if_name_required) {
+                (false, false) => None,
+                (true, false) => Some(DaemonLifecycleState::Disabled),
+                (false, true) => Some(DaemonLifecycleState::NameRequired),
+                (true, true) => {
+                    return (
+                        "400 Bad Request",
+                        error_body(&"Conflicting wake conditions"),
+                    );
+                }
+            };
             let (response_tx, response_rx) = tokio::sync::oneshot::channel();
             if command_tx
                 .send(DaemonRestartCommand {
-                    only_if_disabled: restart.only_if_disabled,
+                    only_if_idle,
                     response: response_tx,
                 })
                 .await
@@ -324,7 +342,7 @@ mod tests {
         let tracker_for_cmd = tracker.clone();
         let cmd_task = tokio::spawn(async move {
             let command = commands.recv().await.unwrap();
-            assert!(!command.only_if_disabled);
+            assert_eq!(command.only_if_idle, None);
             tracker_for_cmd
                 .set_state(DaemonLifecycleState::Draining, Some("restarting".into()))
                 .unwrap();
@@ -358,26 +376,39 @@ mod tests {
             }) if lifecycle == "draining"
         ));
 
-        tracker
-            .set_state(DaemonLifecycleState::Disabled, None)
+        use xmatrix_cli_core::daemon_control::{wake_after_naming, wake_disabled_after_rejoin};
+        for state in [
+            DaemonLifecycleState::Disabled,
+            DaemonLifecycleState::NameRequired,
+        ] {
+            tracker.set_state(state, None).unwrap();
+            let hub = "https://example.com";
+            let wake = async {
+                if state == DaemonLifecycleState::NameRequired {
+                    assert!(!wake_disabled_after_rejoin(&root, hub).await.unwrap());
+                    assert!(
+                        !wake_after_naming(&root, "https://other.example.com")
+                            .await
+                            .unwrap()
+                    );
+                    wake_after_naming(&root, hub).await
+                } else {
+                    assert!(!wake_after_naming(&root, hub).await.unwrap());
+                    wake_disabled_after_rejoin(&root, hub).await
+                }
+            };
+            let receive = async {
+                let command = commands.recv().await.unwrap();
+                assert_eq!(command.only_if_idle, Some(state));
+                command.response.send(tracker.control_response()).unwrap();
+            };
+            tokio::time::timeout(std::time::Duration::from_secs(8), async {
+                let (woke, ()) = tokio::join!(wake, receive);
+                assert!(woke.unwrap());
+            })
+            .await
             .unwrap();
-        let receive = async {
-            let command = commands.recv().await.unwrap();
-            assert!(command.only_if_disabled);
-            command.response.send(tracker.control_response()).unwrap();
-        };
-        tokio::time::timeout(std::time::Duration::from_secs(8), async {
-            let (woke, ()) = tokio::join!(
-                xmatrix_cli_core::daemon_control::wake_disabled_after_rejoin(
-                    &root,
-                    "https://example.com"
-                ),
-                receive
-            );
-            assert!(woke.unwrap());
-        })
-        .await
-        .unwrap();
+        }
         drop(server);
         assert!(!root.join("daemon-control.json").exists());
         let _ = std::fs::remove_dir_all(root);

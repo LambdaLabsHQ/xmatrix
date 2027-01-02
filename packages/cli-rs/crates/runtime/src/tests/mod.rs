@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+pub(crate) use xmatrix_test_support::crate_manifest_dir as test_manifest_dir;
 pub(crate) use xmatrix_test_support::process_env_lock as test_process_env_lock;
 
 include!("tests_daemon_session.rs");

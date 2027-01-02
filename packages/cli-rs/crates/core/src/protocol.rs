@@ -31,14 +31,12 @@ impl HubRoutes {
         "/api/machine-daemon/github/repository-token";
     pub const MACHINE_DAEMON_RUN_CHECKOUT: &str = "/api/machine-daemon/runs/checkout";
     pub const MACHINE_DAEMON_HANDOFF_RELAY: &str = "/api/machine-daemon/handoff-relay";
-    pub const MACHINE_DAEMON_HANDOFF_PIPE: &str = "/ws/handoff-pipe";
     pub const SECRETS: &str = "/api/secrets";
     pub const RUN_SECRETS: &str = "/api/run-secrets";
     pub const CONNECTOR_USAGE: &str = "/api/connectors/usage";
     pub const SECRET_REQUESTS: &str = "/api/secret-requests";
     pub const HARNESS_SIGN_IN_REQUESTS: &str = "/api/harness-sign-in-requests";
     pub const SETTINGS_REQUESTS: &str = "/api/settings-requests";
-    pub const SETTINGS_REQUEST_STATUS: &str = "/api/settings-requests/status";
     pub const DAEMON_CONTROL: &str = "/api/daemon/control";
     pub const DAEMON_COMMAND_LEASE_RENEW: &str = "/api/daemon/command-lease/renew";
     pub const DAEMON_COMMAND_ADMIT_AUTHORIZE: &str = "/api/daemon/command-admit-authorize";
@@ -1003,7 +1001,7 @@ wire_struct! {
 pub const AGENT_CONNECT_JOIN_CHANNEL_CAPABILITY: &str = "connect_join_channel_v1";
 pub const AGENT_JOIN_EDIT_CATCHUP_CAPABILITY: &str = "join_edit_catchup_v1";
 pub const HUB_CAPABILITY_CHANNEL_DOCUMENT_V1: &str = "channel_document_v1";
-pub const HUB_CAPABILITY_WORKING_PRESENCE_CHAR_SPAN_V1: &str = "working_presence_char_span_v1";
+pub const AGENT_DOCUMENT_EVENTS_CAPABILITY: &str = "channel_document_events_v1";
 pub const AGENT_RUNTIME_LIVE_OUTPUT: &str = "live_output_v1";
 pub const AGENT_RUNTIME_TURN_INTERRUPT: &str = "turn_interrupt_v1";
 pub const AGENT_RUNTIME_QUEUED_CONTROL_SWITCH: &str = "queued_control_switch_v1";
@@ -1108,7 +1106,10 @@ pub(crate) fn runtime_instruction(
         "sentAt": payload["sentAt"],
     }))
     .ok()?;
-    let interrupt = payload["interruptRequested"] == true;
+    let steer = payload
+        .get("steerAllowed")
+        .and_then(serde_json::Value::as_bool);
+    let interrupt = payload["interruptRequested"] == true || steer == Some(true);
     Some(ChannelMessageReceived {
         prompt: Some(format!(
             "xMatrix {} [{}]: {}",
@@ -1118,7 +1119,7 @@ pub(crate) fn runtime_instruction(
         client_message_id: None,
         ack_required: Some(true),
         interrupt_requested: Some(interrupt),
-        steer_allowed: Some(interrupt),
+        steer_allowed: Some(steer.unwrap_or(interrupt)),
         delivery_intent: (mode == "control").then(|| "context".to_string()),
         wake_entity_version: None,
     })
@@ -1254,6 +1255,11 @@ wire_enum! {
             channel_id: String,
             message_id?: String,
             activity: ChannelActivity,
+        },
+        ChannelDocumentAck {
+            message_id: String,
+            channel_id: String,
+            sequence?: u64,
         },
         ChannelMessageAck {
             message_id: String,
@@ -1582,6 +1588,7 @@ wire_enum! {
             channel_id: String,
             agent: SerializedAgent,
         },
+        #[serde(alias = "channel_document_received")]
         ChannelMessageReceived {
             message: ChannelMessage,
             client_message_id?: String,
@@ -1600,6 +1607,7 @@ wire_enum! {
             interrupt_requested?: bool,
             steer_allowed?: bool,
         },
+        #[serde(alias = "channel_document_updated")]
         ChannelMessageUpdated {
             channel_id: String,
             message: ChannelMessage,
@@ -1609,18 +1617,12 @@ wire_enum! {
             channel_id: String,
             messages: Vec<ChannelMessage>,
         },
+        #[serde(alias = "channel_document_dispatched")]
         ChannelMessageDispatched {
             request_id?: String,
             message_id: String,
             channel_id: String,
             recipients: Vec<DispatchRecipient>,
-        },
-        ChannelMessageUndelivered {
-            request_id?: String,
-            message_id: String,
-            channel_id: String,
-            recipient_id: String,
-            recipient_name?: String,
         },
         BlockStreamResult {
             request_id?: String,
@@ -2114,6 +2116,67 @@ mod tests {
         assert!(channel_page_co_write(&message).unwrap().active);
         message.message_id = "ordinary".into();
         assert!(channel_page_co_write(&message).is_none());
+
+        for (interrupt_in, steer_in, expected_interrupt, expected_steer) in [
+            (true, true, true, true),
+            (false, true, true, true),
+            (true, false, true, false),
+        ] {
+            let doc_comment = AgentInstanceServerMessage::AgentInboxWake {
+                channel_id: "c".into(),
+                inbox_id: "instruction:document-comment:1".into(),
+                source_block_id: Some("blk-1".into()),
+                wake_kind: "document-comment".into(),
+                payload: json!({
+                    "from": {"kind": "user", "label": "Daniel"},
+                    "body": "Why?",
+                    "sentAt": "2026-12-27T20:00:00Z",
+                    "interruptRequested": interrupt_in,
+                    "steerAllowed": steer_in,
+                    "metadata": { "xmatrixProvenance": "system_fact" }
+                }),
+            };
+            let Some(AgentInstanceServerMessage::ChannelMessageReceived {
+                interrupt_requested,
+                steer_allowed,
+                ..
+            }) = runtime_instruction(doc_comment)
+            else {
+                panic!("missing document-comment instruction");
+            };
+            assert_eq!(
+                (interrupt_requested, steer_allowed),
+                (Some(expected_interrupt), Some(expected_steer))
+            );
+        }
+
+        let doc_comment_crystallize = AgentInstanceServerMessage::AgentInboxWake {
+            channel_id: "c".into(),
+            inbox_id: "instruction:document-comment:deadbeef".into(),
+            source_block_id: Some("blk-1".into()),
+            wake_kind: "document-comment".into(),
+            payload: json!({
+                "from": {"kind": "user", "label": "Daniel"},
+                "body": "Crystallize comment cmt-1",
+                "sentAt": "2026-12-28T12:00:00Z",
+                "interruptRequested": true,
+                "steerAllowed": false,
+                "metadata": {
+                    "xmatrixProvenance": "system_fact",
+                    "xmatrixDocumentCommentWake": { "version": 1, "commentId": "cmt-1", "crystallize": true }
+                }
+            }),
+        };
+        let Some(AgentInstanceServerMessage::ChannelMessageReceived {
+            interrupt_requested,
+            steer_allowed,
+            ..
+        }) = runtime_instruction(doc_comment_crystallize)
+        else {
+            panic!("expected document-comment instruction");
+        };
+        assert_eq!(interrupt_requested, Some(true));
+        assert_eq!(steer_allowed, Some(false));
 
         let AgentInstanceServerMessage::AgentSwitchContinuation {
             channel_id,

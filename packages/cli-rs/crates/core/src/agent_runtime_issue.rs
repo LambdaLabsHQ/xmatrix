@@ -17,9 +17,11 @@ pub(crate) struct RuntimeIssueTracker {
     pub(crate) issue: Option<AgentRuntimeIssue>,
     pub(crate) notice: Option<AgentRuntimeNotice>,
     active: bool,
+    busy: bool,
     channel: Option<String>,
     thread: Option<String>,
     turn: Option<String>,
+    ended_turn: Option<String>,
     execution: Option<String>,
     last_progress: u64,
     waiting: bool,
@@ -44,22 +46,43 @@ impl RuntimeIssueTracker {
         let execution = state
             .and_then(|s| s.execution.as_ref())
             .map(|e| e.execution_id.as_str());
+        let is_busy = match status {
+            Some(s) => s == "busy",
+            None => self.busy || previous_status == Some("busy"),
+        };
+        let became_busy = status == Some("busy") && previous_status != Some("busy");
         let new_execution = execution.is_some() && execution != self.execution.as_deref();
-        if status == Some("busy") && previous_status != Some("busy") || new_execution {
+        let next_turn = state.and_then(|s| s.active_turn_id.as_deref());
+        let prev_turn = self.turn.as_deref().or(self.ended_turn.as_deref());
+        let new_turn = is_busy
+            && next_turn.is_some()
+            && next_turn != prev_turn
+            && (prev_turn.is_some() || !self.active);
+        if became_busy || new_execution {
             *self = Self {
                 active: true,
+                busy: is_busy,
                 last_progress: now,
                 ..Self::default()
             };
+        } else {
+            self.busy = is_busy;
+            if new_turn {
+                self.reset_turn(now);
+            }
         }
         if let Some(state) = state {
             if state.active_channel_id.is_some() {
                 self.channel = state.active_channel_id.clone();
             }
-            if state.active_thread_id.is_some() {
+            if state.active_thread_id.is_some()
+                && (self.active || new_turn || became_busy || new_execution)
+            {
                 self.thread = state.active_thread_id.clone();
             }
-            if state.active_turn_id.is_some() {
+            if state.active_turn_id.is_some()
+                && state.active_turn_id.as_deref() != self.ended_turn.as_deref()
+            {
                 self.turn = state.active_turn_id.clone();
             }
             if execution.is_some() {
@@ -80,6 +103,7 @@ impl RuntimeIssueTracker {
         self.waiting = waiting;
         if status.is_some_and(|s| s != "busy") {
             self.active = false;
+            self.busy = false;
             self.tools.clear();
             self.uncorrelated_tool = false;
             self.clear_transient_issue();
@@ -96,47 +120,60 @@ impl RuntimeIssueTracker {
         let Some(payload) = trace.get("payload").filter(|v| v.is_object()) else {
             return;
         };
+        if self.channel.as_deref().is_some_and(|id| id != channel) {
+            return;
+        }
         let thread = string(payload, "threadId");
         let turn = string(payload, "turnId");
-        if self.channel.as_deref().is_some_and(|id| id != channel)
-            || mismatched(self.turn.as_deref(), turn)
+        let category = string(payload, "category").unwrap_or_default();
+        let status = string(payload, "status").unwrap_or_default();
+        let start = phase == "turn_started"
+            || phase == "runtime_event" && category == "turn" && status == "started";
+        if start {
+            // Busy presence normally precedes the trace. A start marker begins a
+            // new turn when inactive or when the turn/thread scope advances within
+            // a busy execution; repeated markers for the same active turn keep retries.
+            let scope_changed = mismatched(self.turn.as_deref(), turn)
+                || (turn.is_none() && mismatched(self.thread.as_deref(), thread));
+            if !self.active || (self.busy && scope_changed) {
+                if !self.busy {
+                    if self
+                        .issue
+                        .as_ref()
+                        .is_some_and(|i| i.kind == AgentRuntimeIssueKind::Failed)
+                    {
+                        return;
+                    }
+                    *self = Self {
+                        active: true,
+                        last_progress: now,
+                        ..Self::default()
+                    };
+                } else {
+                    self.reset_turn(now);
+                }
+                self.channel = Some(channel.to_owned());
+                self.thread = thread.map(str::to_owned);
+                self.turn = turn.map(str::to_owned);
+                return;
+            }
+            self.bind_scope(channel, thread, turn);
+            if self.issue.is_none() {
+                self.last_progress = now;
+            }
+            return;
+        }
+        if mismatched(self.turn.as_deref(), turn)
             || (turn.is_none() && mismatched(self.thread.as_deref(), thread))
         {
             return;
         }
-        let category = string(payload, "category").unwrap_or_default();
-        let status = string(payload, "status").unwrap_or_default();
         if phase == "runtime_event" && category == "notice" {
             if matches!(status, "info" | "warning" | "error" | "unknown") {
                 self.notice = Some(AgentRuntimeNotice {
                     severity: status.into(),
                     since_millis: now,
                 });
-            }
-            return;
-        }
-        let start = phase == "turn_started"
-            || phase == "runtime_event" && category == "turn" && status == "started";
-        if start {
-            // Busy presence normally precedes the trace. A start marker only
-            // creates a turn when inactive; repeated markers do not hide retries.
-            if !self.active {
-                if self
-                    .issue
-                    .as_ref()
-                    .is_some_and(|i| i.kind == AgentRuntimeIssueKind::Failed)
-                {
-                    return;
-                }
-                *self = Self {
-                    active: true,
-                    last_progress: now,
-                    ..Self::default()
-                };
-            }
-            self.bind_scope(channel, thread, turn);
-            if self.issue.is_none() {
-                self.last_progress = now;
             }
             return;
         }
@@ -163,10 +200,13 @@ impl RuntimeIssueTracker {
             self.issue = None;
             self.tools.clear();
             self.uncorrelated_tool = false;
+            self.ended_turn = self.turn.take().or_else(|| turn.map(str::to_owned));
+            self.thread = None;
         } else if matches!(
             phase,
             "tool_call"
                 | "tool_call_update"
+                | "tool_call_delta"
                 | "tool_call_started"
                 | "tool_call_completed"
                 | "tool_result"
@@ -207,6 +247,17 @@ impl RuntimeIssueTracker {
         {
             self.set_issue(AgentRuntimeIssueKind::Stalled, self.last_progress);
         }
+    }
+
+    fn reset_turn(&mut self, now: u64) {
+        self.active = true;
+        self.issue = None;
+        self.last_progress = now;
+        self.tools.clear();
+        self.uncorrelated_tool = false;
+        self.thread = None;
+        self.turn = None;
+        self.ended_turn = None;
     }
 
     fn bind_scope(&mut self, channel: &str, thread: Option<&str>, turn: Option<&str>) {
@@ -257,15 +308,33 @@ impl RuntimeIssueTracker {
             .or_else(|| string(item, "id"))
             .or_else(|| string(item, "tool_use_id"))
             .or_else(|| string(update, "toolCallId"));
-        let status = string(update, "status").unwrap_or(status);
+        let status = string(update, "status")
+            .unwrap_or(status)
+            .trim()
+            .to_ascii_lowercase();
         let ended = matches!(phase, "tool_result" | "tool_call_completed")
-            || matches!(status, "completed" | "failed" | "cancelled");
+            || matches!(
+                status.as_str(),
+                "completed"
+                    | "failed"
+                    | "cancelled"
+                    | "canceled"
+                    | "error"
+                    | "done"
+                    | "succeeded"
+                    | "finished"
+                    | "rejected"
+                    | "aborted"
+            );
         if ended {
             if let Some(id) = id {
                 self.tools.remove(id);
             }
         } else if matches!(phase, "tool_call_started" | "tool_call")
-            || matches!(status, "started" | "pending" | "in_progress")
+            || matches!(
+                status.as_str(),
+                "started" | "pending" | "in_progress" | "inprogress" | "running"
+            )
         {
             if let Some(id) = id.filter(|id| id.len() <= 512) {
                 if self.tools.len() < MAX_OPEN_TOOLS {

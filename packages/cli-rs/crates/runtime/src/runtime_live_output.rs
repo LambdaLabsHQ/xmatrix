@@ -111,15 +111,6 @@ pub(crate) enum ReplyAnchor<'a> {
     Under(&'a str),
 }
 
-impl<'a> ReplyAnchor<'a> {
-    pub(crate) fn marker(self) -> (&'static str, &'a str) {
-        match self {
-            Self::After(id) => ("after", id),
-            Self::Under(id) => ("under", id),
-        }
-    }
-}
-
 /// Unified single-writer DO stream opened for this reply (`block_stream_v1`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ClosedBlockStream {
@@ -189,6 +180,9 @@ struct ActiveBlockStream {
     base_body: Option<String>,
     expected_entity_version: Option<u64>,
     opened: bool,
+    /// Preserved across `reset_for_reopen` so an abort after WS reconnect still
+    /// sends `BlockStreamAbort` for a stream Hub already opened.
+    ever_opened: bool,
     sent_bytes: usize,
     seq: u64,
     /// Connection generation on which `BlockStreamOpen` was transmitted; a mismatch
@@ -225,6 +219,7 @@ impl ActiveBlockStream {
             base_body,
             expected_entity_version,
             opened: false,
+            ever_opened: false,
             sent_bytes: 0,
             seq: 0,
             ws_generation: 0,
@@ -266,6 +261,7 @@ impl ActiveBlockStream {
         };
         self.sent_bytes = initial.len();
         self.opened = true;
+        self.ever_opened = true;
         self.reopening = false;
         Some(AgentInstanceClientMessage::BlockStreamOpen {
             request_id: None,
@@ -1320,7 +1316,7 @@ impl Reporter {
     }
 
     fn push_block_stream_abort(&mut self, bs: ActiveBlockStream, reason: &str) {
-        if bs.opened {
+        if bs.opened || bs.ever_opened {
             self.block_stream_outbox
                 .push_back(ActiveBlockStream::abort_frame(
                     &self.channel_id,
@@ -1379,6 +1375,11 @@ impl Reporter {
     }
 
     fn open_reply_draft(&mut self, attrs: SayAttrs) {
+        if let Some(prev) = self.draft.take()
+            && let Some(bs) = prev.block_stream
+        {
+            self.push_block_stream_abort(bs, "replaced");
+        }
         let targets_local = attrs.targets_channel(&self.channel_id);
         let active = active_turn(&self.channel_id);
         if active.as_ref().and_then(|t| t.execution_id.as_ref()) != self.turn.execution_id.as_ref()
@@ -1675,28 +1676,20 @@ impl Reporter {
             && draft.attrs.control.is_none()
         {
             let creating = draft.target_block_id.is_none() && draft.attrs.patch.is_none();
-            let connector_command = creating
-                && xmatrix_cli_core::message_interaction::is_connector_command_block(body);
             let anchor = draft
                 .target_block_id
                 .as_ref()
                 .or(creating.then_some(&draft.message_id));
             if let Some(id) = anchor {
-                if !connector_command {
-                    self.anchor_message_id = Some(id.clone());
-                }
+                self.anchor_message_id = Some(id.clone());
                 // The first explicit edit may establish self. Editing a different
-                // passage later must not move an existing write cursor. Newly
-                // created connector command blocks (`@provider:action:...`) never
-                // claim `self` so later `edit:self`/`patch:self` prose updates
-                // cannot clobber them.
-                if !connector_command
-                    && (creating
-                        || self
-                            .turn
-                            .target()
-                            .as_ref()
-                            .is_none_or(|current| current == id))
+                // passage later must not move an existing write cursor.
+                if creating
+                    || self
+                        .turn
+                        .target()
+                        .as_ref()
+                        .is_none_or(|current| current == id)
                 {
                     self.turn.stage(&draft.message_id, id, progress);
                 }
@@ -2029,9 +2022,10 @@ use dispatch::{
 #[allow(unused_imports)]
 pub(crate) use dispatch::{
     PendingNonFinalContinuation, carry_live_sync_across_continuation, edit_abandoned,
-    note_external_steer, observe_trace, reply_abandoned, set_default_reply_anchor, set_human_turn,
-    set_trigger_message, take_live_sync_nudge, take_pending_non_final_continuation,
-    text_with_message_id, thinking, tool, writes_a_page,
+    mark_crystallize_comment_handled, note_external_steer, observe_trace, reply_abandoned,
+    set_crystallize_comments, set_default_reply_anchor, set_human_turn, set_trigger_message,
+    take_live_sync_nudge, take_pending_non_final_continuation, text_with_message_id, thinking,
+    tool, writes_a_page,
 };
 use dispatch::{default_reply_placement_for_channel, trigger_message_for_channel};
 

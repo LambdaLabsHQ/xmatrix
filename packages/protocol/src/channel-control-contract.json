@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "description": "Single cross-language source of truth for Channel control boundaries across @xmatrix/protocol, @xmatrix/hub, apps/web, packages/cli-rs, and Agent runtime prompts.",
   "singleMessageWriteBoundary": {
-    "file": "packages/hub/src/postgres-message-authority.ts",
+    "file": "packages/hub/src/postgres-document-entry-authority.ts",
     "functions": [
       "postgresMessageAppend",
       "postgresMessageMutation"

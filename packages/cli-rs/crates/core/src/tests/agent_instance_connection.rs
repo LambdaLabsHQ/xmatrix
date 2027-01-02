@@ -1,8 +1,5 @@
 mod agent_socket_fixture {
-    include!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/support/agent_socket_fixture.rs"
-    ));
+    include!("../../tests/support/agent_socket_fixture.rs");
 }
 
 use std::collections::{HashMap, VecDeque};
@@ -354,7 +351,7 @@ async fn paused_timers_cover_heartbeat_commit_timeout_and_trace_reaping() {
     let frame = frames.recv().await.unwrap();
     ping.abort();
     assert_eq!(frame, EDGE_HEARTBEAT_FRAME);
-    let hub_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+    let hub_path = std::path::Path::new(xmatrix_test_support::crate_manifest_dir())
         .join("../../../protocol/src/connections/human.ts");
     if hub_path.exists() {
         assert!(

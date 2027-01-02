@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use crate::hub::{Hub, channel_path, with_query};
 use crate::{
     AgentSenderIdentity, OutgoingMessage, agent_sender_env_value, append_message,
-    command_refusal_message, load_channel_file_attachments, message_receipt,
+    command_refusal_message, load_channel_file_attachments, block_receipt,
     upload_channel_file_attachments, uploaded_attachment_bindings,
 };
 
@@ -62,7 +62,7 @@ pub async fn send_marked_reply(
         return Err("a final reply requires the authenticated Agent Run session".into());
     }
     let message_id =
-        message_receipt::validated_message_id(reply.message_id).map_err(|e| e.to_string())?;
+        block_receipt::validated_message_id(reply.message_id).map_err(|e| e.to_string())?;
     let pending = load_channel_file_attachments(reply.attachments).map_err(|e| e.to_string())?;
     let resolved = hub
         .resolve_channel(channel_id)
@@ -112,7 +112,7 @@ pub async fn edit_marked_reply_with_options(
         return Err("new block text is required".into());
     }
     let message_id =
-        message_receipt::validated_message_id(message_id.trim()).map_err(|e| e.to_string())?;
+        block_receipt::validated_message_id(message_id.trim()).map_err(|e| e.to_string())?;
     xmatrix_cli_core::presentation_barrier::wait_for_current_presentation().await;
     let hub = Hub::new(hub_url, token);
     let (channel, patch_route) = hub
@@ -168,17 +168,6 @@ pub async fn edit_marked_reply_with_options(
             .and_then(|b| b["sequence"].as_u64())
             .filter(|seq| *seq > 0),
     })
-}
-
-pub async fn fetch_document_section(
-    hub_url: &str,
-    token: &str,
-    channel_id: &str,
-    block_id: &str,
-) -> Result<String, String> {
-    fetch_document_section_snapshot(hub_url, token, channel_id, block_id)
-        .await
-        .map(|s| s.body)
 }
 
 pub async fn fetch_document_section_snapshot(

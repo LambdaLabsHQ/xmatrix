@@ -68,8 +68,7 @@ impl AcpSession {
         if first_doc_gate_path.is_some() {
             if config.flavor == AcpVendorFlavor::Grok
                 && crate::runtime_first_doc_gate::is_real_vendor_launcher(cmd, "grok")
-                && let Some(plugin_dir) =
-                    crate::runtime_first_doc_gate::process_grok_plugin_dir()
+                && let Some(plugin_dir) = crate::runtime_first_doc_gate::process_grok_plugin_dir()
             {
                 crate::runtime_first_doc_gate::inject_grok_plugin_dir_arg(
                     &mut app_args,
@@ -78,8 +77,7 @@ impl AcpSession {
                 grok_post_tool_nudge = true;
             } else if config.uses_antigravity_transcript
                 && crate::runtime_first_doc_gate::is_real_vendor_launcher(cmd, "antigravity")
-                && let Some(add_dir) =
-                    crate::runtime_first_doc_gate::process_antigravity_add_dir()
+                && let Some(add_dir) = crate::runtime_first_doc_gate::process_antigravity_add_dir()
             {
                 crate::runtime_first_doc_gate::inject_antigravity_add_dir_arg(
                     &mut app_args,
@@ -708,7 +706,10 @@ impl AcpSession {
         self.notify("notifications/initialized", None).await?;
 
         if let Some(authenticate) = self.config.authenticate.clone() {
-            let method_id = authenticate.str_field("methodId").unwrap_or("login").to_string();
+            let method_id = authenticate
+                .str_field("methodId")
+                .unwrap_or("login")
+                .to_string();
             if let Err(err) = self.request("authenticate", Some(authenticate)).await {
                 eprintln!(
                     "{} {} authenticate({method_id}) failed: {err}; continuing if the agent already has credentials",
@@ -913,7 +914,8 @@ impl AcpSession {
             .to_string();
         let boolean = parameter.kind == Some(protocol::HarnessParameterKind::Boolean);
         let session_id = self.session_id_or_err()?;
-        let mut params = serde_json::json!({ "sessionId": session_id, "configId": id, "value": value });
+        let mut params =
+            serde_json::json!({ "sessionId": session_id, "configId": id, "value": value });
         if boolean {
             params["type"] = serde_json::json!("boolean");
             params["value"] = serde_json::json!(
@@ -1253,9 +1255,9 @@ impl AcpSession {
         let mut saw_thought = false;
         let mut saw_plan = false;
         let fail_turn = |self_ref: &mut Self,
-                             goals: &mut AcpTurnGoalState<'_>,
-                             watch: &mut AcpTurnWatch,
-                             close_inbox: bool| {
+                         goals: &mut AcpTurnGoalState<'_>,
+                         watch: &mut AcpTurnWatch,
+                         close_inbox: bool| {
             goals.absorb_steered();
             self_ref.current_goal = goals.published.clone();
             if close_inbox {
@@ -1343,6 +1345,7 @@ impl AcpSession {
                                 saw_output,
                                 saw_tool_call,
                                 externally_terminated,
+                                deferred_turn_failed: None,
                             }),
                         )
                         .await);
@@ -1375,6 +1378,7 @@ impl AcpSession {
                                 saw_output,
                                 saw_tool_call,
                                 externally_terminated,
+                                deferred_turn_failed: None,
                             }),
                         )
                         .await);
@@ -1453,6 +1457,7 @@ impl AcpSession {
                             saw_output,
                             saw_tool_call,
                             externally_terminated: false,
+                            deferred_turn_failed: None,
                         }),
                     )
                     .await);
@@ -1702,7 +1707,10 @@ impl AcpSession {
                     goals.active_command.as_ref(),
                     goals.published.as_ref(),
                 ) && (goals.latest.is_none()
-                    || (goals.latest.as_ref().is_some_and(|g| g.active == Some(true))
+                    || (goals
+                        .latest
+                        .as_ref()
+                        .is_some_and(|g| g.active == Some(true))
                         && goal.active == Some(false)))
                 {
                     goals.publish_live(goal);
@@ -1896,10 +1904,8 @@ impl AcpSession {
                                 &mut latest_model,
                             )
                             .await;
-                        let restart_after_turn = !matches!(
-                            cancel_outcome,
-                            AcpTimeoutCancelOutcome::UnwoundCleanly
-                        );
+                        let restart_after_turn =
+                            !matches!(cancel_outcome, AcpTimeoutCancelOutcome::UnwoundCleanly);
                         fail_turn(self, &mut goals, &mut watch, false);
                         return Ok(acp_emit_failed_turn(
                             &trace,
@@ -1966,6 +1972,7 @@ impl AcpSession {
                 saw_output,
                 saw_tool_call,
                 externally_terminated,
+                deferred_turn_failed: None,
             }),
         )
         .await)
@@ -2348,14 +2355,31 @@ async fn acp_emit_failed_turn(
     model: Option<String>,
     acp_recovery: Option<AcpTurnRecoveryHint>,
 ) -> CodexTurnResult {
-    trace
-        .send(
-            "turn_failed",
-            usage.clone(),
-            model.clone(),
-            turn_ids.payload(serde_json::json!({ "error": trace_error })),
-        )
-        .await;
+    // When automatic recovery may still continue this logical turn, defer the
+    // terminal `turn_failed` trace until recovery is declined or restart fails
+    // so live-output / page co-write / runtime-issue trackers do not flash
+    // `Turn failed` or prematurely close the turn during recovery.
+    let acp_recovery = match acp_recovery {
+        Some(mut hint) => {
+            hint.deferred_turn_failed = Some(AcpDeferredTurnFailedTrace {
+                session_id: turn_ids.session_id.to_string(),
+                turn_id: turn_ids.turn_id.to_string(),
+                error: trace_error,
+            });
+            Some(hint)
+        }
+        None => {
+            trace
+                .send(
+                    "turn_failed",
+                    usage.clone(),
+                    model.clone(),
+                    turn_ids.payload(serde_json::json!({ "error": trace_error })),
+                )
+                .await;
+            None
+        }
+    };
     CodexTurnResult {
         failure_reported_by_hub: false,
         local_output,
@@ -2457,11 +2481,19 @@ pub(crate) enum AcpRecoveryKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AcpDeferredTurnFailedTrace {
+    pub(crate) session_id: String,
+    pub(crate) turn_id: String,
+    pub(crate) error: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct AcpTurnRecoveryHint {
     pub(crate) kind: AcpRecoveryKind,
     pub(crate) saw_output: bool,
     pub(crate) saw_tool_call: bool,
     pub(crate) externally_terminated: bool,
+    pub(crate) deferred_turn_failed: Option<AcpDeferredTurnFailedTrace>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3078,10 +3110,16 @@ fn acp_account_refusal_detail(display_name: &str, output: &str) -> Option<String
 }
 
 fn acp_session_error_notice_detail(update: &Value) -> Option<String> {
-    if !update.trimmed_str("severity")?.eq_ignore_ascii_case("error") {
+    if !update
+        .trimmed_str("severity")?
+        .eq_ignore_ascii_case("error")
+    {
         return None;
     }
-    match (update.trimmed_str("title"), update.trimmed_str("description")) {
+    match (
+        update.trimmed_str("title"),
+        update.trimmed_str("description"),
+    ) {
         (Some(title), Some(desc)) => Some(format!("{title}: {desc}")),
         (Some(title), None) => Some(title.to_string()),
         (None, Some(desc)) => Some(desc.to_string()),

@@ -135,7 +135,9 @@ async fn connect_imported_session(
             .await?
             .is_none()
         {
-            return Ok(SessionConnectOutcome::status("machine-name-required"));
+            return Ok(SessionConnectOutcome::status(
+                xmatrix_cli_core::daemon_control::MACHINE_NAME_REQUIRED,
+            ));
         }
     }
     match daemon_auth::reload_saved_session_in_local_daemon().await {
@@ -167,36 +169,73 @@ async fn recover_desktop_owner(
 
     let root = config::config_dir();
     let hub = normalized_hub_origin(&import.hub_url);
-    let DaemonControlOutcome::Available(status) = daemon_status(&root).await? else {
-        return Ok(None);
+    // Startup may discover a missing name while Desktop is waiting for
+    // the broker. Follow that transition inside the existing import deadline.
+    let status = loop {
+        let DaemonControlOutcome::Available(status) = daemon_status(&root).await? else {
+            return Ok(None);
+        };
+        if normalized_hub_origin(&status.hub_url) != hub {
+            return Ok(None);
+        }
+        if let Some(owner) = daemon_auth::local_daemon_session_owner().await? {
+            return Ok(Some(owner));
+        }
+        if !matches!(
+            status.lifecycle.as_str(),
+            "starting" | "draining" | "backoff"
+        ) {
+            break status;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
     };
-    if normalized_hub_origin(&status.hub_url) != hub {
-        return Ok(None);
-    }
     match status.lifecycle.as_str() {
-        "disabled" => {
+        "disabled" | xmatrix_cli_core::daemon_control::MACHINE_NAME_REQUIRED => {
             let Some(saved) = load_session_for_hub(&hub)
                 .await
                 .filter(|s| s.user.id == import.user.id)
             else {
                 return Ok(None);
             };
-            let local = config::machine_identity_for_owner(&import.user.id).await?;
-            let machines = xmatrix_cli_agent::list_machine_daemons_api(&hub, &import.token).await?;
-            if !machines.iter().any(|m| {
-                m.user_id == import.user.id
-                    && m.machine_id.as_deref() == Some(local.machine_id.as_str())
-                    && m.paused != Some(true)
-            }) || load_session_for_hub(&hub)
+            let naming =
+                status.lifecycle == xmatrix_cli_core::daemon_control::MACHINE_NAME_REQUIRED;
+            if naming {
+                // Same-owner foreground setup can name the computer before a
+                // broker exists. Only the live broker may authorize the write
+                // to the local session store below.
+                let hostname = xmatrix_cli_core::auth::local_hostname();
+                xmatrix_cli_core::machine_naming::ensure_machine_name(
+                    &saved,
+                    None,
+                    Some(&hostname),
+                )
+                .await?;
+            } else {
+                let local = config::machine_identity_for_owner(&import.user.id).await?;
+                let machines =
+                    xmatrix_cli_agent::list_machine_daemons_api(&hub, &import.token).await?;
+                if !machines.iter().any(|m| {
+                    m.user_id == import.user.id
+                        && m.machine_id.as_deref() == Some(local.machine_id.as_str())
+                        && m.paused != Some(true)
+                }) {
+                    return Ok(None);
+                }
+            }
+            if load_session_for_hub(&hub)
                 .await
                 .is_none_or(|s| s.token != saved.token || s.user.id != saved.user.id)
             {
                 return Ok(None);
             }
-            // This never POSTs rejoin. A removed computer stays removed.
-            wake_disabled_after_rejoin(&root, &hub).await?;
+            // Neither wake can rejoin a retired Machine or stop live work.
+            if naming {
+                xmatrix_cli_core::daemon_control::wake_after_naming(&root, &hub).await?;
+            } else {
+                wake_disabled_after_rejoin(&root, &hub).await?;
+            }
         }
-        "starting" | "draining" | "backoff" => {}
+        "ready" => {}
         _ => return Ok(None),
     }
     loop {

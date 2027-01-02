@@ -2,7 +2,7 @@ use crate::runtime_agent_goal_status::{
     ClaudeTranscriptWatcher, claude_goal_status_from_result_text,
     claude_goal_status_from_transcript_line, goal_status_represents_absence,
 };
-use crate::runtime_claude_messages::{
+use crate::runtime_claude_blocks::{
     claude_assistant_delta_for_message, claude_assistant_text, claude_init_details,
     claude_message_id, claude_runtime_notice_payload, claude_tool_item_key,
     claude_tool_result_blocks, claude_tool_use_blocks,
@@ -2292,7 +2292,7 @@ async fn a_stalled_first_enrollment_can_be_diagnosed_and_stopped() {
         let advice = xmatrix_cli_account::pending_connection_advice(root.path(), &url)
             .await
             .expect("stalled enrollment advice");
-        assert!(advice.contains("daemon status") && advice.contains("daemon restart"));
+        assert!(advice.contains("daemon doctor") && advice.contains("network"));
         stop.send(true).unwrap();
         stream
     };

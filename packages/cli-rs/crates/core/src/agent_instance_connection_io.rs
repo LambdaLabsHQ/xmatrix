@@ -1043,30 +1043,38 @@ pub(super) fn remember_channel_edit_cursor(
     }
 }
 
+fn ack_channel_seq(ack: &AgentInstanceClientMessage) -> Option<(&str, u64)> {
+    match ack {
+        AgentInstanceClientMessage::ChannelDocumentAck {
+            channel_id,
+            sequence: Some(seq),
+            ..
+        }
+        | AgentInstanceClientMessage::ChannelMessageAck {
+            channel_id,
+            sequence: Some(seq),
+            ..
+        } => Some((channel_id.as_str(), *seq)),
+        _ => None,
+    }
+}
+
 pub(super) fn remember_last_channel_ack(
     last_channel_acks: &Mutex<HashMap<String, AgentInstanceClientMessage>>,
     ack: &AgentInstanceClientMessage,
 ) {
-    let AgentInstanceClientMessage::ChannelMessageAck {
-        channel_id,
-        sequence: Some(sequence),
-        ..
-    } = ack
-    else {
+    let Some((channel_id, sequence)) = ack_channel_seq(ack) else {
         return;
     };
     let Ok(mut acks) = last_channel_acks.lock() else {
         return;
     };
-    let newer = match acks.get(channel_id) {
-        Some(AgentInstanceClientMessage::ChannelMessageAck {
-            sequence: Some(stored),
-            ..
-        }) => *sequence > *stored,
-        _ => true,
-    };
+    let newer = acks
+        .get(channel_id)
+        .and_then(ack_channel_seq)
+        .is_none_or(|(_, stored)| sequence > stored);
     if newer {
-        acks.insert(channel_id.clone(), ack.clone());
+        acks.insert(channel_id.to_string(), ack.clone());
     }
 }
 

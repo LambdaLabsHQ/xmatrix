@@ -1,8 +1,5 @@
 mod attachment_fixture {
-    include!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../core/tests/support/attachment_fixture.rs"
-    ));
+    include!("../../../core/tests/support/attachment_fixture.rs");
 }
 
 fn seeded_inbound_messages() -> Vec<InboundChannelMessage> {
@@ -98,6 +95,12 @@ fn inbound_prompt_rendering_hub_prompts_comments_replies_and_browser_pages() {
     let mut rev = mk_msg(Some(hub));
     rev.entity_version = Some(2);
     assert_eq!(rev.prompt_text(&agent, None), hub);
+    rev.previous_body = Some("look".into());
+    rev.body = "look again".into();
+    let supplied =
+        "Hub context\n\n[Edit diff]\nblockId=m-hub v2 charOffset=[4,10) UTF-16\n+  again";
+    rev.hub_prompt = Some(supplied.into());
+    assert_eq!(rev.prompt_text(&agent, None), supplied);
     let with_files = mk_msg(Some(hub)).prompt_text(&agent, Some(&f1));
     assert!(with_files.starts_with(hub) && with_files.ends_with("\n\nLocal copies:\n- image one.png at /tmp/one.png (68 bytes, image/png) — read this file to view the image"));
     assert!(
@@ -106,15 +109,18 @@ fn inbound_prompt_rendering_hub_prompts_comments_replies_and_browser_pages() {
             .starts_with("xMatrix channel chan-hub-prompt blockId=m-hub deliveredAt=")
     );
 
-    // Edited child uses `after:` anchor; inline comment keeps comment thread reply anchor.
+    // No Hub prompt: include the source change without suggesting a reply location.
     let mut edited = test_channel_message("m2", "chan-anchored-reply", "What does this mean?");
     edited.entity_version = Some(2);
     edited.parent_message_id = Some("m1".into());
+    edited.previous_body = Some("What?".into());
     let edited_prompt = inbound_channel_batch_prompt(
         &[inbound_channel_message_from_event(channel_live_event(edited, None, None)).unwrap()],
         &agent,
     );
-    assert!(edited_prompt.contains("⟦doc after:m2⟧") && !edited_prompt.contains("⟦doc under:m2⟧"));
+    assert!(edited_prompt.contains("blockId=m2 v2 charOffset=[4,19) UTF-16"));
+    assert!(edited_prompt.contains("+  does this mean"));
+    assert!(!edited_prompt.contains("⟦doc ") && !edited_prompt.contains("document placement"));
 
     let mut croot = test_channel_message(
         "c11",
@@ -129,18 +135,8 @@ fn inbound_prompt_rendering_hub_prompts_comments_replies_and_browser_pages() {
         Some(crate::runtime_live_output::ReplyAnchor::After("c11"))
     );
     let cp = inbound_channel_batch_prompt(&[root_msg], &agent);
-    for needle in [
-        "ALWAYS reply inside the original comment thread",
-        "⟦doc comment reply:c11⟧",
-        "[label](#doc:b10)",
-        "⟦doc patch:b10⟧",
-        "⟦doc comment resolve:c11⟧",
-        "decide for yourself whether to mark",
-        "resolved comments and replies disappear from the document flow",
-    ] {
-        assert!(cp.contains(needle), "missing {needle}");
-    }
-    assert!(!cp.contains("Do NOT blindly reply"));
+    assert!(cp.contains("[Inline comment] commentId=c11 blockId=b10"));
+    assert!(!cp.contains("⟦doc "));
 
     let mut creply = test_channel_message("r13", "chan-comment", "给我找几个例子？");
     creply.parent_message_id = Some("b10".into());
@@ -148,6 +144,13 @@ fn inbound_prompt_rendering_hub_prompts_comments_replies_and_browser_pages() {
     let mut reply_msg =
         inbound_channel_message_from_event(channel_live_event(creply, None, None)).unwrap();
     reply_msg.hub_prompt = Some("xMatrix channel chan-comment #13 blockId=r13 from Daniel [user]:给我找几个例子？\n\n[xMatrix document placement] This message is a reply in inline comment #11 (c11) on block #10 (b10).".into());
+    assert_eq!(
+        reply_msg.reply_anchor(),
+        Some(crate::runtime_live_output::ReplyAnchor::After("r13"))
+    );
+
+    reply_msg.parent_message_id = None;
+    reply_msg.hub_prompt = Some("More?\n\n[Inline comment] commentId=c11 blockId=b10".into());
     assert_eq!(
         reply_msg.reply_anchor(),
         Some(crate::runtime_live_output::ReplyAnchor::After("r13"))
@@ -803,9 +806,27 @@ fn codex_errors_transport_recovery_and_trace_normalization() {
             Some("connection retrying: Reconnecting... 2/5 | request timed out")
         )
     );
+    let will_retry_p = codex_runtime_trace_payload(
+        "error",
+        &serde_json::json!({"willRetry": true, "error":{"message":"503 Server overloaded"},"threadId":"thread-1","turnId":"turn-1"}),
+        "thread-1",
+        Some("turn-1"),
+    );
+    assert_eq!(
+        (
+            will_retry_p["category"].as_str(),
+            will_retry_p["status"].as_str(),
+            will_retry_p["summary"].as_str()
+        ),
+        (
+            Some("connection"),
+            Some("retrying"),
+            Some("connection retrying: 503 Server overloaded")
+        )
+    );
     let fatal_p = codex_runtime_trace_payload(
         "error",
-        &serde_json::json!({"error":{"message":"Model unavailable"}}),
+        &serde_json::json!({"willRetry": false, "error":{"message":"Model unavailable"}}),
         "thread-1",
         None,
     );
@@ -1041,4 +1062,87 @@ async fn agent_disconnect_fallback_and_catchup_task_context() {
             && prompt.contains("Latest contextual edit"),
         "{prompt}"
     );
+}
+
+#[tokio::test]
+async fn pending_turn_failure_resends_while_idle_but_clears_on_turn_running() {
+    crate::clear_pending_turn_failure();
+    let agent = test_serialized_agent("pending-failure-reconnect");
+    let (url, frames, _, _) = trace_fixture_hub(agent.clone()).await;
+    let relay = Arc::new(test_relay_client(url, "pending-failure-reconnect", "codex"));
+    relay.register().await.expect("register relay");
+
+    // 1. Previous turn fails and goes idle -> idle reconnect still resends the unresolved failure.
+    send_presence(relay.as_ref(), Some("busy"), PresencePatch::default());
+    crate::report_turn_failure(relay.as_ref(), Some("ch-1"), &agent, "previous boom", false);
+    send_presence(relay.as_ref(), Some("idle"), PresencePatch::default());
+    let before_idle_reconnect = frames.lock().unwrap().len();
+    crate::emit_agent_connection_reconnected_lifecycle(relay.as_ref(), Some("ch-1"), &agent);
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let replayed = frames
+                .lock()
+                .unwrap()
+                .iter()
+                .skip(before_idle_reconnect)
+                .any(|f| f["type"] == "agent_lifecycle" && f["reason"] == "turn_failed");
+            if replayed {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("idle reconnect must resend unresolved pending turn failure");
+
+    // 2. New turn starts (`turn_running`) -> mid-turn WS reconnect must NOT replay stale turn_failed
+    // or mark the healthy running turn's runtimeState.issue as failed.
+    send_presence(relay.as_ref(), Some("busy"), PresencePatch::default());
+    write_current_run_status("turn_running", false, None);
+    let before_running_reconnect = frames.lock().unwrap().len();
+    crate::emit_agent_connection_reconnected_lifecycle(relay.as_ref(), Some("ch-1"), &agent);
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let reconnected = frames
+                .lock()
+                .unwrap()
+                .iter()
+                .skip(before_running_reconnect)
+                .any(|f| {
+                    f["type"] == "agent_lifecycle"
+                        && f["layer"] == "transport"
+                        && f["status"] == "reconnected"
+                });
+            if reconnected {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("mid-turn reconnect should publish transport reconnected");
+    tokio::time::sleep(Duration::from_millis(80)).await;
+
+    let after_running: Vec<Value> = frames
+        .lock()
+        .unwrap()
+        .iter()
+        .skip(before_running_reconnect)
+        .cloned()
+        .collect();
+    assert!(
+        !after_running
+            .iter()
+            .any(|f| f["type"] == "agent_lifecycle" && f["reason"] == "turn_failed"),
+        "turn_running must clear PENDING_TURN_FAILURE before mid-turn reconnect: {after_running:#?}"
+    );
+    assert!(
+        !after_running
+            .iter()
+            .any(|f| f["runtimeState"]["issue"]["kind"] == "failed"),
+        "mid-turn reconnect must not mark running turn Failed: {after_running:#?}"
+    );
+
+    crate::clear_pending_turn_failure();
+    relay.disconnect();
 }

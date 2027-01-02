@@ -234,3 +234,217 @@ fn failure_persistence_cancel_and_ignored_non_failure_traces() {
         assert!(t.issue.is_none());
     }
 }
+
+fn turn_state(channel: &str, thread: Option<&str>, turn: Option<&str>) -> AgentRuntimeState {
+    AgentRuntimeState {
+        active_channel_id: Some(channel.into()),
+        active_thread_id: thread.map(str::to_owned),
+        active_turn_id: turn.map(str::to_owned),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn same_execution_multi_turn_recovery_continuations_and_presence_turn_switch() {
+    // 1. Busy ACP auto-recovery: Turn 1 fails, Turn 2 starts in same execution
+    // (both same turnId after restart and new turnId) -> clears Failed and tracks Turn 2.
+    for (next_thread, next_turn) in [("sess-1", "turn-1"), ("sess-2", "turn-2")] {
+        let mut t = active();
+        obs(
+            &mut t,
+            "ch-1",
+            "turn_failed",
+            json!({"threadId": "sess-1", "turnId": "turn-1"}),
+            2_000,
+        );
+        assert_eq!(
+            t.issue.as_ref().unwrap().kind,
+            AgentRuntimeIssueKind::Failed
+        );
+        obs(
+            &mut t,
+            "ch-1",
+            "turn_started",
+            json!({"threadId": next_thread, "turnId": next_turn}),
+            3_000,
+        );
+        assert!(t.active && t.issue.is_none());
+        obs(
+            &mut t,
+            "ch-1",
+            "runtime_event",
+            json!({"threadId": next_thread, "turnId": next_turn, "category": "connection", "status": "retrying"}),
+            4_000,
+        );
+        assert_eq!(
+            t.issue.as_ref().unwrap().kind,
+            AgentRuntimeIssueKind::Retrying
+        );
+        obs(
+            &mut t,
+            "ch-1",
+            "assistant_delta",
+            json!({"threadId": next_thread, "turnId": next_turn, "delta": "ok"}),
+            5_000,
+        );
+        assert!(t.issue.is_none());
+    }
+
+    // Idle failed state ignores a stray turn_started until presence becomes busy again.
+    let mut idle_failed = active();
+    obs(
+        &mut idle_failed,
+        "ch-1",
+        "turn_failed",
+        json!({"turnId": "turn-1"}),
+        2_000,
+    );
+    idle_failed.observe_presence(Some("busy"), Some("idle"), None, 2_500);
+    obs(
+        &mut idle_failed,
+        "ch-1",
+        "turn_started",
+        json!({"turnId": "turn-2"}),
+        3_000,
+    );
+    assert_eq!(
+        idle_failed.issue.as_ref().unwrap().kind,
+        AgentRuntimeIssueKind::Failed
+    );
+    assert!(!idle_failed.active);
+
+    // 2. Non-final continuation & reactive wakeup while busy: Turn 1 completes,
+    // stale Turn 1 presence does not re-activate it, Turn 2 (bg-1) is fully tracked.
+    let mut t = active();
+    obs(
+        &mut t,
+        "ch-1",
+        "turn_completed",
+        json!({"threadId": "sess-1", "turnId": "turn-1"}),
+        2_000,
+    );
+    assert!(!t.active && t.issue.is_none());
+    let stale_t1 = turn_state("ch-1", Some("sess-1"), Some("turn-1"));
+    t.observe_presence(Some("busy"), None, Some(&stale_t1), 2_100);
+    assert!(!t.active);
+    obs(
+        &mut t,
+        "ch-1",
+        "turn_started",
+        json!({"threadId": "sess-1", "turnId": "bg-1"}),
+        3_000,
+    );
+    assert!(t.active);
+    t.tick(3_000 + NO_PROGRESS_MS);
+    assert_eq!(
+        t.issue.as_ref().unwrap().kind,
+        AgentRuntimeIssueKind::Stalled
+    );
+    obs(
+        &mut t,
+        "ch-1",
+        "turn_failed",
+        json!({"threadId": "sess-1", "turnId": "bg-1"}),
+        400_000,
+    );
+    assert_eq!(
+        t.issue.as_ref().unwrap().kind,
+        AgentRuntimeIssueKind::Failed
+    );
+
+    // 3. Codex capacity retry / goal continuation: Turn 2 starts while Turn 1 is still active
+    // with Retrying -> clears Turn 1's Retrying and observes Turn 2's traces.
+    let mut t = active();
+    obs(
+        &mut t,
+        "ch-1",
+        "runtime_event",
+        json!({"threadId": "th-1", "turnId": "turn-1", "category": "connection", "status": "retrying"}),
+        2_000,
+    );
+    assert_eq!(
+        t.issue.as_ref().unwrap().kind,
+        AgentRuntimeIssueKind::Retrying
+    );
+    obs(
+        &mut t,
+        "ch-1",
+        "runtime_event",
+        json!({"threadId": "th-1", "turnId": "turn-2", "category": "turn", "status": "started"}),
+        3_000,
+    );
+    assert!(t.active && t.issue.is_none());
+    t.tick(3_000 + NO_PROGRESS_MS);
+    assert_eq!(
+        t.issue.as_ref().unwrap().kind,
+        AgentRuntimeIssueKind::Stalled
+    );
+
+    // 4. Busy presence advancing active_turn_id clears prior turn's Failed/tools,
+    // while same active_turn_id does not clear Failed.
+    let mut t = active();
+    t.observe_failure(Some("ch-1"), 2_000);
+    let same_turn = turn_state("ch-1", Some("th-1"), Some("turn-1"));
+    t.observe_presence(Some("busy"), Some("busy"), Some(&same_turn), 2_500);
+    assert_eq!(
+        t.issue.as_ref().unwrap().kind,
+        AgentRuntimeIssueKind::Failed
+    );
+    let next_turn = turn_state("ch-1", Some("th-1"), Some("turn-2"));
+    t.observe_presence(Some("busy"), Some("busy"), Some(&next_turn), 3_000);
+    assert!(t.active && t.issue.is_none());
+}
+
+#[test]
+fn observe_tool_handles_all_acp_terminal_statuses_case_insensitively_and_tool_call_delta() {
+    for terminal in [
+        "canceled",
+        "ERROR",
+        "Done",
+        "succeeded",
+        "finished",
+        "rejected",
+        "aborted",
+    ] {
+        let mut t = active();
+        obs(
+            &mut t,
+            "ch-1",
+            "tool_call",
+            json!({"update": {"toolCallId": "tc-1", "status": "in_progress"}}),
+            2_000,
+        );
+        // tool_call_delta counts as progress without leaving an uncorrelated open tool.
+        obs(
+            &mut t,
+            "ch-1",
+            "runtime_event",
+            json!({"category": "connection", "status": "retrying"}),
+            2_500,
+        );
+        obs(
+            &mut t,
+            "ch-1",
+            "tool_call_delta",
+            json!({"details": {"toolCall": {"tool_name": "bash", "output": "working"}}}),
+            3_000,
+        );
+        assert!(t.issue.is_none());
+        t.tick(3_000 + NO_PROGRESS_MS);
+        assert!(t.issue.is_none(), "open tool should still suppress stall");
+
+        obs(
+            &mut t,
+            "ch-1",
+            "tool_call_update",
+            json!({"update": {"toolCallId": "tc-1", "status": terminal}}),
+            400_000,
+        );
+        t.tick(400_000 + NO_PROGRESS_MS);
+        assert_eq!(
+            t.issue.as_ref().map(|i| (i.kind, i.since_millis)),
+            Some((AgentRuntimeIssueKind::Stalled, 400_000)),
+            "terminal status {terminal} must close the open tool"
+        );
+    }
+}

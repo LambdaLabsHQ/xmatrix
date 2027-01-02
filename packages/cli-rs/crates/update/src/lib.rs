@@ -3144,7 +3144,7 @@ mod tests {
         );
         lacks(&recon, &["Move-Item -Force"]);
 
-        let inst_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        let inst_path = std::path::Path::new(xmatrix_test_support::crate_manifest_dir())
             .join("../../../apps/web/public/install.ps1");
         if inst_path.exists() {
             let inst = std::fs::read_to_string(&inst_path)

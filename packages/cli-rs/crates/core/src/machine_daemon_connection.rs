@@ -975,7 +975,7 @@ async fn open_machine_daemon_session<Dial: MachineDaemonDial>(
 }
 
 async fn after_failed_attempt(
-    ready: &mut Option<oneshot::Sender<std::result::Result<SerializedMachineDaemon, String>>>,
+    ready: &mut Option<oneshot::Sender<Result<SerializedMachineDaemon>>>,
     events: &mpsc::UnboundedSender<MachineDaemonConnectionEvent>,
     failure: AttemptFailure,
     backoff: &mut Backoff,
@@ -1171,7 +1171,7 @@ async fn run_machine_daemon_connection<Dial: MachineDaemonDial>(
     identity: MachineDaemonIdentity,
     mut instruction_rx: mpsc::UnboundedReceiver<ConnectionInstruction>,
     event_tx: mpsc::UnboundedSender<MachineDaemonConnectionEvent>,
-    ready_tx: oneshot::Sender<std::result::Result<SerializedMachineDaemon, String>>,
+    ready_tx: oneshot::Sender<Result<SerializedMachineDaemon>>,
     connected: Arc<AtomicBool>,
     connection_epoch: Arc<AtomicU64>,
     machine_credential_tx: watch::Sender<Option<String>>,
@@ -1207,7 +1207,14 @@ async fn run_machine_daemon_connection<Dial: MachineDaemonDial>(
                     websocket::retry_initial_transient(&reason, &mut backoff).await;
                     continue;
                 }
-                if websocket::fail_initial_ready(&mut ready_tx, &reason) {
+                if let Some(sender) = ready_tx.take() {
+                    // Keep this local prerequisite typed through the initial waiter.
+                    // A remote error with the same text must not park the service.
+                    let initial = match error {
+                        CliError::MachineNameRequired => error,
+                        _ => CliError::Relay(reason),
+                    };
+                    let _ = sender.send(Err(initial));
                     return;
                 }
                 if machine_retired(&error) {

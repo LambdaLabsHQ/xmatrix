@@ -249,6 +249,216 @@ fn unique_source_key(
     }
 }
 
+fn join_folder(dir: &str, base: &str) -> String {
+    if dir.is_empty() {
+        base.to_string()
+    } else {
+        format!("{dir}/{base}")
+    }
+}
+
+fn notion_title_fold(title: &str) -> String {
+    let mut out = String::new();
+    for ch in title.chars() {
+        for lower in ch.to_lowercase() {
+            let code = lower as u32;
+            let keep = if code < 0x80 {
+                lower.is_ascii_alphanumeric()
+            } else {
+                !lower.is_whitespace()
+            };
+            if keep {
+                out.push(lower);
+            }
+        }
+    }
+    out
+}
+
+fn notion_folder_candidate_score(
+    folder_title: &str,
+    folder_notion_id: Option<&str>,
+    candidate_file_title: &str,
+    candidate_full_title: &str,
+    candidate_notion_id: Option<&str>,
+) -> usize {
+    match (folder_notion_id, candidate_notion_id) {
+        (Some(fid), Some(cid)) => {
+            // A directory carrying a different explicit Notion ID must never be merged into this page.
+            return if fid == cid { 4 } else { 0 };
+        }
+        (Some(_), None) => return 0,
+        (None, _) => {}
+    }
+    let folder_fold = notion_title_fold(folder_title);
+    if folder_fold.is_empty() {
+        return 0;
+    }
+    let full_fold = notion_title_fold(candidate_full_title);
+    let file_fold = notion_title_fold(candidate_file_title);
+    if folder_fold == full_fold || folder_fold == file_fold {
+        return 3;
+    }
+    // Only allow a prefix match when the exported filename is demonstrably truncated
+    // relative to its own full H1 title; both the filename and the folder must be
+    // prefixes of that full title, with the folder at least as long as the filename.
+    // Match MoonBit's UTF-16 String.length() units so both runtimes gate truncation identically.
+    let file_len = file_fold.encode_utf16().count();
+    let folder_len = folder_fold.encode_utf16().count();
+    let full_len = full_fold.encode_utf16().count();
+    if file_len >= 4
+        && file_len < full_len
+        && full_fold.starts_with(&file_fold)
+        && folder_len >= file_len
+        && folder_len < full_len
+        && full_fold.starts_with(&folder_fold)
+    {
+        2
+    } else {
+        0
+    }
+}
+
+fn find_markdown_link_close_paren(s: &str, start: usize) -> Option<usize> {
+    let bytes = s.as_bytes();
+    let mut i = start;
+    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    if i >= bytes.len() {
+        return None;
+    }
+    if bytes[i] == b'<' {
+        let mut j = i + 1;
+        while j < bytes.len() {
+            if bytes[j] == b'\\' && j + 1 < bytes.len() {
+                j += 2;
+                continue;
+            }
+            if bytes[j] == b'>' {
+                return s[j + 1..].find(')').map(|rel| j + 1 + rel);
+            }
+            j += 1;
+        }
+        return None;
+    }
+    let mut depth = 0usize;
+    let mut first_close: Option<usize> = None;
+    let mut in_quote: Option<u8> = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'\n' || b == b'\r' {
+            break;
+        }
+        if b == b'\\' && i + 1 < bytes.len() {
+            i += 2;
+            continue;
+        }
+        if let Some(q) = in_quote {
+            if b == q {
+                in_quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        if (b == b'"' || b == b'\'') && i > start && bytes[i - 1].is_ascii_whitespace() {
+            in_quote = Some(b);
+            i += 1;
+            continue;
+        }
+        if b == b'(' {
+            depth += 1;
+        } else if b == b')' {
+            if first_close.is_none() {
+                first_close = Some(i);
+            }
+            if depth == 0 {
+                return Some(i);
+            }
+            depth -= 1;
+        }
+        i += 1;
+    }
+    first_close
+}
+
+fn notion_link_path_matches_folder(target: &str, folder_lower_with_slash: &str) -> bool {
+    let raw0 = target.trim();
+    let angle_bracketed = raw0.starts_with('<') && raw0.ends_with('>');
+    let raw1 = if angle_bracketed {
+        raw0[1..raw0.len() - 1].trim()
+    } else {
+        raw0.split(" \"").next().unwrap_or(raw0).trim()
+    };
+    let raw2 = if !angle_bracketed && raw1.len() >= 2 {
+        let bytes = raw1.as_bytes();
+        if (bytes[0] == b'"' || bytes[0] == b'\'') && bytes[bytes.len() - 1] == bytes[0] {
+            &raw1[1..raw1.len() - 1]
+        } else {
+            raw1
+        }
+    } else {
+        raw1
+    };
+    let raw3 = if angle_bracketed {
+        raw2
+    } else {
+        raw2.split_whitespace().next().unwrap_or("")
+    };
+    let raw4 = raw3.split(['#', '?']).next().unwrap_or(raw3);
+    if raw4.is_empty() {
+        return false;
+    }
+    let decoded = urlencoding::decode(raw4)
+        .map(|s| s.into_owned())
+        .unwrap_or_else(|_| raw4.to_string());
+    let normalized = normalize_posix(&decoded).to_lowercase();
+    normalized.starts_with(folder_lower_with_slash)
+}
+
+fn notion_body_links_to_folder(raw_body: &str, folder_base: &str) -> bool {
+    let folder_lower = format!("{}/", folder_base.trim().to_lowercase());
+    let bytes = raw_body.as_bytes();
+    let mut i = 0;
+    while i + 1 < bytes.len() {
+        if bytes[i] == b']'
+            && bytes[i + 1] == b'('
+            && let Some(close) = find_markdown_link_close_paren(raw_body, i + 2)
+        {
+            if notion_link_path_matches_folder(&raw_body[i + 2..close], &folder_lower) {
+                return true;
+            }
+            i = close + 1;
+            continue;
+        }
+        i += 1;
+    }
+    false
+}
+
+fn notion_csv_first_column_matches(raw_csv: &str, child_titles: &[String]) -> bool {
+    let wanted: HashSet<String> = child_titles
+        .iter()
+        .map(|title| notion_title_fold(title))
+        .filter(|key| !key.is_empty())
+        .collect();
+    if wanted.is_empty() {
+        return false;
+    }
+    let rows = parse_csv_rows(raw_csv);
+    rows.iter().skip(1).any(|row| {
+        row.first()
+            .is_some_and(|cell| wanted.contains(&notion_title_fold(cell)))
+    })
+}
+
+fn notion_folder_owner_kind(source_kind: &str) -> &'static str {
+    match source_kind {
+        "database" => "database",
+        _ => "page",
+    }
+}
+
 pub fn load_notion_export(export_path: &Path) -> Result<LoadedNotionExport> {
     let mut acc = ExportAccumulator::default();
     if export_path.is_dir() {
@@ -285,7 +495,15 @@ pub fn load_notion_export(export_path: &Path) -> Result<LoadedNotionExport> {
         HashMap::<String, (String, String, Vec<String>, bool)>::new(),
         HashMap::new(),
     );
+    let mut directories_by_lower: HashMap<String, String> = HashMap::new();
     for (path, bytes) in items {
+        let mut dir = dirname_posix(&path);
+        while !dir.is_empty() {
+            directories_by_lower
+                .entry(dir.to_lowercase())
+                .or_insert_with(|| dir.to_string());
+            dir = dirname_posix(dir);
+        }
         let lower = path.to_ascii_lowercase();
         if lower.ends_with(".md") || lower.ends_with(".markdown") {
             md_entries.push((path, String::from_utf8_lossy(&bytes).into_owned()));
@@ -313,13 +531,6 @@ pub fn load_notion_export(export_path: &Path) -> Result<LoadedNotionExport> {
     let mut csv_list: Vec<_> = csv_map.into_values().collect();
     csv_list.sort_by(|a, b| a.0.cmp(&b.0));
 
-    let join_folder = |dir: &str, base: &str| {
-        if dir.is_empty() {
-            base.to_string()
-        } else {
-            format!("{dir}/{base}")
-        }
-    };
     let (mut page_by_folder, mut used_keys, mut raw_pages) =
         (HashMap::new(), HashSet::new(), Vec::new());
 
@@ -334,10 +545,7 @@ pub fn load_notion_export(export_path: &Path) -> Result<LoadedNotionExport> {
             format!("notion-path:{}", path.to_ascii_lowercase()),
         );
         let folder_owned = join_folder(&dir_path, base_name);
-        page_by_folder.insert(
-            folder_owned.to_ascii_lowercase(),
-            (source_key.clone(), "page"),
-        );
+        page_by_folder.insert(folder_owned.to_lowercase(), (source_key.clone(), "page"));
         raw_pages.push((
             dir_path,
             folder_owned,
@@ -377,7 +585,7 @@ pub fn load_notion_export(export_path: &Path) -> Result<LoadedNotionExport> {
             format!("notion-path:{}", path.to_ascii_lowercase()),
         );
         page_by_folder.insert(
-            folder_owned.to_ascii_lowercase(),
+            folder_owned.to_lowercase(),
             (source_key.clone(), "database"),
         );
         raw_pages.push((
@@ -396,6 +604,86 @@ pub fn load_notion_export(export_path: &Path) -> Result<LoadedNotionExport> {
         ));
     }
 
+    // Pair pages/databases with their sibling subpage folder. Older Notion exports keep the
+    // 32-hex ID on both the file and folder; current exports drop the ID from the folder name
+    // (and cap long titles differently), so exact legacy matching alone would synthesize an
+    // empty duplicate folder shell next to the real page.
+    let mut directories: Vec<&String> = directories_by_lower.values().collect();
+    directories.sort();
+    for actual_dir in directories {
+        let actual_lower = actual_dir.to_lowercase();
+        if page_by_folder.contains_key(&actual_lower) {
+            continue;
+        }
+        let parent_lower = dirname_posix(actual_dir).to_lowercase();
+        let folder_base = actual_dir.rsplit('/').next().unwrap_or(actual_dir);
+        let (folder_title, folder_notion_id) = strip_notion_id_suffix(folder_base);
+        let mut child_titles: Vec<String> = Vec::new();
+        for (child_dir, child_owned, child) in &raw_pages {
+            if child_dir.to_lowercase() == actual_lower {
+                child_titles.push(child.title.clone());
+                let child_base = child_owned.rsplit('/').next().unwrap_or(child_owned);
+                child_titles.push(strip_notion_id_suffix(child_base).0);
+            }
+        }
+        let mut top_indices: Vec<usize> = Vec::new();
+        let mut best_score = 0usize;
+        for (idx, (candidate_dir, candidate_owned, candidate)) in raw_pages.iter().enumerate() {
+            if candidate_dir.to_lowercase() != parent_lower {
+                continue;
+            }
+            let candidate_base = candidate_owned
+                .rsplit('/')
+                .next()
+                .unwrap_or(candidate_owned);
+            let (candidate_file_title, _) = strip_notion_id_suffix(candidate_base);
+            let score = notion_folder_candidate_score(
+                &folder_title,
+                folder_notion_id.as_deref(),
+                &candidate_file_title,
+                &candidate.title,
+                candidate.notion_id.as_deref(),
+            );
+            if score > best_score {
+                best_score = score;
+                top_indices.clear();
+                top_indices.push(idx);
+            } else if score > 0 && score == best_score {
+                top_indices.push(idx);
+            }
+        }
+        let chosen_idx = if top_indices.len() == 1 {
+            Some(top_indices[0])
+        } else if top_indices.len() > 1 {
+            // Same-title pages/databases are disambiguated only by explicit evidence: a page body
+            // linking into the child directory, or a CSV database whose first column names children.
+            // Still ambiguous -> leave unpaired (safer than silently attaching children to the wrong page).
+            let evidenced: Vec<usize> = top_indices
+                .into_iter()
+                .filter(|idx| {
+                    let (_, _, candidate) = &raw_pages[*idx];
+                    let linked = notion_body_links_to_folder(&candidate.raw_body, folder_base);
+                    let csv_matched = candidate.source_kind == "database"
+                        && notion_csv_first_column_matches(&candidate.raw_body, &child_titles);
+                    linked || csv_matched
+                })
+                .collect();
+            (evidenced.len() == 1).then(|| evidenced[0])
+        } else {
+            None
+        };
+        if let Some(idx) = chosen_idx {
+            let (_, _, owner) = &raw_pages[idx];
+            page_by_folder.insert(
+                actual_lower,
+                (
+                    owner.source_key.clone(),
+                    notion_folder_owner_kind(&owner.source_kind),
+                ),
+            );
+        }
+    }
+
     fn ensure_folder(
         folder: &str,
         page_by_folder: &mut HashMap<String, (String, &'static str)>,
@@ -405,7 +693,7 @@ pub fn load_notion_export(export_path: &Path) -> Result<LoadedNotionExport> {
         if folder.is_empty() {
             return None;
         }
-        let lower = folder.to_ascii_lowercase();
+        let lower = folder.to_lowercase();
         if let Some((k, _)) = page_by_folder.get(&lower) {
             return Some(k.clone());
         }
@@ -436,7 +724,7 @@ pub fn load_notion_export(export_path: &Path) -> Result<LoadedNotionExport> {
     let mut pages = Vec::with_capacity(raw_pages.len());
     for (dir_path, _, mut page) in raw_pages {
         let parent_entry = (!dir_path.is_empty())
-            .then(|| page_by_folder.get(&dir_path.to_ascii_lowercase()).cloned())
+            .then(|| page_by_folder.get(&dir_path.to_lowercase()).cloned())
             .flatten();
         let (parent_key, parent_kind) = match parent_entry {
             Some((k, kind)) => (Some(k), Some(kind)),
@@ -590,10 +878,62 @@ fn map_markdown_lines(markdown: &str, mut f: impl FnMut(&str, bool, &mut Vec<Str
     out.join("\n")
 }
 
+fn is_notion_aside_icon_img_line(trimmed: &str) -> bool {
+    if trimmed.len() < 14 || !trimmed.ends_with('>') {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    lower.starts_with("<img ")
+        && (lower.contains("src=\"/icons/")
+            || lower.contains("src='/icons/")
+            || lower.contains("src=\"https://www.notion.so/icons/")
+            || lower.contains("src='https://www.notion.so/icons/"))
+}
+
+fn match_details_summary_line(trimmed: &str) -> Option<&str> {
+    let lower = trimmed.to_ascii_lowercase();
+    if !lower.starts_with("<details>") || !lower.ends_with("</summary>") {
+        return None;
+    }
+    let rest = trimmed[9..].trim_start();
+    let rest_lower = rest.to_ascii_lowercase();
+    if !rest_lower.starts_with("<summary>") || rest.len() < 19 {
+        return None;
+    }
+    Some(rest[9..rest.len() - 10].trim())
+}
+
+fn match_inline_summary_line(trimmed: &str) -> Option<&str> {
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("<summary>") && lower.ends_with("</summary>") && trimmed.len() >= 19 {
+        Some(trimmed[9..trimmed.len() - 10].trim())
+    } else {
+        None
+    }
+}
+
+fn collapse_blank_lines(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut nl_run = 0usize;
+    for ch in input.chars() {
+        if ch == '\n' {
+            nl_run += 1;
+            if nl_run <= 2 {
+                out.push('\n');
+            }
+        } else {
+            nl_run = 0;
+            out.push(ch);
+        }
+    }
+    out
+}
+
 fn clean_notion_markdown(markdown: &str) -> String {
     let text = markdown.strip_prefix('\u{FEFF}').unwrap_or(markdown);
     let mut in_aside = false;
-    map_markdown_lines(text, |line, in_fence, out| {
+    let mut aside_skip_blank = false;
+    let joined = map_markdown_lines(text, |line, in_fence, out| {
         if in_fence {
             out.push(line.to_string());
             return;
@@ -601,21 +941,39 @@ fn clean_notion_markdown(markdown: &str) -> String {
         let trimmed = line.trim();
         if trimmed == "<aside>" {
             in_aside = true;
+            aside_skip_blank = false;
         } else if trimmed == "</aside>" {
             in_aside = false;
+            aside_skip_blank = false;
             out.push(String::new());
         } else if in_aside {
+            if is_notion_aside_icon_img_line(trimmed) {
+                aside_skip_blank = true;
+                return;
+            }
+            if aside_skip_blank && trimmed.is_empty() {
+                aside_skip_blank = false;
+                return;
+            }
+            aside_skip_blank = false;
             out.push(if trimmed.is_empty() {
                 ">".to_string()
             } else {
                 format!("> {line}")
             });
+        } else if let Some(summary) = match_details_summary_line(trimmed) {
+            out.push(format!("**{summary}**"));
+            out.push(String::new());
+        } else if trimmed == "<details>" || trimmed == "</details>" {
+            // drop wrapper tags
+        } else if let Some(summary) = match_inline_summary_line(trimmed) {
+            out.push(format!("**{summary}**"));
+            out.push(String::new());
         } else {
             out.push(line.to_string());
         }
-    })
-    .trim()
-    .to_string()
+    });
+    collapse_blank_lines(&joined).trim().to_string()
 }
 
 pub fn parse_csv_rows(input: &str) -> Vec<Vec<String>> {
@@ -790,9 +1148,9 @@ fn rewrite_line_links(
                 let close_bracket = bracket_start + 1 + close_bracket_rel;
                 if close_bracket + 1 < bytes.len()
                     && bytes[close_bracket + 1] == b'('
-                    && let Some(close_paren_rel) = line[close_bracket + 2..].find(')')
+                    && let Some(close_paren) =
+                        find_markdown_link_close_paren(line, close_bracket + 2)
                 {
-                    let close_paren = close_bracket + 2 + close_paren_rel;
                     let label = &line[bracket_start + 1..close_bracket];
                     let raw_target = line[close_bracket + 2..close_paren].trim();
                     if let Some(replaced) = rewrite_single_target(
@@ -971,6 +1329,26 @@ mod tests {
     use super::*;
     use std::io::Write;
 
+    fn load_entries_for_test(tag: &str, entries: &[(&str, &str)]) -> LoadedNotionExport {
+        let dir = std::env::temp_dir().join(format!("notion-{tag}-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let zip_path = dir.join("export.zip");
+        {
+            let file = fs::File::create(&zip_path).unwrap();
+            let mut w = zip::ZipWriter::new(file);
+            let opts = zip::write::SimpleFileOptions::default();
+            for (path, text) in entries {
+                w.start_file(*path, opts).unwrap();
+                w.write_all(text.as_bytes()).unwrap();
+            }
+            w.finish().unwrap();
+        }
+        let loaded = load_notion_export(&zip_path).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+        loaded
+    }
+
     #[test]
     fn orders_discovered_items_parents_before_children_and_breaks_cycles() {
         let items = vec![
@@ -1089,5 +1467,329 @@ mod tests {
         assert_eq!(loaded.pages[2].source_kind, "database_row");
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pairs_modern_idless_subpage_folders_without_shell_duplicates() {
+        let loaded = load_entries_for_test(
+            "modern",
+            &[
+                (
+                    "Export-aaaa/Notes 11111111111111111111111111111111.md",
+                    "# Notes\n\nRoot body\n\n[Child](Notes/Child%2022222222222222222222222222222222.md)",
+                ),
+                (
+                    "Export-aaaa/Notes/Child 22222222222222222222222222222222.md",
+                    "# Child\n\nChild body",
+                ),
+                (
+                    "Export-aaaa/Notes/Child/Grand 33333333333333333333333333333333.md",
+                    "# Grand\n\nGrand body",
+                ),
+                (
+                    "Export-aaaa/Tasks 44444444444444444444444444444444_all.csv",
+                    "Name,Status\nShip,Done\n",
+                ),
+                (
+                    "Export-aaaa/Tasks/Row 55555555555555555555555555555555.md",
+                    "# Row\n\nRow body",
+                ),
+                (
+                    "Export-aaaa/Extremely long Notion page title that gets 66666666666666666666666666666666.md",
+                    "# Extremely long Notion page title that gets truncated differently in the folder\n\nLong body",
+                ),
+                (
+                    "Export-aaaa/Extremely long Notion page title that gets truncated differently in the folder/Long child 77777777777777777777777777777777.md",
+                    "# Long child\n\nLong child body",
+                ),
+            ],
+        );
+        assert_eq!(loaded.pages.len(), 7);
+        assert!(loaded.pages.iter().all(|p| p.source_kind != "folder"));
+        let by_title: HashMap<&str, &LoadedNotionExportPage> =
+            loaded.pages.iter().map(|p| (p.title.as_str(), p)).collect();
+        let notes = by_title["Notes"];
+        let child = by_title["Child"];
+        let grand = by_title["Grand"];
+        let tasks = by_title["Tasks"];
+        let row = by_title["Row"];
+        let long_page = by_title["Extremely long Notion page title that gets truncated differently in the folder"];
+        let long_child = by_title["Long child"];
+        assert!(notes.raw_body.contains("Root body"));
+        assert_eq!(
+            child.parent_source_key.as_deref(),
+            Some(notes.source_key.as_str())
+        );
+        assert_eq!(
+            grand.parent_source_key.as_deref(),
+            Some(child.source_key.as_str())
+        );
+        assert_eq!(tasks.source_kind, "database");
+        assert_eq!(row.source_kind, "database_row");
+        assert_eq!(
+            row.parent_source_key.as_deref(),
+            Some(tasks.source_key.as_str())
+        );
+        assert!(long_page.raw_body.contains("Long body"));
+        assert_eq!(
+            long_child.parent_source_key.as_deref(),
+            Some(long_page.source_key.as_str())
+        );
+    }
+
+    #[test]
+    fn rejects_cross_id_directories_and_disambiguates_same_title_folders() {
+        // A different explicit folder ID must never merge into a same-title page.
+        let cross = load_entries_for_test(
+            "cross-id",
+            &[
+                (
+                    "Cross Notes 11111111111111111111111111111111.md",
+                    "# Cross Notes\n\nPage A body",
+                ),
+                (
+                    "Cross Notes 22222222222222222222222222222222/Child 33333333333333333333333333333333.md",
+                    "# Child\n\nChild body",
+                ),
+            ],
+        );
+        assert_eq!(cross.pages.len(), 3);
+        let cross_page = cross
+            .pages
+            .iter()
+            .find(|p| p.title == "Cross Notes" && p.source_kind == "page")
+            .unwrap();
+        let cross_folder = cross
+            .pages
+            .iter()
+            .find(|p| p.title == "Cross Notes" && p.source_kind == "folder")
+            .unwrap();
+        let cross_child = cross.pages.iter().find(|p| p.title == "Child").unwrap();
+        assert_eq!(
+            cross_child.parent_source_key.as_deref(),
+            Some(cross_folder.source_key.as_str())
+        );
+        assert_ne!(
+            cross_child.parent_source_key.as_deref(),
+            Some(cross_page.source_key.as_str())
+        );
+
+        // Same-title pages: a body link into the child folder selects the real owner.
+        let linked = load_entries_for_test(
+            "same-title-link",
+            &[
+                (
+                    "Meeting Notes 11111111111111111111111111111111.md",
+                    "# Meeting Notes\n\nOlder body",
+                ),
+                (
+                    "Meeting Notes 22222222222222222222222222222222.md",
+                    "# Meeting Notes\n\nNewer body\n\n[Child](Meeting%20Notes/Child%2033333333333333333333333333333333.md)",
+                ),
+                (
+                    "Meeting Notes/Child 33333333333333333333333333333333.md",
+                    "# Child\n\nChild body",
+                ),
+            ],
+        );
+        assert_eq!(linked.pages.len(), 3);
+        let newer = linked
+            .pages
+            .iter()
+            .find(|p| p.raw_body.contains("Newer body"))
+            .unwrap();
+        let linked_child = linked.pages.iter().find(|p| p.title == "Child").unwrap();
+        assert_eq!(
+            linked_child.parent_source_key.as_deref(),
+            Some(newer.source_key.as_str())
+        );
+
+        // Same-title pages without linking evidence stay unmerged.
+        let ambiguous = load_entries_for_test(
+            "same-title-ambiguous",
+            &[
+                (
+                    "Ambiguous Notes 11111111111111111111111111111111.md",
+                    "# Ambiguous Notes\n\nFirst body",
+                ),
+                (
+                    "Ambiguous Notes 22222222222222222222222222222222.md",
+                    "# Ambiguous Notes\n\nSecond body",
+                ),
+                (
+                    "Ambiguous Notes/Ambig Child 33333333333333333333333333333333.md",
+                    "# Ambig Child\n\nChild body",
+                ),
+            ],
+        );
+        assert_eq!(ambiguous.pages.len(), 4);
+        let ambiguous_folder = ambiguous
+            .pages
+            .iter()
+            .find(|p| p.source_kind == "folder")
+            .unwrap();
+        let ambiguous_child = ambiguous
+            .pages
+            .iter()
+            .find(|p| p.title == "Ambig Child")
+            .unwrap();
+        assert_eq!(
+            ambiguous_child.parent_source_key.as_deref(),
+            Some(ambiguous_folder.source_key.as_str())
+        );
+
+        // Same-title page + CSV database: CSV first-column row titles select the database owner.
+        let db = load_entries_for_test(
+            "same-title-db",
+            &[
+                (
+                    "Tasks 11111111111111111111111111111111.md",
+                    "# Tasks\n\nPage named Tasks",
+                ),
+                (
+                    "Tasks 22222222222222222222222222222222_all.csv",
+                    "Name,Status\nRow A,Done\n",
+                ),
+                (
+                    "Tasks/Row A 33333333333333333333333333333333.md",
+                    "# Row A\n\nRow body",
+                ),
+            ],
+        );
+        assert_eq!(db.pages.len(), 3);
+        let db_owner = db
+            .pages
+            .iter()
+            .find(|p| p.source_kind == "database")
+            .unwrap();
+        let db_row = db.pages.iter().find(|p| p.title == "Row A").unwrap();
+        assert_eq!(db_row.source_kind, "database_row");
+        assert_eq!(
+            db_row.parent_source_key.as_deref(),
+            Some(db_owner.source_key.as_str())
+        );
+    }
+
+    #[test]
+    fn pairs_cjk_long_titles_via_h1_without_swallowing_unrelated_prefix_folders() {
+        let full_cjk = "这是一个非常长的中文笔记标题用来测试截断后的目录配对规则";
+        let file_cjk = "这是一个非常长的中文笔记标题用来";
+        let folder_cjk = "这是一个非常长的中文笔记标题用来测试截断后的目录";
+        let cjk_root_path = format!("{file_cjk} 11111111111111111111111111111111.md");
+        let cjk_child_path = format!("{folder_cjk}/子页 22222222222222222222222222222222.md");
+        let cjk = load_entries_for_test(
+            "cjk-long-title",
+            &[
+                (&cjk_root_path, &format!("# {full_cjk}\n\n中文正文") as &str),
+                (&cjk_child_path, "# 子页\n\n子页正文"),
+            ],
+        );
+        assert_eq!(cjk.pages.len(), 2);
+        assert!(cjk.pages.iter().all(|p| p.source_kind != "folder"));
+        let cjk_root = cjk.pages.iter().find(|p| p.title == full_cjk).unwrap();
+        let cjk_child = cjk.pages.iter().find(|p| p.title == "子页").unwrap();
+        assert_eq!(
+            cjk_child.parent_source_key.as_deref(),
+            Some(cjk_root.source_key.as_str())
+        );
+
+        let prefix = load_entries_for_test(
+            "prefix-false-positive",
+            &[
+                (
+                    "Quarterly Engineering Architecture Review 11111111111111111111111111111111.md",
+                    "# Quarterly Engineering Architecture Review\n\nFull title body",
+                ),
+                (
+                    "Quarterly Engineering Architecture Review 2026 Q4/Child 22222222222222222222222222222222.md",
+                    "# Child\n\nChild body",
+                ),
+            ],
+        );
+        assert_eq!(prefix.pages.len(), 3);
+        let prefix_page = prefix
+            .pages
+            .iter()
+            .find(|p| p.title == "Quarterly Engineering Architecture Review")
+            .unwrap();
+        let prefix_folder = prefix
+            .pages
+            .iter()
+            .find(|p| p.source_kind == "folder")
+            .unwrap();
+        let prefix_child = prefix.pages.iter().find(|p| p.title == "Child").unwrap();
+        assert_eq!(
+            prefix_child.parent_source_key.as_deref(),
+            Some(prefix_folder.source_key.as_str())
+        );
+        assert_ne!(
+            prefix_child.parent_source_key.as_deref(),
+            Some(prefix_page.source_key.as_str())
+        );
+    }
+
+    #[test]
+    fn cleans_details_and_aside_icons_and_rewrites_parenthesized_links() {
+        let cleaned = clean_notion_markdown(
+            "<details><summary>Toggle Title</summary>\nInside toggle\n</details>\n\n\n\n<aside>\n<img src=\"/icons/lightbulb_gray.svg\" width=\"40px\" />\n\nCallout line\n</aside>",
+        );
+        assert!(cleaned.contains("**Toggle Title**\n\nInside toggle"));
+        assert!(!cleaned.contains("<details>"));
+        assert!(!cleaned.contains("<img"));
+        assert!(!cleaned.contains("\n\n\n"));
+        assert!(cleaned.contains("> Callout line"));
+
+        let mut by_path = HashMap::new();
+        by_path.insert(
+            "notes (2025) 11111111111111111111111111111111.md".to_string(),
+            "pg-paren".to_string(),
+        );
+        let by_id = HashMap::new();
+        let mut uploaded = HashMap::new();
+        uploaded.insert(
+            "dir (1)/shot (2).png".to_string(),
+            ("xmatrix:page-media/shot2".to_string(), true),
+        );
+        let mut refs = Vec::new();
+        let rewritten = rewrite_export_markdown(
+            "See [Notes (2025)](Notes%20(2025)%2011111111111111111111111111111111.md) and ![shot](Dir%20(1)/Shot%20(2).png)",
+            "Root.md",
+            &by_path,
+            &by_id,
+            &uploaded,
+            &mut refs,
+        );
+        assert!(rewritten.contains("page:pg-paren"));
+        assert!(rewritten.contains("![shot](xmatrix:page-media/shot2)"));
+        assert_eq!(refs, vec!["Dir (1)/Shot (2).png".to_string()]);
+
+        let disambig = load_entries_for_test(
+            "paren-folder-link",
+            &[
+                (
+                    "Notes (2025) 11111111111111111111111111111111.md",
+                    "# Notes (2025)\n\nNo children",
+                ),
+                (
+                    "Notes (2025) 22222222222222222222222222222222.md",
+                    "# Notes (2025)\n\n[Sub](<Notes (2025)/Sub 33333333333333333333333333333333.md>)",
+                ),
+                (
+                    "Notes (2025)/Sub 33333333333333333333333333333333.md",
+                    "# Sub\n\nSub body",
+                ),
+            ],
+        );
+        assert_eq!(disambig.pages.len(), 3);
+        let owner2 = disambig
+            .pages
+            .iter()
+            .find(|p| p.notion_id.as_deref() == Some("22222222-2222-2222-2222-222222222222"))
+            .unwrap();
+        let sub = disambig.pages.iter().find(|p| p.title == "Sub").unwrap();
+        assert_eq!(
+            sub.parent_source_key.as_deref(),
+            Some(owner2.source_key.as_str())
+        );
     }
 }

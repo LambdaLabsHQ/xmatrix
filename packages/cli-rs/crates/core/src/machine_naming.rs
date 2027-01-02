@@ -5,6 +5,8 @@ use crate::error::{CliError, Result};
 use crate::hub_client::{HubClient, enc};
 use crate::{config, protocol};
 
+pub const NAME_REQUIRED_ADVICE: &str = "Name this computer in desktop setup or run `xmatrix login --machine-name <name>` with a unique name.";
+
 wire_struct! {
     struct MachineNameResponse {
         machine_id: String,
@@ -43,12 +45,9 @@ pub(crate) async fn require_machine_name(
     token: &str,
     machine_id: &str,
 ) -> Result<String> {
-    machine_name(hub_url, token, machine_id).await?.ok_or_else(|| {
-        CliError::Auth(
-            "Name this Machine before starting its daemon. Run `xmatrix login --machine-name <name>` or name it in the desktop app."
-                .into(),
-        )
-    })
+    machine_name(hub_url, token, machine_id)
+        .await?
+        .ok_or(CliError::MachineNameRequired)
 }
 
 pub async fn ensure_machine_name(
@@ -132,11 +131,10 @@ mod tests {
         ])
         .await;
         let hub = format!("http://{addr}");
-        assert!(
-            require_machine_name(&hub, "test-token", machine_id)
-                .await
-                .is_err()
-        );
+        assert!(matches!(
+            require_machine_name(&hub, "test-token", machine_id).await,
+            Err(CliError::MachineNameRequired)
+        ));
         assert!(
             require_machine_name(&hub, "test-token", machine_id)
                 .await

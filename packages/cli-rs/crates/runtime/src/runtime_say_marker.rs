@@ -476,7 +476,8 @@ fn doc_header(inner: &str) -> Option<(ActiveMarker, Option<SayAttrs>)> {
             None,
         ));
     }
-    let is_patch = attrs.patch.is_some();
+    let is_patch = attrs.patch.is_some()
+        || matches!(attrs.control.as_deref(), Some(MarkedControl::DocumentPatch { .. }));
     Some((ActiveMarker::Doc { is_patch }, Some(attrs)))
 }
 
@@ -706,6 +707,8 @@ fn try_control_attrs(trimmed: &str) -> Option<Option<(MarkedControl, ControlPlac
     };
     let rest = cur.rest;
     let paired = match first {
+        "patch" => parse_document_edit_control(rest, false)?,
+        "insert-after" => parse_document_edit_control(rest, true)?,
         "ask" => question_attrs(QuestionVerb::Ask, false, rest)?,
         "confirm" => question_attrs(QuestionVerb::Confirm, false, rest)?,
         "choose" => question_attrs(QuestionVerb::Choose, false, rest)?,
@@ -1308,6 +1311,60 @@ fn parse_comment_control(
             wait: flags.wait,
         },
         placement,
+    ))
+}
+
+fn parse_document_edit_control(
+    rest: &str,
+    require_quote: bool,
+) -> Option<(MarkedControl, ControlPlacement)> {
+    let mut cur = AttrCursor::new(rest);
+    let mut qc = QuoteContextAttrs::default();
+    let mut window = None;
+    let mut channel = None;
+    let mut final_reply = false;
+    cur.parse_all(|c| {
+        let matched_quote = if require_quote {
+            qc.try_consume(c, false).ok()?
+        } else {
+            c.opt_quoted("before:", &mut qc.before, |v| !v.is_empty()).ok()?
+                || c.opt_quoted("after:", &mut qc.after, |v| !v.is_empty()).ok()?
+        };
+        if matched_quote || c.opt_quoted("window:", &mut window, |v| !v.is_empty()).ok()? {
+            return Some(());
+        }
+        let word = c.next_word()?;
+        if let Some(id) = word.strip_prefix("channel:") {
+            set_once(&mut channel, id, |v| is_identifier(v, MAX_CHANNEL_ID))
+        } else if word == "final" {
+            set_flag(&mut final_reply)
+        } else {
+            None
+        }
+    })?;
+    let control = if require_quote {
+        MarkedControl::DocumentInsertAfter {
+            quote: qc.quote?,
+            before: qc.before,
+            after: qc.after,
+            window,
+            channel: channel.clone(),
+        }
+    } else {
+        MarkedControl::DocumentPatch {
+            before: qc.before,
+            after: qc.after,
+            window,
+            channel: channel.clone(),
+        }
+    };
+    Some((
+        control,
+        ControlPlacement {
+            channel,
+            final_reply,
+            ..ControlPlacement::default()
+        },
     ))
 }
 
@@ -2038,6 +2095,20 @@ mod tests {
                     && a.launch
                     && a.wait
                     && matches!(a.control.as_deref(), Some(MarkedControl::CommentCreate { target_message_id: Some(t), quote, before: Some(b), after: Some(af), launch: true, wait: true, .. }) if t == "#12" && quote == "selected" && b == "pre " && af == " post")
+            },
+        );
+        check_ctrl(
+            "⟦doc patch before:\"pre \" after:\" post\" final⟧\n<<<\nold\n===\nnew\n>>>\n⟦/doc⟧",
+            |a| {
+                a.final_reply
+                    && matches!(a.control.as_deref(), Some(MarkedControl::DocumentPatch { before: Some(b), after: Some(af), window: None, channel: None }) if b == "pre " && af == " post")
+            },
+        );
+        check_ctrl(
+            "⟦doc insert-after quote:\"mid question?\" final⟧Answer right here.⟦/doc⟧",
+            |a| {
+                a.final_reply
+                    && matches!(a.control.as_deref(), Some(MarkedControl::DocumentInsertAfter { quote, before: None, after: None, window: None, channel: None }) if quote == "mid question?")
             },
         );
         check_ctrl(

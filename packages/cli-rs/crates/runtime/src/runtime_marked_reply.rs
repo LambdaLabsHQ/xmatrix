@@ -16,10 +16,10 @@ use std::time::Duration;
 
 use tokio::sync::{mpsc, oneshot};
 use xmatrix_cli_channel::{
-    EditMessageOptions, MarkedControl, MarkedQuestionReceipt, MarkedReply, MoveTarget, ReplyAuthor,
-    edit_marked_reply_with_options, execute_marked_control_with_version,
-    fetch_document_section_snapshot, resolve_channel_sequence, send_marked_question,
-    send_marked_reply,
+    EditMessageOptions, MarkedControl, MarkedControlExecutionOptions, MarkedQuestionReceipt,
+    MarkedReply, MoveTarget, ReplyAuthor, edit_marked_reply_with_options,
+    execute_marked_control_with_options, fetch_document_section_snapshot, resolve_channel_sequence,
+    send_marked_question, send_marked_reply,
 };
 use xmatrix_cli_core::agent_instance_connection::{
     AgentInstanceConnectionClient, BlockStreamCloseError, BlockStreamCloseRequest,
@@ -198,6 +198,10 @@ static RECOVERED_UNMARKED_EXECUTIONS: LazyLock<Mutex<VecDeque<String>>> =
 /// Bounded memory of execution references that already received a turn-end
 /// non-final continuation reminder so a finished turn without `final` never loops.
 static RECOVERED_NON_FINAL_EXECUTIONS: LazyLock<Mutex<VecDeque<String>>> =
+    LazyLock::new(Default::default);
+/// Bounded memory of execution references that already received a turn-end
+/// unresolved-crystallization reminder so a crystallization turn never loops.
+static RECOVERED_CRYSTALLIZE_EXECUTIONS: LazyLock<Mutex<VecDeque<String>>> =
     LazyLock::new(Default::default);
 
 const MAX_INDEXED_BLOCKS_PER_CHANNEL: usize = 256;
@@ -408,109 +412,13 @@ pub(crate) fn known_block_sequence(channel_id: &str, message_id: &str) -> Option
     })
 }
 
-fn is_patch_open(line: &str) -> bool {
-    let trimmed = line.trim();
-    trimmed == "<<<"
-        || trimmed == "<<< OLD"
-        || trimmed == "<<<<<<<"
-        || trimmed.starts_with("<<<<<<< ")
-}
-
-fn is_patch_mid(line: &str) -> bool {
-    let trimmed = line.trim();
-    trimmed == "===" || trimmed == "======="
-}
-
-fn is_patch_close(line: &str) -> bool {
-    let trimmed = line.trim();
-    trimmed == ">>>"
-        || trimmed == ">>> NEW"
-        || trimmed == ">>>>>>>"
-        || trimmed.starts_with(">>>>>>> ")
-}
-
-fn is_patch_close_then_open(line: &str) -> bool {
-    let trimmed = line.trim();
-    for close in [">>>>>>> NEW", ">>>>>>>", ">>> NEW", ">>>"] {
-        if let Some(rest) = trimmed.strip_prefix(close) {
-            let rest = rest.trim_start();
-            if !rest.is_empty() && is_patch_open(rest) {
-                return true;
-            }
-        }
-    }
-    false
-}
-
 /// Applies one or more `<<< / === / >>>` (or `<<<<<<< / ======= / >>>>>>>`)
 /// search/replace hunks onto `current_body`. Splits cleanly glued consecutive
 /// hunk boundaries (such as `>>><<<`) and fails closed if any hunk is malformed,
 /// contains unexpected patch delimiters, has text outside hunks, is missing, or
 /// is ambiguous (matches more than once).
 pub(crate) fn apply_doc_patch(current_body: &str, patch_spec: &str) -> Result<String, String> {
-    enum State {
-        Seek,
-        Old(Vec<String>),
-        New(Vec<String>, Vec<String>),
-    }
-    let mut hunks: Vec<(String, String)> = Vec::new();
-    let mut state = State::Seek;
-    for raw_line in patch_spec.lines() {
-        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
-        match &mut state {
-            State::Seek => {
-                if line.trim().is_empty() {
-                    continue;
-                }
-                if is_patch_open(line) {
-                    state = State::Old(Vec::new());
-                } else {
-                    return Err(
-                        "Invalid patch body: wrap each replacement in <<<\\nold text\\n===\\nnew text\\n>>> with each delimiter on its own line."
-                            .to_string(),
-                    );
-                }
-            }
-            State::Old(old_lines) => {
-                if is_patch_mid(line) {
-                    let old = std::mem::take(old_lines);
-                    state = State::New(old, Vec::new());
-                } else if is_patch_open(line)
-                    || is_patch_close_then_open(line)
-                    || is_patch_close(line)
-                {
-                    return Err(
-                        "Invalid patch body: unexpected patch delimiter inside target block; put each <<<, ===, and >>> on its own line."
-                            .to_string(),
-                    );
-                } else {
-                    old_lines.push(line.to_string());
-                }
-            }
-            State::New(old_lines, new_lines) => {
-                if is_patch_close_then_open(line) {
-                    hunks.push((old_lines.join("\n"), new_lines.join("\n")));
-                    state = State::Old(Vec::new());
-                } else if is_patch_close(line) {
-                    hunks.push((old_lines.join("\n"), new_lines.join("\n")));
-                    state = State::Seek;
-                } else if is_patch_open(line) || is_patch_mid(line) {
-                    return Err(
-                        "Invalid patch body: unexpected patch delimiter inside replacement block; put each <<<, ===, and >>> on its own line."
-                            .to_string(),
-                    );
-                } else {
-                    new_lines.push(line.to_string());
-                }
-            }
-        }
-    }
-    if !matches!(state, State::Seek) || hunks.is_empty() {
-        return Err(
-            "Invalid patch body: wrap each replacement in <<<\\nold text\\n===\\nnew text\\n>>>."
-                .to_string(),
-        );
-    }
+    let hunks = xmatrix_cli_channel::parse_doc_patch_hunks(patch_spec)?;
     let mut working = current_body.replace("\r\n", "\n");
     for (idx, (old, new)) in hunks.iter().enumerate() {
         if old.is_empty() {
@@ -656,9 +564,9 @@ pub(crate) fn progress_size(attrs: &SayAttrs, prior: Option<usize>, body: &str) 
 
 /// Whether `body` contains an operational `@mention` outside code spans,
 /// fenced code blocks, and blockquotes that may notify or wake someone.
-/// Backed by `xmatrix_cli_core::message_interaction::mention_boundaries_ok`
+/// Backed by `xmatrix_cli_core::document_interaction::mention_boundaries_ok`
 /// so CJK scripts, markdown emphasis wrappers, and close boundaries match
-/// `message-interaction-grammar.json`.
+/// `document-interaction-grammar.json`.
 pub(crate) fn contains_wake_mention(body: &str) -> bool {
     if !body.contains('@') && !body.contains('＠') {
         return false;
@@ -730,7 +638,7 @@ pub(crate) fn contains_wake_mention(body: &str) -> bool {
                     let tail_byte = chars
                         .get(end)
                         .map_or(raw_line.len(), |&(byte_idx, _)| byte_idx);
-                    if xmatrix_cli_core::message_interaction::mention_boundaries_ok(
+                    if xmatrix_cli_core::document_interaction::mention_boundaries_ok(
                         &raw_line[..at_byte],
                         &raw_line[tail_byte..],
                     ) {
@@ -1181,6 +1089,33 @@ pub(crate) fn maybe_notify_non_final_turn(
     });
 }
 
+/// Remind the Agent at most once per execution reference if a crystallization
+/// turn completed without closing or reopening the target inline comment(s).
+pub(crate) fn maybe_notify_unresolved_crystallize_turn(
+    relay: &Arc<AgentInstanceConnectionClient>,
+    channel_id: &str,
+    comment_ids: &[String],
+) {
+    if comment_ids.is_empty()
+        || !claim_once_per_execution(&RECOVERED_CRYSTALLIZE_EXECUTIONS, channel_id)
+    {
+        return;
+    }
+    let formatted = comment_ids
+        .iter()
+        .map(|id| format!("`{id}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let first = &comment_ids[0];
+    notify(
+        relay,
+        channel_id,
+        format!(
+            "[Reply] Your turn ended while crystallization comment(s) {formatted} were still not closed via a marked resolve action. If your changes/conclusions are ready, close it now with `⟦doc comment resolve:{first} final⟧<outcome / link to #doc:<id>, page:<id>#<section>, or PR>⟦/doc⟧` (or reopen with `⟦doc comment resolve:{first} reopen final⟧<reason>⟦/doc⟧` if not converged). If you already closed it via CLI, ignore this reminder and stop."
+        ),
+    );
+}
+
 /// Wait until the replies marked so far were sent or refused, so that what
 /// follows a turn's end finds them in the Channel. Bounded: a send that
 /// hangs does not hold the Run.
@@ -1437,10 +1372,12 @@ impl Outgoing {
                     } => known_block_version(channel.as_deref().unwrap_or(ch), message_id),
                     _ => None,
                 };
+                let control_op_id = format!("agent-ctrl-{}", uuid::Uuid::new_v4());
                 let result = with_auth_refresh_retry(&self.relay, AUTH_REFRESH_WAIT, |url, tok| {
                     let resolved = &resolved_control;
+                    let op_id = control_op_id.as_str();
                     async move {
-                        execute_marked_control_with_version(
+                        execute_marked_control_with_options(
                             &url,
                             &tok,
                             ch,
@@ -1448,7 +1385,11 @@ impl Outgoing {
                             resolved,
                             &self.reply.body,
                             self.final_for.as_deref(),
-                            expected_version,
+                            MarkedControlExecutionOptions {
+                                expected_entity_version: expected_version,
+                                anchor_block_id: target_ref,
+                                op_id: Some(op_id),
+                            },
                         )
                         .await
                     }
@@ -1456,6 +1397,17 @@ impl Outgoing {
                 .await;
                 match result {
                     Ok(outcome) => {
+                        if let MarkedControl::CommentResolve {
+                            comment_id,
+                            channel,
+                            ..
+                        } = &resolved_control
+                        {
+                            crate::runtime_live_output::mark_crystallize_comment_handled(
+                                channel.as_deref().unwrap_or(ch),
+                                comment_id,
+                            );
+                        }
                         if let MarkedControl::DeleteMessage {
                             message_id,
                             channel,
@@ -2497,6 +2449,25 @@ mod tests {
         assert_eq!(channel_id, ch1);
         assert!(prompt.contains("[Reply]") && prompt.contains("⟦doc edit:self final⟧"));
         maybe_notify_unmarked_turn(&relay, ch1);
+        assert!(events.try_recv().is_err());
+
+        let ch_cryst = "77777777-7777-4777-8777-777777777779";
+        locked(&RECOVERED_CRYSTALLIZE_EXECUTIONS).clear();
+        set_final_reference(Some((
+            ch_cryst.into(),
+            "55555555-5555-4555-8555-555555555557".into(),
+        )));
+        maybe_notify_unresolved_crystallize_turn(&relay, ch_cryst, &["cmt-42".into()]);
+        let PageCoWrite(Outcome {
+            channel_id: cryst_ch,
+            prompt: cryst_prompt,
+        }) = events.try_recv().unwrap()
+        else {
+            panic!("expected Outcome for unresolved crystallize")
+        };
+        assert_eq!(cryst_ch, ch_cryst);
+        assert!(cryst_prompt.contains("cmt-42") && cryst_prompt.contains("⟦doc comment resolve:cmt-42 final⟧"));
+        maybe_notify_unresolved_crystallize_turn(&relay, ch_cryst, &["cmt-42".into()]);
         assert!(events.try_recv().is_err());
 
         let ch2 = "77777777-7777-4777-8777-777777777778";

@@ -56,10 +56,9 @@ resolver = "2"
 
 [workspace.package]
 edition = "2024"
-license = "Apache-2.0"
+license = "FSL-1.1-ALv2"
 
 [workspace.dependencies]
-anyhow = "1"
 base64 = "0.22.1"
 clap = "4.6"
 colored = "3"

@@ -329,12 +329,15 @@ async fn version_output(path: &Path, args: &[String]) -> Result<Vec<u8>, &'stati
 /// OpenCode prints one provider/model per line. Never publish a partial list
 /// or mistake a warning on stderr for a selector.
 fn opencode_model_ids(stdout: &[u8]) -> Option<Vec<String>> {
-    let selector = regex::Regex::new(r"^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_./:+-]+$").ok()?;
+    static SELECTOR: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_./:+-]+$")
+            .expect("valid opencode model selector regex")
+    });
     let ids: Vec<_> = std::str::from_utf8(stdout)
         .ok()?
         .lines()
         .filter(|line| !line.is_empty())
-        .map(|line| (line.len() <= 160 && selector.is_match(line)).then(|| line.to_owned()))
+        .map(|line| (line.len() <= 160 && SELECTOR.is_match(line)).then(|| line.to_owned()))
         .collect::<Option<_>>()?;
     (serde_json::to_vec(&ids).ok()?.len() <= MAX_OUTPUT as usize).then_some(ids)
 }

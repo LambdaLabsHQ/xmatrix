@@ -376,14 +376,6 @@ pub(crate) fn join_edit_watermark(
 
 pub(crate) static PROMPT_CARRIED_HISTORY: OnceLock<PromptCarriedHistory> = OnceLock::new();
 
-pub fn record_prompt_carried_history(channel_id: &str, through_sequence: u64) {
-    record_prompt_carried_history_snapshot(PromptCarriedHistory {
-        channel_id: channel_id.to_string(),
-        through_sequence,
-        ..Default::default()
-    });
-}
-
 pub fn record_prompt_carried_history_snapshot(carried: PromptCarriedHistory) {
     if let Some(versions) = carried.edited_versions.as_ref()
         && let Ok(mut seen) = DELIVERED_EDIT_WAKE_VERSIONS

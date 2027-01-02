@@ -1181,7 +1181,7 @@ pub enum ChannelDocCommand {
             alias = "before-message-id",
             value_name = "BLOCK_ID"
         )]
-        before_message_id: Option<String>,
+        before_block_id: Option<String>,
         /// Legacy sequence cursor (`beforeCursor`); prefer `--before-position` + `--before-block-id`
         #[arg(long, alias = "before-seq")]
         before_cursor: Option<u64>,
@@ -1343,6 +1343,9 @@ pub enum ChannelDocCommentCommand {
         channel_id: String,
         /// Comment ID
         comment_id: String,
+        /// Closing note summarizing the outcome or where it landed (required for Agents)
+        #[arg(short = 'm', long = "message")]
+        note: Option<String>,
         /// Print raw JSON
         #[arg(long)]
         json: bool,

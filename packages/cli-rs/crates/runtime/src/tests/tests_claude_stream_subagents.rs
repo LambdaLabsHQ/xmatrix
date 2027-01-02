@@ -104,7 +104,7 @@ fn claude_turn_image_attachment() -> ChannelAttachment {
 
 #[test]
 fn claude_subagent_replay_status_and_image_path_rules() {
-    use crate::runtime_claude_messages::claude_frame_is_subagent;
+    use crate::runtime_claude_blocks::claude_frame_is_subagent;
     use crate::runtime_claude_stream_session::ActiveStreamTurn;
     use crate::runtime_claude_turn::claude_turn_image_paths_usable;
 

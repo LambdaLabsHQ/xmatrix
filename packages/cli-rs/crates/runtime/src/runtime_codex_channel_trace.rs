@@ -72,9 +72,10 @@ fn codex_raw_response_message_text(item: &Value) -> Option<(String, Option<Strin
     if item.str_field("type") != Some("message") || item.str_field("role") != Some("assistant") {
         return None;
     }
-    if ["channel", "phase"].iter().any(|key| {
-        matches!(item.str_field(key), Some("analysis" | "reasoning"))
-    }) {
+    if ["channel", "phase"]
+        .iter()
+        .any(|key| matches!(item.str_field(key), Some("analysis" | "reasoning")))
+    {
         return None;
     }
 
@@ -106,7 +107,9 @@ fn codex_app_event_matches_active_turn(
 }
 
 fn codex_app_event_turn_id(params: &Value) -> Option<&str> {
-    params.str_field("turnId").or_else(|| params.str_at("/turn/id"))
+    params
+        .str_field("turnId")
+        .or_else(|| params.str_at("/turn/id"))
 }
 
 #[cfg(test)]
@@ -206,7 +209,9 @@ fn codex_runtime_trace_payload(
     let (category, status, summary) = match error_message.as_deref() {
         Some(message) => {
             let brief = truncate_chars(message, CODEX_RUNTIME_TRACE_SUMMARY_LIMIT);
-            if codex_app_error_is_transient_transport(message) {
+            if params.bool_field("willRetry") == Some(true)
+                || codex_app_error_is_transient_transport(message)
+            {
                 (
                     "connection",
                     "retrying",
@@ -240,7 +245,10 @@ fn codex_runtime_trace_payload(
             ("itemId", codex_response_item_id(params)),
             ("itemType", item.str_field("type").map(str::to_string)),
             ("toolName", codex_runtime_tool_name(item)),
-            ("rawPreview", (!raw_preview.is_empty()).then_some(raw_preview)),
+            (
+                "rawPreview",
+                (!raw_preview.is_empty()).then_some(raw_preview),
+            ),
         ] {
             if let Some(value) = value {
                 obj.insert(key.to_string(), Value::String(value));
@@ -276,7 +284,10 @@ fn codex_runtime_category(method: &str, item: &Value) -> &'static str {
     if codex_is_tool_trace_item(item) {
         return "tool";
     }
-    let item_type = item.str_field("type").unwrap_or_default().to_ascii_lowercase();
+    let item_type = item
+        .str_field("type")
+        .unwrap_or_default()
+        .to_ascii_lowercase();
     if item_type.contains("reasoning") {
         return "reasoning";
     }
@@ -342,8 +353,9 @@ fn codex_runtime_tool_name(item: &Value) -> Option<String> {
         .or_else(|| item.str_at("/action/type").and_then(non_empty_trimmed))
         .map(ToString::to_string)
         .or_else(|| {
-            item.as_object()
-                .and_then(|map| first_string(map, &["server_label", "serverLabel", "tool", "command"]))
+            item.as_object().and_then(|map| {
+                first_string(map, &["server_label", "serverLabel", "tool", "command"])
+            })
         })
 }
 
@@ -473,9 +485,18 @@ fn codex_runtime_trace_value(value: &Value, depth: usize) -> Value {
 
 fn codex_runtime_sensitive_key(key: &str) -> bool {
     let lower = key.to_ascii_lowercase();
-    ["token", "secret", "password", "authorization", "apikey", "api_key", "dataurl", "data_url"]
-        .iter()
-        .any(|needle| lower.contains(needle))
+    [
+        "token",
+        "secret",
+        "password",
+        "authorization",
+        "apikey",
+        "api_key",
+        "dataurl",
+        "data_url",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
 }
 
 fn truncate_chars(value: &str, limit: usize) -> String {
@@ -487,7 +508,10 @@ fn truncate_chars(value: &str, limit: usize) -> String {
 }
 
 fn codex_is_tool_trace_item(item: &Value) -> bool {
-    let item_type = item.str_field("type").unwrap_or_default().to_ascii_lowercase();
+    let item_type = item
+        .str_field("type")
+        .unwrap_or_default()
+        .to_ascii_lowercase();
     if matches!(
         item_type.as_str(),
         "commandexecution"

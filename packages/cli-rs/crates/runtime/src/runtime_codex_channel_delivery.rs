@@ -3,7 +3,7 @@
 include!("runtime_codex_channel_goals.rs");
 include!("runtime_codex_channel_attachments.rs");
 include!("runtime_codex_channel_trace.rs");
-include!("runtime_codex_channel_messages.rs");
+include!("runtime_codex_channel_blocks.rs");
 include!("runtime_codex_channel_delivery_queue.rs");
 include!("runtime_codex_channel_session.rs");
 include!("runtime_codex_channel_presentation.rs");

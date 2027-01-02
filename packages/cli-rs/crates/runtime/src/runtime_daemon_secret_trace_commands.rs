@@ -1062,6 +1062,15 @@ fn print_json_doctor_section(label: &str, path: &Path, missing_msg: &str, fields
     };
     for &(display, key) in fields {
         match doc.get(key) {
+            Some(Value::String(s))
+                if key == "state"
+                    && s == xmatrix_cli_core::daemon_control::MACHINE_NAME_REQUIRED =>
+            {
+                println!(
+                    "  {display}: {s}. {}",
+                    xmatrix_cli_core::machine_naming::NAME_REQUIRED_ADVICE
+                );
+            }
             Some(Value::String(s)) => println!("  {display}: {s}"),
             Some(Value::Number(n)) => println!("  {display}: {n}"),
             Some(Value::Bool(b)) => println!("  {display}: {b}"),
@@ -1080,6 +1089,7 @@ fn print_daemon_update_doctor() {
             ("version", "version"),
             ("pid", "pid"),
             ("executable", "executablePath"),
+            ("state", "state"),
             ("updatedAt", "updatedAt"),
         ],
     );

@@ -1470,7 +1470,7 @@ fn update_daemon_run_status_marker(
 }
 
 fn write_current_run_status(phase: &str, completed: bool, detail: Option<&str>) {
-    if phase == "turn_completed" {
+    if matches!(phase, "turn_completed" | "turn_running") {
         crate::clear_pending_turn_failure();
     }
     if let Some(path) = current_run_status_file() {

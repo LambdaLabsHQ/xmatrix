@@ -849,7 +849,7 @@ impl AgentRuntimeStateTracker {
             .filter(|(channel, _)| Some(channel.as_str()) == channel_id)?;
         if marked_replies {
             return Some(format!(
-                "xMatrix execution reference: {execution_id}. Text outside `⟦doc <target> …⟧ … ⟦/doc⟧` is invisible in the Channel (`⟦status⟧` is cursor-only). If the live block is a bare lead-in still missing its target/objects, assume the author is still typing and stay silent (zero `⟦doc⟧` blocks, no clarifying questions); once complete, advance it on turn 1 with real substance (no empty acks), keep your active block current for the reader in place (`patch:self` / `edit:self`) while no newer turns follow it, update affected `#seq` passages in place when an earlier block is edited, move forward for newer follow-ups instead of back-patching above them, and mark `final` when complete (bare `⟦doc⟧` without a target is rejected). Check your next input's receipt list before resending; do not execute the task again to resend its reply."
+                "xMatrix execution reference: {execution_id}. Text outside `⟦doc <target> …⟧ … ⟦/doc⟧` is invisible in the Channel (`⟦status⟧` is cursor-only). If the author is still typing an incomplete request, stay silent without questions. Once complete, advance it on turn 1. Read the change in context, keep your active block current (`patch:self` / `edit:self`), update affected `#seq` passages in place and mark `final` when complete. Check receipts before resending. Never repeat the task to resend a reply."
             ));
         }
         Some(format!(

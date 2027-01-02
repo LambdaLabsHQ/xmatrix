@@ -9,6 +9,7 @@ use crate::config;
 use crate::error::{CliError, Result};
 
 pub const DAEMON_CONTROL_SCHEMA_VERSION: u32 = 1;
+pub const MACHINE_NAME_REQUIRED: &str = "machine-name-required";
 pub const DAEMON_STATUS_PATH: &str = "/daemon/status";
 pub const DAEMON_RESTART_PATH: &str = "/daemon/restart";
 pub const DAEMON_CONTROL_CAPABILITY_HEADER: &str = "x-xmatrix-daemon-control-capability";
@@ -155,20 +156,15 @@ pub async fn request_daemon_restart(
     config_dir: &Path,
 ) -> Result<DaemonControlOutcome<DaemonControlResponse>> {
     match load_control_state(config_dir)? {
-        Some(state) => restart_with_state(&state, false).await,
+        Some(state) => restart_with_state(&state, b"{}").await,
         None => Ok(DaemonControlOutcome::Unavailable),
     }
 }
 
 async fn restart_with_state(
     state: &DaemonControlState,
-    only_if_disabled: bool,
+    body: &[u8],
 ) -> Result<DaemonControlOutcome<DaemonControlResponse>> {
-    let body: &[u8] = if only_if_disabled {
-        br#"{"onlyIfDisabled":true}"#
-    } else {
-        b"{}"
-    };
     request_control_json(
         state,
         DAEMON_RESTART_PATH,
@@ -181,6 +177,31 @@ async fn restart_with_state(
 }
 
 pub async fn wake_disabled_after_rejoin(config_dir: &Path, hub_url: &str) -> Result<bool> {
+    wake_idle_daemon(
+        config_dir,
+        hub_url,
+        "disabled",
+        br#"{"onlyIfDisabled":true}"#,
+    )
+    .await
+}
+
+pub async fn wake_after_naming(config_dir: &Path, hub_url: &str) -> Result<bool> {
+    wake_idle_daemon(
+        config_dir,
+        hub_url,
+        MACHINE_NAME_REQUIRED,
+        br#"{"onlyIfNameRequired":true}"#,
+    )
+    .await
+}
+
+async fn wake_idle_daemon(
+    config_dir: &Path,
+    hub_url: &str,
+    expected: &str,
+    body: &[u8],
+) -> Result<bool> {
     let Some(state) = load_control_state(config_dir)? else {
         return Ok(false);
     };
@@ -196,14 +217,14 @@ pub async fn wake_disabled_after_rejoin(config_dir: &Path, hub_url: &str) -> Res
     else {
         return Ok(false);
     };
-    if status.lifecycle != "disabled"
+    if status.lifecycle != expected
         || status.generation != state.generation
         || config::normalized_hub_origin(&status.hub_url) != config::normalized_hub_origin(hub_url)
     {
         return Ok(false);
     }
     Ok(matches!(
-        restart_with_state(&state, true).await?,
+        restart_with_state(&state, body).await?,
         DaemonControlOutcome::Available(_)
     ))
 }

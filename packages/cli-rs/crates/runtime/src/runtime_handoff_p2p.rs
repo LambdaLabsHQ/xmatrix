@@ -196,29 +196,6 @@ pub(crate) fn remove_inherited_handoff_state(session_key: &str) {
     let _ = std::fs::remove_dir_all(inherited_handoff_dir(key));
 }
 
-/// Compute SHA-256 hex and byte length of a file in streaming chunks.
-pub(crate) fn sha256_file(path: &Path) -> Result<(String, u64), String> {
-    let mut file =
-        std::fs::File::open(path).map_err(|error| format!("could not open file: {error}"))?;
-    let mut hasher = Sha256::new();
-    let mut buf = vec![0u8; CHUNK_PLAINTEXT_BYTES];
-    let mut total = 0u64;
-    loop {
-        let n = file
-            .read(&mut buf)
-            .map_err(|error| format!("could not read file: {error}"))?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-        total += n as u64;
-    }
-    Ok((
-        xmatrix_cli_core::hex::lowercase_hex(&hasher.finalize()),
-        total,
-    ))
-}
-
 /// Pack `manifest` + git bundles into an owner-only local archive file (`XMHP\x01`).
 pub(crate) fn write_handoff_package_file(
     out_path: &Path,
@@ -1261,7 +1238,8 @@ mod tests {
         let bundle_src = scratch.join("repo.bundle");
         let bundle_bytes = b"synthetic-git-bundle-bytes-with-uncommitted-code-diff".repeat(2000);
         std::fs::write(&bundle_src, &bundle_bytes).unwrap();
-        let (bundle_sha, bundle_size) = sha256_file(&bundle_src).unwrap();
+        let (bundle_sha, bundle_size) =
+            xmatrix_cli_core::private_upload::sha256_file(&bundle_src).unwrap();
 
         let transfer_id = format!("xfer-{}", uuid::Uuid::new_v4());
         let pkg_path = scratch.join(format!("{transfer_id}.pkg"));

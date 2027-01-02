@@ -130,7 +130,7 @@ pub(super) async fn recover_with_policy(
             body.insert("senderExecutionKey".into(), json!(current.execution_key));
             // One attempt, same ID and saved content; no task/model restart.
             let result =
-                super::runtime_daemon_message_send::submit(current, lease, payload).await?;
+                super::runtime_daemon_block_write::submit(current, lease, payload).await?;
             Ok(
                 json!({"schemaVersion":1, "status":"committed", "channelId":scope.channel_id,
                 "messageId":scope.message_id, "retried":true,

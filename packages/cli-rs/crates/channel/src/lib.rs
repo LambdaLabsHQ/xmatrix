@@ -9,8 +9,9 @@ mod invocation_diagnostics;
 pub use invocation_diagnostics::{cmd_decision_evidence, cmd_diagnose};
 mod marked_control;
 pub use marked_control::{
-    MarkedControl, MarkedControlOutcome, MoveTarget, RequestOutcome, execute_marked_control,
-    execute_marked_control_with_version,
+    MarkedControl, MarkedControlExecutionOptions, MarkedControlOutcome, MoveTarget, RequestOutcome,
+    execute_marked_control, execute_marked_control_with_options,
+    execute_marked_control_with_version, parse_doc_patch_hunks,
 };
 mod marked_question;
 pub use marked_question::{
@@ -19,11 +20,11 @@ pub use marked_question::{
 mod marked_reply;
 pub use marked_reply::{
     DocumentSectionSnapshot, EditMessageOptions, EditMessageOutcome, MarkedReply,
-    MarkedReplyReceipt, ReplyAuthor, edit_marked_reply_with_options, fetch_document_section,
+    MarkedReplyReceipt, ReplyAuthor, edit_marked_reply_with_options,
     fetch_document_section_snapshot, send_marked_reply,
 };
-mod message_receipt;
-pub use message_receipt::cmd_message_receipt;
+mod block_receipt;
+pub use block_receipt::cmd_message_receipt;
 mod read_context;
 pub use read_context::{
     ChannelReadContext, LaunchContext, load_channel_read_context, load_launch_context,
@@ -37,7 +38,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use colored::Colorize;
 use futures_util::future::join;
@@ -686,7 +687,7 @@ pub(crate) async fn cmd_send(
         ));
     }
     let client_id = match opts.message_id {
-        Some(id) => message_receipt::validated_message_id(id)?.to_string(),
+        Some(id) => block_receipt::validated_message_id(id)?.to_string(),
         None => uuid::Uuid::new_v4().to_string(),
     };
     let message = build_send_message_body(
@@ -836,13 +837,6 @@ pub(crate) fn load_channel_file_attachments(
             })
         })
         .collect()
-}
-
-#[doc(hidden)]
-pub fn load_channel_image_attachments(
-    paths: &[PathBuf],
-) -> error::Result<Vec<PendingFileAttachment>> {
-    load_channel_file_attachments(paths)
 }
 
 fn attachment_visibility_scope_id(
@@ -1577,14 +1571,6 @@ pub(crate) async fn cmd_channel_subscribe(
     }
 }
 
-pub async fn load_full_channel_history(
-    hub_url: &str,
-    token: &str,
-    channel_id: &str,
-) -> error::Result<Vec<protocol::ChannelMessage>> {
-    load_channel_history_bounded(hub_url, token, channel_id, None, false).await
-}
-
 fn should_use_daemon_history_cache(limit: Option<usize>) -> bool {
     limit.is_none_or(|n| n > CHANNEL_HISTORY_PAGE_SIZE)
 }
@@ -1652,7 +1638,7 @@ async fn load_hub_channel_history_pages(
             Some(ChannelHistoryCursor::Sequence(s)) => Some(s.to_string()),
             _ => None,
         };
-        let (pos, mid) = match &cursor {
+        let (pos, block_id) = match &cursor {
             Some(ChannelHistoryCursor::Position(p, id)) => (Some(p.as_str()), Some(id.as_str())),
             _ => (None, None),
         };
@@ -1663,7 +1649,7 @@ async fn load_hub_channel_history_pages(
                 ("limit", Some(&lim)),
                 ("beforeSequence", seq.as_deref()),
                 ("beforePosition", pos),
-                ("beforeMessageId", mid),
+                ("beforeBlockId", block_id),
             ],
         );
 
@@ -2443,24 +2429,10 @@ pub(crate) fn short_channel_id(channel_id: &str) -> String {
     channel_id.chars().take(8).collect()
 }
 
-pub fn channel_name_from_cache(
-    cache: &Arc<Mutex<HashMap<String, String>>>,
-    channel_id: &str,
-) -> String {
-    cache
-        .lock()
-        .ok()
-        .and_then(|g| g.get(channel_id).cloned())
-        .unwrap_or_else(|| short_channel_id(channel_id))
-}
-
 #[cfg(test)]
 mod tests {
     mod attachment_fixture {
-        include!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../core/tests/support/attachment_fixture.rs"
-        ));
+        include!("../../core/tests/support/attachment_fixture.rs");
     }
 
     use super::*;

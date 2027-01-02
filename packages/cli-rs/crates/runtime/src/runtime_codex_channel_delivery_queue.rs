@@ -95,7 +95,9 @@ impl InboundChannelMessage {
     fn is_inline_comment_turn(&self) -> bool {
         parse_inline_comment_target(&self.body).is_some()
             || self.hub_prompt.as_deref().is_some_and(|prompt| {
-                prompt.contains("[xMatrix document placement]") && prompt.contains("inline comment ")
+                prompt.contains("\n[Inline comment] commentId=")
+                    || (prompt.contains("[xMatrix document placement]")
+                        && prompt.contains("inline comment "))
             })
     }
 
@@ -156,12 +158,25 @@ impl InboundChannelMessage {
                 },
             ),
         };
-        if let Some(prev) = self.previous_body.as_deref()
-            && let Some(diff) =
-                runtime_channel_history_bootstrap::format_compact_edit_diff(prev, &self.body)
-        {
-            text.push_str("\n\n[Edit diff]\n");
-            text.push_str(&diff);
+        // Hub prompts already describe the edit. Never inspect user text for a diff marker.
+        if self.hub_prompt.is_none() {
+            if let Some(prev) = self.previous_body.as_deref()
+                && let Some(diff) = runtime_channel_history_bootstrap::format_compact_edit_diff(
+                    &self.message_id,
+                    self.entity_version,
+                    prev,
+                    &self.body,
+                )
+            {
+                text.push_str("\n\n");
+                text.push_str(&diff);
+            }
+            if let Some(target) = parse_inline_comment_target(&self.body) {
+                text.push_str(&format!(
+                    "\n\n[Inline comment] commentId={} blockId={target}",
+                    self.message_id
+                ));
+            }
         }
         // Exclude the waking message itself when a prior `channel_message_updated`
         // for the same (or older) version landed right before this turn, while
@@ -183,22 +198,6 @@ impl InboundChannelMessage {
             xmatrix_cli_core::instant::now_utc_rfc3339().as_deref(),
             evicted,
         );
-        if self.hub_prompt.is_none()
-            && let Some(anchor) = self.reply_anchor()
-        {
-            if let Some(target_id) = parse_inline_comment_target(&self.body) {
-                text.push_str(&format!(
-                    "\n\n[xMatrix document placement] The update concerns inline comment {} on block {target_id}. ALWAYS reply inside the original comment thread using `⟦doc comment reply:{}⟧`, even when you also edit the main body or resolve it. Only update the main body when needed, and only at the relevant anchored spot (`⟦doc patch:{target_id}⟧` / `⟦doc edit:{target_id}⟧` or `⟦doc under:{target_id}⟧` — never `⟦doc append⟧` to unrelated body). If you changed the body, include a link to the changed location (`[label](#doc:{target_id})`, `#section:<slug>`, or `page:<id>#<section>`) in your comment reply; decide for yourself whether to mark `⟦doc comment resolve:{}⟧` — resolved comments and replies disappear from the document flow, so keep it open if the human should still read this thread, and resolve it once the outcome is in the main body or no further human action is needed. Check `xmatrix channel doc read {}` if uncertain.",
-                    self.message_id, self.message_id, self.message_id, self.channel_id
-                ));
-            } else {
-                let (placement, source) = anchor.marker();
-                text.push_str(&format!(
-                    "\n\n[xMatrix document placement] Check current passages with xmatrix channel doc read {}. Update affected passages in place when an earlier block changed. For new material here use ⟦doc {placement}:{source}⟧ (or append at the tail if newer turns already follow it); do not back-patch above newer turns.",
-                    self.channel_id
-                ));
-            }
-        }
         let text = match crate::runtime_marked_reply::take_receipts(&self.channel_id) {
             Some(receipts) => format!("{receipts}\n\n{text}"),
             None => text,
@@ -346,7 +345,37 @@ async fn next_channel_delivery(
         Some(&primary_channel_id),
         is_human_prompt_batch(&inbound_messages),
     );
+    crate::runtime_live_output::set_crystallize_comments(
+        Some(&primary_channel_id),
+        crystallize_comment_ids(&inbound_messages),
+    );
     Some((primary_channel_id, inbound_messages))
+}
+
+fn crystallize_comment_ids(messages: &[InboundChannelMessage]) -> Vec<String> {
+    let mut ids = Vec::new();
+    for message in messages {
+        let Some(wake) = message
+            .metadata
+            .as_ref()
+            .and_then(|meta| meta.get("xmatrixDocumentCommentWake"))
+        else {
+            continue;
+        };
+        if wake.get("crystallize").and_then(Value::as_bool) != Some(true) {
+            continue;
+        }
+        if let Some(comment_id) = wake
+            .get("commentId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            && !ids.iter().any(|existing| existing == comment_id)
+        {
+            ids.push(comment_id.to_string());
+        }
+    }
+    ids
 }
 
 fn is_channel_delivery_connection_event(

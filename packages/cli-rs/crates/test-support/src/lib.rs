@@ -98,6 +98,20 @@ pub fn process_env_lock() -> MutexGuard<'static, ()> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// Returns the active package's `CARGO_MANIFEST_DIR` at test runtime instead of
+/// baking an absolute checkout path into the crate via `env!("CARGO_MANIFEST_DIR")`.
+/// Compile-time `env!("CARGO_MANIFEST_DIR")` forces `kache` to keep the absolute
+/// worktree path in the cache key, causing 100% cache misses across self-hosted
+/// runner slots and local worktrees. Cargo and `cargo-nextest` both populate
+/// `CARGO_MANIFEST_DIR` in the runtime environment of every test binary.
+pub fn crate_manifest_dir() -> &'static str {
+    static DIR: OnceLock<String> = OnceLock::new();
+    DIR.get_or_init(|| {
+        std::env::var("CARGO_MANIFEST_DIR")
+            .expect("CARGO_MANIFEST_DIR must be set in the test environment (run via cargo test)")
+    })
+}
+
 /// Holds the process-wide env lock and restores every modified variable on `Drop`.
 pub struct EnvGuard {
     _lock: MutexGuard<'static, ()>,

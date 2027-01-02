@@ -236,7 +236,7 @@ async fn heartbeat_probe_and_write_queue_backpressure_contracts() {
     assert_eq!(EDGE_HEARTBEAT_EVERY, Duration::from_secs(15));
     assert_eq!(WRITE_TIMEOUT, Duration::from_secs(10));
     assert_eq!(WRITE_QUEUE_CAPACITY, 64);
-    let hub_port_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+    let hub_port_path = std::path::Path::new(xmatrix_test_support::crate_manifest_dir())
         .join("../../../hub/src/runtime-transport/machine-daemon-port.ts");
     if hub_port_path.exists() {
         let hub = std::fs::read_to_string(hub_port_path).unwrap();

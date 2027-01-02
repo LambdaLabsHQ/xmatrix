@@ -864,7 +864,7 @@ fn mock_claude_stream_session(
         &agent.agent_type,
     ));
     let mut args = vec![
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        PathBuf::from(test_manifest_dir())
             .join("tests/fixtures/mock-claude-stream.cjs")
             .to_string_lossy()
             .into_owned(),
@@ -1494,7 +1494,7 @@ fn agent_runtime_state_execution_sources_instructions_and_fencing() {
         "invisible in the Channel",
         "your active block current",
         "update affected `#seq` passages in place",
-        "move forward for newer follow-ups",
+        "Read the change in context",
         "⟦status⟧",
         "patch:self",
         "edit:self",

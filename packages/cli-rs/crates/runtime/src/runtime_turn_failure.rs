@@ -141,7 +141,7 @@ pub(crate) fn report_turn_failure(
     report_turn_failure_with_usage_limit(relay, channel_id, agent, error, runtime_restarting, None);
 }
 
-/// The last turn failure, until a turn completes again.
+/// The last turn failure, until a new turn starts or completes again.
 ///
 /// Hub posts its notice and may hand the Instance off when it handles this
 /// signal, but the signal is sent once over a socket the Hub may drop
@@ -161,7 +161,7 @@ struct PendingTurnFailure {
 static PENDING_TURN_FAILURE: std::sync::Mutex<Option<PendingTurnFailure>> =
     std::sync::Mutex::new(None);
 
-/// A completed turn ends the failure Hub still has to learn about.
+/// A newly running or completed turn ends the failure Hub still has to learn about.
 pub(crate) fn clear_pending_turn_failure() {
     if let Ok(mut pending) = PENDING_TURN_FAILURE.lock() {
         *pending = None;

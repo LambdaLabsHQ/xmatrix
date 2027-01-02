@@ -44,6 +44,9 @@ pub enum CliError {
     )]
     DaemonOwnerChanged,
 
+    #[error("{}", crate::machine_naming::NAME_REQUIRED_ADVICE)]
+    MachineNameRequired,
+
     #[error(
         "The running profile belongs to a different account with {active_runs} active task(s)."
     )]

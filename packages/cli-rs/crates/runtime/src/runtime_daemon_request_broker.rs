@@ -187,23 +187,12 @@ async fn handle_daemon_request_broker_request<
     };
     let request_body = request.body_text().unwrap_or_default();
 
-    use DaemonRequestOutcome::{Failed, Invalid, Served, Unauthorized, Unavailable, Unknown};
+    use DaemonRequestOutcome::{Unauthorized, Unavailable, Unknown};
     let unauthorized = || {
         let (msg, reason) = daemon_request_unauthorized_detail(&request);
         Unauthorized(msg, reason)
     };
     let outcome = match (request.method.as_str(), request.path.as_str()) {
-        ("POST", "/request/send-recovery") => {
-            match serde_json::from_str::<runtime_send_recovery::RecoveryRequest>(request_body) {
-                Ok(selection) => {
-                    match runtime_send_recovery::recover(&broker, &request, selection).await {
-                        Ok(value) => Served(serde_json::json!({ "value": value }).to_string()),
-                        Err(err) => Failed(err.to_string()),
-                    }
-                }
-                Err(_) => Invalid("Invalid send recovery request".into()),
-            }
-        }
         ("POST", path @ ("/request/hub-json" | "/request/channel-history")) => {
             if daemon_request_agent_context(&broker, &request).is_none() {
                 unauthorized()
@@ -216,7 +205,7 @@ async fn handle_daemon_request_broker_request<
                             validate_daemon_hub_json_request(hub_url, &payload)
                                 .map_err(CliError::Launch)?;
                             let value =
-                                runtime_daemon_message_send::execute(&broker, &request, payload)
+                                runtime_daemon_block_write::execute(&broker, &request, payload)
                                     .await?;
                             Ok(serde_json::json!({ "value": value }).to_string())
                         },

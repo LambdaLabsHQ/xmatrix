@@ -1,5 +1,5 @@
 fn acp_waiting_fixture_path() -> String {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    PathBuf::from(test_manifest_dir())
         .join("tests/fixtures/mock-acp-waiting.mjs")
         .to_string_lossy()
         .into_owned()
@@ -80,13 +80,13 @@ async fn spawn_acp_waiting_fixture_with_traces(
         "node",
         &[acp_waiting_fixture_path(), mode.into()],
         &[],
-        Some(env!("CARGO_MANIFEST_DIR")),
+        Some(test_manifest_dir()),
         config,
     )
     .await
     .expect("spawn ACP waiting fixture");
     app.set_wait_timings(Duration::from_millis(150), Duration::from_millis(200));
-    app.initialize(Some(env!("CARGO_MANIFEST_DIR")), None, false, None)
+    app.initialize(Some(test_manifest_dir()), None, false, None)
         .await
         .expect("initialize ACP waiting fixture");
     (agent, relay, frames, traces, app)
@@ -125,7 +125,7 @@ fn build_test_acp_run<'a>(
         agent,
         cmd: "node",
         cmd_args: &[],
-        cwd: Some(env!("CARGO_MANIFEST_DIR")),
+        cwd: Some(test_manifest_dir()),
         resume_session_key: None,
         trusted_rules: None,
         runtime_state,
@@ -145,26 +145,35 @@ fn build_test_acp_run<'a>(
     }
 }
 
+async fn try_execute_test_acp_turn(
+    run: &mut super::AcpRun<'_>,
+    events: &mut crate::RunLoopEvents<'_>,
+    runtime_state: &AgentRuntimeStateTracker,
+    prompt: &str,
+) -> super::error::Result<bool> {
+    let mut runtime_turn = runtime_state.begin_turn(Some("channel-1"), None);
+    let mut images = Vec::new();
+    Box::pin(run.execute_turn_with_recovery(
+        events,
+        Some("channel-1"),
+        None,
+        prompt,
+        vec![serde_json::json!({"type":"text","text":prompt})],
+        None,
+        true,
+        Some(&mut runtime_turn),
+        &mut images,
+    ))
+    .await
+}
+
 async fn execute_test_acp_turn(
     run: &mut super::AcpRun<'_>,
     events: &mut crate::RunLoopEvents<'_>,
     runtime_state: &AgentRuntimeStateTracker,
     prompt: &str,
 ) {
-    let mut runtime_turn = runtime_state.begin_turn(Some("channel-1"), None);
-    let mut images = Vec::new();
-    let cancelled = run
-        .execute_turn_with_recovery(
-            events,
-            Some("channel-1"),
-            None,
-            prompt,
-            vec![serde_json::json!({"type":"text","text":prompt})],
-            None,
-            true,
-            Some(&mut runtime_turn),
-            &mut images,
-        )
+    let cancelled = try_execute_test_acp_turn(run, events, runtime_state, prompt)
         .await
         .expect("ACP test turn should complete");
     assert!(!cancelled);
@@ -685,16 +694,37 @@ fn acp_auto_recovery_and_non_final_doc_continuation_end_to_end() {
             })
             .await;
             wait_for_frame(&traces, 0, |f| {
+                f["metadata"]["payload"]["payload"]["category"] == "connection"
+                    && f["metadata"]["payload"]["payload"]["status"] == "retrying"
+            })
+            .await;
+            wait_for_frame(&traces, 0, |f| {
                 f["metadata"]["payload"]["phase"] == "assistant_delta"
                     && f["metadata"]["payload"]["payload"]["delta"] == "recovered cleanly"
             })
             .await;
+            assert!(
+                !traces
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|f| f["metadata"]["payload"]["phase"] == "turn_failed"),
+                "{name}: recoverable turn must not emit premature turn_failed trace"
+            );
             assert!(
                 !frames
                     .lock()
                     .unwrap()
                     .iter()
                     .any(|f| f["type"] == "agent_lifecycle" && f["reason"] == "turn_failed")
+            );
+            assert!(
+                !frames
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|f| f["runtimeState"]["issue"]["kind"] == "failed"),
+                "{name}: recoverable turn must never publish Failed runtime issue"
             );
             if check_stall_code {
                 let sidx = wait_for_frame(&traces, 0, |f| {
@@ -877,6 +907,7 @@ async fn startup_quota_read_and_acp_recovery_continuation_policies() {
         saw_output: out,
         saw_tool_call: tool,
         externally_terminated: ext,
+        deferred_turn_failed: None,
     };
     assert_eq!(
         super::decide_acp_turn_recovery(
@@ -1076,7 +1107,13 @@ async fn start_settled_acp_run<'a>(
     let mut runtime_turn = runtime_state.begin_turn(Some("channel-1"), None);
     let turn = submit_acp_waiting_turn(&mut run.app, agent, relay, runtime_state).await;
     let cancelled = run
-        .settle_turn(turn, Some("channel-1"), None, Some(&mut runtime_turn), false)
+        .settle_turn(
+            turn,
+            Some("channel-1"),
+            None,
+            Some(&mut runtime_turn),
+            false,
+        )
         .await
         .expect("settle turn");
     assert!(!cancelled);
@@ -1149,5 +1186,90 @@ fn antigravity_reactive_wakeup_silence_without_usage_update_times_out_to_idle() 
                     .is_some_and(|detail| detail.contains("acp_reactive_wakeup_stalled"))
         })
         .await;
+    });
+}
+
+async fn run_deferred_acp_failure_case(
+    name: &str,
+    mode: &str,
+    queued_user_body: Option<&str>,
+    override_cmd: Option<&'static str>,
+) -> (super::error::Result<bool>, TraceFixtureLog, TraceFixtureLog) {
+    let cfg = AcpVendorConfig::generic("copilot");
+    let (agent, relay, frames, traces, app) =
+        spawn_acp_waiting_fixture_with_traces(name, "copilot", mode, cfg.clone()).await;
+    let runtime_state = AgentRuntimeStateTracker::new("acp");
+    let (_tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut events =
+        crate::RunLoopEvents::with_termination(rx, &relay, Some("channel-1"), &agent, false);
+    if let Some(body) = queued_user_body {
+        let msg: protocol::ChannelMessage = serde_json::from_value(serde_json::json!({
+            "messageId": "msg-user-interrupt",
+            "channelId": "channel-1",
+            "from": { "kind": "user", "label": "Daniel" },
+            "body": body,
+            "sentAt": "2026-12-29T17:40:00Z"
+        }))
+        .unwrap();
+        events
+            .pending
+            .push_back(channel_live_event(msg, Some(false), Some(false)));
+        assert!(events.has_queued_interactive_channel_delivery());
+    }
+    let mut run = build_test_acp_run(app, &cfg, &relay, &agent, &runtime_state);
+    if let Some(cmd) = override_cmd {
+        run.cmd = cmd;
+    }
+    let outcome = try_execute_test_acp_turn(&mut run, &mut events, &runtime_state, name).await;
+    wait_for_frame(&frames, 0, |f| {
+        f["type"] == "agent_lifecycle" && f["reason"] == "turn_failed"
+    })
+    .await;
+    run.app.shutdown().await;
+    (outcome, frames, traces)
+}
+
+#[test]
+fn acp_deferred_turn_failed_emits_on_stop_and_report_or_restart_failure() {
+    run_with_acp_env("acp-deferred-turn-failed", Some(1), 40, || async {
+        // 1. StopAndReport (queued interactive user message blocks recovery):
+        // deferred `turn_failed` trace must be emitted during settlement.
+        let (outcome, _frames, traces) = run_deferred_acp_failure_case(
+            "stop-and-report",
+            "silent-cancel-unwind",
+            Some("stop and do this instead"),
+            None,
+        )
+        .await;
+        assert!(!outcome.expect("StopAndReport settles cleanly"));
+        wait_for_frame(&traces, 0, |f| {
+            f["metadata"]["payload"]["phase"] == "turn_failed"
+                && f["metadata"]["payload"]["payload"]["turnId"].is_string()
+        })
+        .await;
+
+        // 2. ContinueOnce whose restart() fails: emits connection/retrying first,
+        // then emits the deferred turn_failed trace and agent_lifecycle turn_failed.
+        let (outcome, _frames, traces) = run_deferred_acp_failure_case(
+            "restart-fails",
+            "silent-cancel-unresponsive",
+            None,
+            Some("__xmatrix_nonexistent_acp_binary__"),
+        )
+        .await;
+        assert!(outcome.is_err(), "restart failure must return Err");
+        let retry_idx = wait_for_frame(&traces, 0, |f| {
+            f["metadata"]["payload"]["payload"]["category"] == "connection"
+                && f["metadata"]["payload"]["payload"]["status"] == "retrying"
+        })
+        .await;
+        let failed_idx = wait_for_frame(&traces, retry_idx + 1, |f| {
+            f["metadata"]["payload"]["phase"] == "turn_failed"
+                && f["metadata"]["payload"]["payload"]["error"]
+                    .as_str()
+                    .is_some_and(|e| e.contains("automatic recovery restart also failed"))
+        })
+        .await;
+        assert!(failed_idx > retry_idx);
     });
 }
