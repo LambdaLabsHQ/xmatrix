@@ -39,7 +39,7 @@ pub fn entrypoint(version: &'static str) {
 
 #[tokio::main]
 async fn run_main() {
-    crate::configure_process_utf8();
+    crate::terminal::configure_process_utf8();
     if let Some(result) = crate::maybe_run_update_handoff_from_env() {
         if let Err(error) = result {
             std::eprintln!("{} {error}", "update handoff error:".red().bold());

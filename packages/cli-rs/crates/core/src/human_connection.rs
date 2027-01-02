@@ -122,7 +122,7 @@ async fn run_human_connection(
     client: String,
     mut command_rx: mpsc::UnboundedReceiver<HumanConnectionCommand>,
     event_tx: mpsc::UnboundedSender<HumanConnectionEvent>,
-    ready_tx: oneshot::Sender<std::result::Result<(), String>>,
+    ready_tx: oneshot::Sender<Result<()>>,
 ) {
     let mut ready_tx = Some(ready_tx);
     let mut focused_channel_id: Option<String> = None;
@@ -163,6 +163,7 @@ async fn run_human_connection(
                 "platform": std::env::consts::OS,
                 "version": crate::version::current(),
                 "protocolVersion": CLIENT_COMPATIBILITY_PROTOCOL_VERSION,
+                "capabilities": ["channel_document_events_v1"],
             },
         });
         if let Err(err) = send_json_frame(&mut write, &connect_msg).await {
@@ -391,9 +392,11 @@ fn parse_human_server_event(text: &str) -> Option<HumanConnectionEvent> {
         rename_all_fields = "camelCase"
     )]
     enum Frame {
+        #[serde(alias = "channel_document_received")]
         ChannelMessageReceived {
             message: ChannelMessage,
         },
+        #[serde(alias = "channel_document_updated")]
         ChannelMessageUpdated {
             channel_id: String,
             message: ChannelMessage,
@@ -507,6 +510,16 @@ mod tests {
             ),
             ("m1", "c1", Some(2))
         );
+        let doc_live = live.replace("channel_message_received", "channel_document_received");
+        assert!(matches!(
+            parse_human_server_event(&doc_live),
+            Some(HumanConnectionEvent::ChannelMessageReceived { message }) if message.message_id == "m1"
+        ));
+        let doc_upd = r#"{"type":"channel_document_updated","channelId":"c1","message":{"messageId":"m1","channelId":"c1","sequence":2,"from":{"identityId":"human:u1","kind":"user","label":"Yiming","userId":"u1","email":"yiming@example.com"},"body":"edited","sentAt":"2026-07-14T00:00:00.000Z"}}"#;
+        assert!(matches!(
+            parse_human_server_event(doc_upd),
+            Some(HumanConnectionEvent::ChannelMessageUpdated { channel_id, message }) if channel_id == "c1" && message.body == "edited"
+        ));
         assert!(
             parse_human_server_event(&live.replace(r#""message":{"#, r#""ignored":{"#)).is_none()
         );

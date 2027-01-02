@@ -1014,23 +1014,6 @@ fn block_stream_v1_lifecycle_edges_utf16_emoji_and_upgrade() {
         fid
     );
 
-    // Standalone connector command appends must never hijack `self`, so a
-    // subsequent `edit:self` continues updating the prose block instead of
-    // overwriting the connector command block.
-    let mut r = Reporter::new("connector-does-not-hijack-self");
-    r.turn_started();
-    let prose_id = closed(r.text("⟦doc under:q⟧Initial prose.⟦/doc⟧"))
-        .reply
-        .message_id;
-    let cmd_id = closed(r.text(
-        r#"⟦doc append⟧@gcp:create_cost_report:proj-1 {"from":"2026-12-01T00:00:00Z"}⟦/doc⟧"#,
-    ))
-    .reply
-    .message_id;
-    assert_ne!(cmd_id, prose_id);
-    let updated = closed(r.text("⟦doc edit:self final⟧Updated prose.⟦/doc⟧"));
-    assert_eq!(updated.target_block_id.as_deref(), Some(prose_id.as_str()));
-
     // 3. Upgrade pre-connect unshown draft; delta drop rollback; surrogate-pair emoji UTF-16 split.
     let mut r = started();
     assert!(
@@ -1431,4 +1414,30 @@ fn resumed_wake_uses_scoped_author_kind_to_arm_first_doc_gate() {
         resolved.as_deref(),
     );
     assert!(!take_human_turn(ch));
+}
+
+#[test]
+fn unclosed_block_stream_still_emits_abort_after_ws_reconnect_reset() {
+    let mut r = Reporter::new("ch-reconnect-abort");
+    r.set_use_block_stream(true);
+    let _ = r.turn_started();
+    assert!(r.text("⟦doc append⟧Half sentence [link").is_empty());
+    let opened = r.drain_block_stream_outbox();
+    let block_id = match opened.first() {
+        Some(AgentInstanceClientMessage::BlockStreamOpen { block_id, .. }) => block_id.clone(),
+        other => panic!("expected BlockStreamOpen, got {other:?}"),
+    };
+    r.note_block_stream_opened_generation(&block_id, 1);
+    r.reset_block_stream_if_reconnected(2);
+    // Interrupt/turn end before the next tick re-sends BlockStreamOpen must still emit Abort.
+    let ends = r.turn_ended();
+    assert!(ends.iter().any(|e| matches!(e, ReplyEnd::Unclosed)));
+    let aborts = r.drain_block_stream_outbox();
+    assert!(
+        aborts.iter().any(|frame| matches!(
+            frame,
+            AgentInstanceClientMessage::BlockStreamAbort { block_id: id, .. } if id == &block_id
+        )),
+        "expected BlockStreamAbort after reconnect reset, got {aborts:?}",
+    );
 }

@@ -8,7 +8,8 @@
     "bodyMaxBytes": 65536,
     "idMaxChars": 300,
     "channelIdMaxChars": 180,
-    "reasonMaxChars": 240
+    "reasonMaxChars": 240,
+    "inactivityTtlMs": 90000
   },
   "liveOutput": {
     "capability": "live_output_v1",

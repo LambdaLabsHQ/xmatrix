@@ -231,7 +231,7 @@ fn harness_command_matrix_native_turns_and_live_acp_captures() {
     }
 
     // 3. Real captured ACP sessions route every offered command.
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/acp-live");
+    let dir = PathBuf::from(test_manifest_dir()).join("tests/fixtures/acp-live");
     let mut seen = 0;
     for entry in std::fs::read_dir(&dir).unwrap() {
         let path = entry.unwrap().path();

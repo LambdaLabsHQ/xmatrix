@@ -13,7 +13,7 @@ fn parse_codex_typed_channel_command(command: &str) -> Option<CodexTypedChannelC
         Some((token, argument)) => (token, argument.trim()),
         None => (command, ""),
     };
-    match xmatrix_cli_core::message_interaction::runtime_control_operation(token) {
+    match xmatrix_cli_core::document_interaction::runtime_control_operation(token) {
         Some("model") => Some(CodexTypedChannelCommand::Model {
             model: argument.to_string(),
         }),

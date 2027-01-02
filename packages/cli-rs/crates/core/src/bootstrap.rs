@@ -263,8 +263,8 @@ mod tests {
             "⟦doc goal set⟧",
             "Pages (Memory)",
             "governance/suggest-only",
-            "Only the Pages linked to your conversation come with",
-            "The rest, not sent, hold other decisions",
+            "Space Memory index (accessible Pages)",
+            "Full bodies of unlinked Pages are not sent upfront",
             "`xmatrix page search`",
         ] {
             assert!(prompt.contains(needle), "missing `{needle}`");
@@ -394,7 +394,8 @@ mod tests {
             "cursor already shows",
             "current truth for someone reading it",
             "causal order",
-            "stop back-patching",
+            "read the change in context",
+            "utf-16",
             "still typing",
             "always reply inside inline comments",
             "judge `comment resolve:` yourself",
@@ -452,8 +453,8 @@ mod tests {
         let turn = channel_turn(&prompts, "channel-1", true);
         for needle in [
             "stays local",
-            "current for the reader in place",
-            "never back-patch new progress above newer turns",
+            "Read the change in context",
+            "current in place",
             "edit/delete own stale blocks",
             "advance it on turn 1",
             "unfinished",

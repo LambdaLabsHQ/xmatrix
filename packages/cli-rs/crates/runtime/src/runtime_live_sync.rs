@@ -304,38 +304,32 @@ impl LiveSyncWatchdog {
                     .to_owned(),
             );
         }
-        if bare_narration_due {
-            self.record_nudge(now);
-            return Some(
-                "[xMatrix live-sync] Your previous text was outside `⟦doc …⟧`, so people in the Channel could not see it. If it belongs in the Channel document, write or update your active frontier block with `⟦doc edit:self⟧` / `⟦doc patch:self⟧` (or `⟦doc under:#seq⟧` / `⟦doc append⟧` if newer turns follow) paired with your next tool call in the same response, then continue. (If your final reply is already sent, ignore this reminder and stop.)"
-                    .to_string(),
-            );
-        }
-        if !has_doc
-            && self.tools_since_say >= INITIAL_SILENCE_MIN_TOOLS
-            && let Some(started) = self.turn_started_at
-            && now.saturating_duration_since(started) >= INITIAL_SILENCE_DELAY
-        {
-            let elapsed = now.saturating_duration_since(started).as_secs();
-            let tools = self.tools_since_say;
-            self.record_nudge(now);
-            return Some(format!(
-                "[xMatrix live-sync] You have been working for ~{elapsed}s ({tools} tool steps) with nothing written to the Channel document yet. If you have substance worth sharing with the reader, write it via `⟦doc edit:self⟧ … ⟦/doc⟧` or `⟦doc under:#seq⟧ … ⟦/doc⟧` (`⟦status⟧` is cursor-only) paired with your next tool call in the same response, then continue. (If your final reply is already sent, ignore this reminder and stop.)"
-            ));
-        }
-        if has_doc
-            && self.tools_since_say >= EXTENDED_SILENCE_MIN_TOOLS
-            && let Some(last_say) = self.last_channel_say_at
-            && now.saturating_duration_since(last_say) >= EXTENDED_SILENCE_DELAY
-        {
-            let elapsed = now.saturating_duration_since(last_say).as_secs();
-            let tools = self.tools_since_say;
-            self.record_nudge(now);
-            return Some(format!(
-                "[xMatrix live-sync] It has been ~{elapsed}s ({tools} tool steps) since your last Channel document update. If the current state has moved on in a way that matters to the reader, update your active frontier block in place via `⟦doc patch:self⟧` / `⟦doc edit:self⟧` (or write forward at the latest frontier if newer turns follow — do not back-patch above them) paired with your next tool call in the same response, then continue. (If your final reply is already sent, ignore this reminder and stop.)"
-            ));
-        }
-        None
+        let tools = self.tools_since_say;
+        let notice = if bare_narration_due {
+            "Your previous text was outside `⟦doc …⟧` and invisible to the reader.".to_owned()
+        } else if has_doc {
+            let elapsed = now.saturating_duration_since(self.last_channel_say_at?);
+            if tools < EXTENDED_SILENCE_MIN_TOOLS || elapsed < EXTENDED_SILENCE_DELAY {
+                return None;
+            }
+            format!(
+                "It has been ~{}s ({tools} tool steps) since your last Channel document update.",
+                elapsed.as_secs()
+            )
+        } else {
+            let elapsed = now.saturating_duration_since(self.turn_started_at?);
+            if tools < INITIAL_SILENCE_MIN_TOOLS || elapsed < INITIAL_SILENCE_DELAY {
+                return None;
+            }
+            format!(
+                "You have worked for ~{}s ({tools} tool steps) with nothing written to the Channel document yet.",
+                elapsed.as_secs()
+            )
+        };
+        self.record_nudge(now);
+        Some(format!(
+            "[xMatrix live-sync] {notice} If you have an update that matters to the reader, use a targeted doc paired with your next tool call. Your own block supports `⟦doc patch:self⟧` and `⟦doc edit:self⟧`. Keep inline replies in their thread. Stop if the final reply was already sent."
+        ))
     }
 
     fn record_nudge(&mut self, now: Instant) {
@@ -455,6 +449,7 @@ mod tests {
                 && en.contains("⟦doc patch:self⟧")
                 && en.contains("⟦doc edit:self⟧")
                 && en.contains("matters to the reader")
+                && !en.contains("frontier")
                 && !en.contains("problem diagnosis")
         );
         for _ in 0..18 {

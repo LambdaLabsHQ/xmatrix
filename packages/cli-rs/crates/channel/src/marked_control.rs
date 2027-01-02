@@ -13,7 +13,7 @@ use crate::hub::{
     non_empty, put_comment_flags, space_path, str_map, subscribe_request, unsubscribe_request,
     with_query,
 };
-use crate::{MarkedQuestion, ReplyAuthor, send_marked_question};
+use crate::{MarkedQuestion, ReplyAuthor, fetch_document_section_snapshot, send_marked_question};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -33,6 +33,19 @@ pub enum MoveTarget {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MarkedControl {
     Question(MarkedQuestion),
+    DocumentPatch {
+        before: Option<String>,
+        after: Option<String>,
+        window: Option<String>,
+        channel: Option<String>,
+    },
+    DocumentInsertAfter {
+        quote: String,
+        before: Option<String>,
+        after: Option<String>,
+        window: Option<String>,
+        channel: Option<String>,
+    },
     CommentCreate {
         target_message_id: Option<String>,
         quote: String,
@@ -183,6 +196,8 @@ impl MarkedControl {
         !matches!(
             self,
             Self::Question(_)
+                | Self::DocumentPatch { .. }
+                | Self::DocumentInsertAfter { .. }
                 | Self::CommentCreate { .. }
                 | Self::CommentReply { .. }
                 | Self::PageCommentCreate { .. }
@@ -199,7 +214,9 @@ impl MarkedControl {
     pub fn counts_as_doc_contribution(&self) -> bool {
         matches!(
             self,
-            Self::CommentCreate { .. }
+            Self::DocumentPatch { .. }
+                | Self::DocumentInsertAfter { .. }
+                | Self::CommentCreate { .. }
                 | Self::CommentReply { .. }
                 | Self::CommentResolve { .. }
                 | Self::CommentCrystallize { .. }
@@ -236,7 +253,9 @@ impl MarkedControl {
     /// Explicit channel override carried by this control, if any.
     pub fn channel_override(&self) -> Option<&str> {
         match self {
-            Self::CommentCreate { channel, .. }
+            Self::DocumentPatch { channel, .. }
+            | Self::DocumentInsertAfter { channel, .. }
+            | Self::CommentCreate { channel, .. }
             | Self::CommentReply { channel, .. }
             | Self::CommentResolve { channel, .. }
             | Self::CommentCrystallize { channel, .. }
@@ -258,6 +277,8 @@ impl MarkedControl {
     pub fn label(&self) -> &'static str {
         match self {
             Self::Question(_) => "question",
+            Self::DocumentPatch { .. } => "document patch",
+            Self::DocumentInsertAfter { .. } => "document insert-after",
             Self::CommentCreate { .. } => "comment",
             Self::CommentReply { .. } => "comment reply",
             Self::CommentResolve { reopen: true, .. } => "comment reopen",
@@ -311,6 +332,7 @@ struct HubControlRpc<'a> {
     author: ReplyAuthor<'a>,
     body: &'a str,
     final_for: Option<&'a str>,
+    op_id: Option<&'a str>,
 }
 
 impl<'a> HubControlRpc<'a> {
@@ -344,7 +366,12 @@ impl<'a> HubControlRpc<'a> {
             .bearer_auth(self.token)
             .timeout(Duration::from_secs(30));
         if idempotent {
-            request = request.header(http::IDEMPOTENCY_KEY_HEADER, Uuid::new_v4().to_string());
+            let idem_key = self
+                .op_id
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| Uuid::new_v4().to_string());
+            request = request.header(http::IDEMPOTENCY_KEY_HEADER, idem_key);
         }
         if let Some(body) = body {
             let bytes = serde_json::to_vec(&body).map_err(|e| e.to_string())?;
@@ -573,6 +600,194 @@ fn crystallize_control_outcome(
     }
 }
 
+fn is_patch_open(line: &str) -> bool {
+    let trimmed = line.trim();
+    trimmed == "<<<"
+        || trimmed == "<<< OLD"
+        || trimmed == "<<<<<<<"
+        || trimmed.starts_with("<<<<<<< ")
+}
+
+fn is_patch_mid(line: &str) -> bool {
+    let trimmed = line.trim();
+    trimmed == "===" || trimmed == "======="
+}
+
+fn is_patch_close(line: &str) -> bool {
+    let trimmed = line.trim();
+    trimmed == ">>>"
+        || trimmed == ">>> NEW"
+        || trimmed == ">>>>>>>"
+        || trimmed.starts_with(">>>>>>> ")
+}
+
+fn is_patch_close_then_open(line: &str) -> bool {
+    let trimmed = line.trim();
+    for close in [">>>>>>> NEW", ">>>>>>>", ">>> NEW", ">>>"] {
+        if let Some(rest) = trimmed.strip_prefix(close) {
+            let rest = rest.trim_start();
+            if !rest.is_empty() && is_patch_open(rest) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Parses one or more `<<< / === / >>>` (or `<<<<<<< / ======= / >>>>>>>`)
+/// search/replace hunks. Splits cleanly glued consecutive hunk boundaries
+/// (`>>><<<`) and fails closed on malformed delimiters or empty hunks.
+pub fn parse_doc_patch_hunks(patch_spec: &str) -> Result<Vec<(String, String)>, String> {
+    enum State {
+        Seek,
+        Old(Vec<String>),
+        New(Vec<String>, Vec<String>),
+    }
+    let mut hunks: Vec<(String, String)> = Vec::new();
+    let mut state = State::Seek;
+    for raw_line in patch_spec.lines() {
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        match &mut state {
+            State::Seek => {
+                if line.trim().is_empty() {
+                    continue;
+                }
+                if is_patch_open(line) {
+                    state = State::Old(Vec::new());
+                } else {
+                    return Err(
+                        "Invalid patch body: wrap each replacement in <<<\\nold text\\n===\\nnew text\\n>>> with each delimiter on its own line."
+                            .to_string(),
+                    );
+                }
+            }
+            State::Old(old_lines) => {
+                if is_patch_mid(line) {
+                    let old = std::mem::take(old_lines);
+                    state = State::New(old, Vec::new());
+                } else if is_patch_open(line)
+                    || is_patch_close_then_open(line)
+                    || is_patch_close(line)
+                {
+                    return Err(
+                        "Invalid patch body: unexpected patch delimiter inside target block; put each <<<, ===, and >>> on its own line."
+                            .to_string(),
+                    );
+                } else {
+                    old_lines.push(line.to_string());
+                }
+            }
+            State::New(old_lines, new_lines) => {
+                if is_patch_close_then_open(line) {
+                    hunks.push((old_lines.join("\n"), new_lines.join("\n")));
+                    state = State::Old(Vec::new());
+                } else if is_patch_close(line) {
+                    hunks.push((old_lines.join("\n"), new_lines.join("\n")));
+                    state = State::Seek;
+                } else if is_patch_open(line) || is_patch_mid(line) {
+                    return Err(
+                        "Invalid patch body: unexpected patch delimiter inside replacement block; put each <<<, ===, and >>> on its own line."
+                            .to_string(),
+                    );
+                } else {
+                    new_lines.push(line.to_string());
+                }
+            }
+        }
+    }
+    if !matches!(state, State::Seek) || hunks.is_empty() {
+        return Err(
+            "Invalid patch body: wrap each replacement in <<<\\nold text\\n===\\nnew text\\n>>>."
+                .to_string(),
+        );
+    }
+    Ok(hunks)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn send_doc_patch(
+    rpc: &HubControlRpc<'_>,
+    target_channel: &str,
+    op_prefix: &str,
+    fields: &[(&str, Option<&str>)],
+    hunks: Option<&[(String, String)]>,
+    before: Option<&str>,
+    after: Option<&str>,
+    window_token: Option<&Value>,
+) -> Result<Option<String>, String> {
+    let op_id = rpc
+        .op_id
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("{op_prefix}-{}", Uuid::new_v4()));
+    let mut payload = str_map(fields);
+    payload.insert("opId".to_string(), Value::String(op_id));
+    if let Some(items) = hunks {
+        payload.insert(
+            "hunks".to_string(),
+            Value::Array(
+                items
+                    .iter()
+                    .map(|(old_text, new_text)| {
+                        serde_json::json!({ "oldText": old_text, "newText": new_text })
+                    })
+                    .collect(),
+            ),
+        );
+    }
+    if let Some(b) = before {
+        payload.insert("contextBefore".to_string(), Value::String(b.to_string()));
+    }
+    if let Some(a) = after {
+        payload.insert("contextAfter".to_string(), Value::String(a.to_string()));
+    }
+    if let Some(tok) = window_token {
+        payload.insert("windowToken".to_string(), tok.clone());
+    }
+    let ans = rpc
+        .send_channel(
+            target_channel,
+            "/document/patch",
+            Method::POST,
+            Some(Value::Object(payload)),
+            true,
+        )
+        .await?;
+    Ok(non_empty(ans["focusBlockId"].as_str()).map(str::to_string))
+}
+
+async fn resolve_doc_patch_window_token(
+    hub_url: &str,
+    token: &str,
+    current_channel_id: &str,
+    target_channel: &str,
+    explicit_window: Option<&str>,
+    anchor_block_id: Option<&str>,
+) -> Result<Option<Value>, String> {
+    if let Some(raw) = explicit_window.and_then(|s| non_empty(Some(s))) {
+        let parsed: Value = serde_json::from_str(raw)
+            .map_err(|e| format!("Invalid windowToken JSON in marker attribute: {e}"))?;
+        if !parsed.is_object() {
+            return Err("windowToken marker attribute must be a JSON object.".to_string());
+        }
+        return Ok(Some(parsed));
+    }
+    if target_channel == current_channel_id
+        && let Some(block_id) = anchor_block_id.and_then(|s| non_empty(Some(s)))
+        && let Ok(snap) = fetch_document_section_snapshot(hub_url, token, target_channel, block_id).await
+    {
+        return Ok(snap.window_token);
+    }
+    Ok(None)
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct MarkedControlExecutionOptions<'a> {
+    pub expected_entity_version: Option<u64>,
+    pub anchor_block_id: Option<&'a str>,
+    pub op_id: Option<&'a str>,
+}
+
 pub async fn execute_marked_control(
     hub_url: &str,
     token: &str,
@@ -582,7 +797,7 @@ pub async fn execute_marked_control(
     body: &str,
     final_for: Option<&str>,
 ) -> Result<MarkedControlOutcome, String> {
-    execute_marked_control_with_version(
+    execute_marked_control_with_options(
         hub_url,
         token,
         current_channel_id,
@@ -590,7 +805,7 @@ pub async fn execute_marked_control(
         control,
         body,
         final_for,
-        None,
+        MarkedControlExecutionOptions::default(),
     )
     .await
 }
@@ -606,6 +821,33 @@ pub async fn execute_marked_control_with_version(
     final_for: Option<&str>,
     expected_entity_version: Option<u64>,
 ) -> Result<MarkedControlOutcome, String> {
+    execute_marked_control_with_options(
+        hub_url,
+        token,
+        current_channel_id,
+        author,
+        control,
+        body,
+        final_for,
+        MarkedControlExecutionOptions {
+            expected_entity_version,
+            ..Default::default()
+        },
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn execute_marked_control_with_options(
+    hub_url: &str,
+    token: &str,
+    current_channel_id: &str,
+    author: ReplyAuthor<'_>,
+    control: &MarkedControl,
+    body: &str,
+    final_for: Option<&str>,
+    options: MarkedControlExecutionOptions<'_>,
+) -> Result<MarkedControlOutcome, String> {
     let rpc = HubControlRpc {
         hub_url,
         token,
@@ -613,13 +855,67 @@ pub async fn execute_marked_control_with_version(
         author,
         body,
         final_for,
+        op_id: options.op_id,
     };
-    let version = expected_entity_version.filter(|&v| v >= 1);
+    let version = options.expected_entity_version.filter(|&v| v >= 1);
 
     match control {
         MarkedControl::Question(question) => {
             let r = send_marked_question(hub_url, token, question, body).await?;
             Ok(MarkedControlOutcome::with_address(format!("question card for {}", question.who), r.message_id, r.sequence))
+        }
+        MarkedControl::DocumentPatch { before, after, window, channel } => {
+            let hunks = parse_doc_patch_hunks(body)?;
+            for (idx, (old_text, _)) in hunks.iter().enumerate() {
+                if old_text.is_empty() {
+                    return Err(format!("Patch hunk {} has an empty target block.", idx + 1));
+                }
+            }
+            let target = rpc.target_channel(channel);
+            let window_token = resolve_doc_patch_window_token(
+                hub_url,
+                token,
+                current_channel_id,
+                target,
+                window.as_deref(),
+                options.anchor_block_id,
+            )
+            .await?;
+            let focus = if hunks.len() == 1 {
+                let (old_text, new_text) = &hunks[0];
+                let fields = [
+                    ("mode", Some("patch")),
+                    ("oldText", Some(old_text.as_str())),
+                    ("newText", Some(new_text.as_str())),
+                ];
+                send_doc_patch(&rpc, target, "agent-doc-patch", &fields, None, before.as_deref(), after.as_deref(), window_token.as_ref()).await?
+            } else {
+                let fields = [("mode", Some("patch"))];
+                send_doc_patch(&rpc, target, "agent-doc-patch", &fields, Some(&hunks), before.as_deref(), after.as_deref(), window_token.as_ref()).await?
+            };
+            let summary = format!("patched live document ({} hunk(s))", hunks.len());
+            Ok(MarkedControlOutcome::with_address(summary, focus, None))
+        }
+        MarkedControl::DocumentInsertAfter { quote, before, after, window, channel } => {
+            let text = rpc.require_body("document insert-after body is required")?;
+            let target = rpc.target_channel(channel);
+            let window_token = resolve_doc_patch_window_token(
+                hub_url,
+                token,
+                current_channel_id,
+                target,
+                window.as_deref(),
+                options.anchor_block_id,
+            )
+            .await?;
+            let fields = [
+                ("mode", Some("insert_after")),
+                ("anchorText", Some(quote.as_str())),
+                ("text", Some(text)),
+            ];
+            let focus = send_doc_patch(&rpc, target, "agent-doc-insert", &fields, None, before.as_deref(), after.as_deref(), window_token.as_ref()).await?;
+            let preview: String = quote.chars().take(40).collect();
+            Ok(MarkedControlOutcome::with_address(format!("inserted after \"{preview}\""), focus, None))
         }
         MarkedControl::CommentCreate { target_message_id, quote, before, after, channel, launch, wait } => {
             let text = rpc.require_body("inline comment body is required")?;
@@ -1087,5 +1383,83 @@ mod tests {
             (Some("m-30"), Some("ch-3"))
         );
         pserver.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn blockless_document_patch_and_insert_after_routes() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let hub = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            for idx in 0..3 {
+                let (mut sock, _) = listener.accept().unwrap();
+                let (h, body) = crate::http_fixture::read_request(&mut sock);
+                assert!(h.starts_with("POST /api/channels/ch-1/document/patch "), "{h}");
+                let json: Value = serde_json::from_slice(&body).unwrap();
+                if idx == 0 {
+                    assert_ptrs(
+                        &json,
+                        r#"{"/mode":"patch","/oldText":"draft v1","/newText":"settled v2","/contextBefore":"pre ","/contextAfter":" post"}"#,
+                    );
+                } else if idx == 1 {
+                    assert_ptrs(
+                        &json,
+                        r#"{"/mode":"patch","/hunks/0/oldText":"first old","/hunks/0/newText":"first new","/hunks/1/oldText":"second old","/hunks/1/newText":"second new"}"#,
+                    );
+                    assert!(json.get("oldText").is_none());
+                } else {
+                    assert_ptrs(
+                        &json,
+                        r#"{"/mode":"insert_after","/anchorText":"Question?","/text":"Answer right here."}"#,
+                    );
+                }
+                crate::http_fixture::write_response(
+                    &mut sock,
+                    "200 OK",
+                    "application/json",
+                    br#"{"ok":true,"focusBlockId":"doc-chunk-1"}"#,
+                );
+            }
+        });
+        let patch_out = exec(
+            &hub,
+            &C::DocumentPatch {
+                before: Some("pre ".into()),
+                after: Some(" post".into()),
+                window: None,
+                channel: None,
+            },
+            "<<<\ndraft v1\n===\nsettled v2\n>>>",
+            None,
+        )
+        .await;
+        let multi_out = exec(
+            &hub,
+            &C::DocumentPatch {
+                before: None,
+                after: None,
+                window: None,
+                channel: None,
+            },
+            "<<<\nfirst old\n===\nfirst new\n>>>\n<<<\nsecond old\n===\nsecond new\n>>>",
+            None,
+        )
+        .await;
+        assert!(multi_out.summary.starts_with("patched live document (2 hunk(s))"));
+        assert!(patch_out.summary.contains("patched live document (1 hunk(s))"));
+        let insert_out = exec(
+            &hub,
+            &C::DocumentInsertAfter {
+                quote: "Question?".into(),
+                before: None,
+                after: None,
+                window: None,
+                channel: None,
+            },
+            "Answer right here.",
+            None,
+        )
+        .await;
+        assert!(insert_out.summary.contains("inserted after \"Question?\""));
+        server.join().unwrap();
     }
 }

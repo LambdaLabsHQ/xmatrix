@@ -1,5 +1,5 @@
 fn acp_resume_fixture_path() -> String {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    PathBuf::from(test_manifest_dir())
         .join("tests/fixtures/mock-acp-resume.mjs")
         .to_string_lossy()
         .into_owned()
@@ -20,7 +20,7 @@ async fn spawn_acp_resume_fixture(mode: &str) -> (String, AcpSession) {
         "node",
         &[acp_resume_fixture_path(), mode.into()],
         &[],
-        Some(env!("CARGO_MANIFEST_DIR")),
+        Some(test_manifest_dir()),
         AcpVendorConfig::grok(),
     )
     .await
@@ -72,7 +72,7 @@ fn acp_resume_replay_backlog_fallback_timeout_traces_and_trusted_rules() {
         .build()
         .unwrap()
         .block_on(async {
-            let cwd = env!("CARGO_MANIFEST_DIR");
+            let cwd = test_manifest_dir();
 
             // 2. Streams >1024 history updates, restores presentation/usage/goal, keeps unrelated deferred.
             tokio::time::timeout(Duration::from_secs(30), async {

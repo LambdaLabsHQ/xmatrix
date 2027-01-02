@@ -1,5 +1,5 @@
 fn goal_runtime_fixture_path() -> String {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    PathBuf::from(test_manifest_dir())
         .join("tests/fixtures/mock-goal-runtime.mjs")
         .to_string_lossy()
         .into_owned()
@@ -26,7 +26,7 @@ fn steering_channel_message_event(
 }
 
 async fn initialized_codex_fixture(mode: &str) -> CodexAppSession {
-    let cwd = env!("CARGO_MANIFEST_DIR");
+    let cwd = test_manifest_dir();
     let mut session = CodexAppSession::spawn_stdio_with_prefix_args(
         "node",
         &[goal_runtime_fixture_path(), mode.to_string()],
@@ -80,7 +80,7 @@ async fn spawn_generic_acp_fixture(mode: &str, tool: &str) -> AcpSession {
         "node",
         &[goal_runtime_fixture_path(), mode.to_string()],
         &[],
-        Some(env!("CARGO_MANIFEST_DIR")),
+        Some(test_manifest_dir()),
         AcpVendorConfig::generic(tool),
     )
     .await
@@ -130,7 +130,7 @@ async fn open_generic_acp_fixture_result(
     let mut session = spawn_generic_acp_fixture(mode, tool).await;
     let opened = tokio::time::timeout(
         Duration::from_secs(10),
-        session.initialize(Some(env!("CARGO_MANIFEST_DIR")), None, false, None),
+        session.initialize(Some(test_manifest_dir()), None, false, None),
     )
     .await
     .expect(timeout_msg);
@@ -1641,7 +1641,7 @@ async fn provider_goal_adapters_round_trip_offline() {
     tokio::time::timeout(Duration::from_secs(20), async {
         require_node_fixture_runtime();
         let fixture = goal_runtime_fixture_path();
-        let cwd = env!("CARGO_MANIFEST_DIR");
+        let cwd = test_manifest_dir();
         let objective = "ship the provider-neutral goal path";
         let set_cmd = GoalCommand::Set {
             objective: objective.into(),
@@ -1847,7 +1847,7 @@ async fn provider_goal_adapters_round_trip_offline() {
 #[tokio::test]
 async fn acp_standby_warmup_and_generic_streaming_fixtures() {
     require_node_fixture_runtime();
-    let cwd = Some(env!("CARGO_MANIFEST_DIR"));
+    let cwd = Some(test_manifest_dir());
 
     // 1. Standby claim uses warm session once, rejects failed warmup, never reuses foreign workspace/resume/rules.
     let mut app = spawn_generic_acp_fixture("acp-standby", "dsh").await;
@@ -1874,7 +1874,7 @@ async fn acp_standby_warmup_and_generic_streaming_fixtures() {
     assert!(failed.warm_up_session(cwd, false).await.is_err());
     failed.shutdown().await;
 
-    let other = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let other = PathBuf::from(test_manifest_dir()).join("tests");
     for (tool, open_cwd, resume, rules) in [
         ("dsh", other.to_str(), false, None),
         ("dsh", cwd, true, None),
@@ -2005,7 +2005,7 @@ async fn run_steer_case(
     crate::CodexTurnResult,
     VecDeque<AgentInstanceConnectionEvent>,
 ) {
-    let cwd = Some(env!("CARGO_MANIFEST_DIR"));
+    let cwd = Some(test_manifest_dir());
     let mut s = spawn_generic_acp_fixture(mode, tool).await;
     s.initialize(cwd, None, false, None).await.unwrap();
     let int = s.interrupter().unwrap();
@@ -2066,7 +2066,7 @@ async fn acp_mid_turn_steering_extension_acknowledgements() {
 async fn acp_mid_turn_steering_goals_cancel_windows_and_retry_matrix() {
     tokio::time::timeout(Duration::from_secs(30), async {
         require_node_fixture_runtime();
-        let cwd = Some(env!("CARGO_MANIFEST_DIR"));
+        let cwd = Some(test_manifest_dir());
         let local_cmd = |s: &str| AgentInstanceConnectionEvent::LocalCommand { body: s.into() };
 
         // 1. Direct steer join (Antigravity) & queued steer (Grok).
@@ -2441,7 +2441,7 @@ async fn generic_acp_auth_retry_signed_out_and_quit_handling() {
     let mut s = spawn_generic_acp_fixture("acp-cursor-signed-out", "cursor").await;
     let rerr = tokio::time::timeout(
         Duration::from_secs(5),
-        s.initialize(Some(env!("CARGO_MANIFEST_DIR")), Some(&rkey), true, None),
+        s.initialize(Some(test_manifest_dir()), Some(&rkey), true, None),
     )
     .await
     .unwrap()

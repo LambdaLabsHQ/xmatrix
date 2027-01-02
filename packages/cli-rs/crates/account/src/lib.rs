@@ -79,13 +79,14 @@ pub async fn cmd_login(
         return Ok(());
     }
     let initial_sync = daemon_auth::reload_saved_session_in_local_daemon().await?;
-    let woke_disabled = rejoined
-        && initial_sync == Reload::Unavailable
-        && xmatrix_cli_core::daemon_control::wake_disabled_after_rejoin(
-            &config::config_dir(),
-            &session.hub_url,
-        )
-        .await?;
+    let mut woke_idle = if initial_sync == Reload::Unavailable {
+        use xmatrix_cli_core::daemon_control::{wake_after_naming, wake_disabled_after_rejoin};
+        let dir = config::config_dir();
+        (rejoined && wake_disabled_after_rejoin(&dir, &session.hub_url).await?)
+            || wake_after_naming(&dir, &session.hub_url).await?
+    } else {
+        false
+    };
     let unsupported_err = || {
         CliError::Auth(
             "Login was saved, but the running daemon is too old for live session reload; update and restart the daemon once"
@@ -102,19 +103,19 @@ pub async fn cmd_login(
         Reload::AlreadyCurrent => {}
         Reload::Unsupported => return Err(unsupported_err()),
         Reload::Unavailable => {
-            if !woke_disabled
+            if !woke_idle
                 && let Err(err) =
                     ensure_local_daemon_started(&session.hub_url, &session.token).await
             {
                 return Err(CliError::Launch(format!(
-                    "Login was saved, but the local daemon could not be started: {err}. Run `xmatrix daemon status` to check its state."
+                    "Login was saved, but the local daemon could not be started: {err}. Run `xmatrix daemon doctor` to check its state."
                 )));
             }
-            match wait_for_daemon_session_reload().await? {
+            match wait_for_daemon_session_reload(&session.hub_url, &mut woke_idle).await? {
                 Reload::Reloaded | Reload::AlreadyCurrent => {}
                 Reload::Unavailable => {
                     return Err(CliError::Auth(
-                        "Login was saved. The local daemon has not confirmed the session. Run `xmatrix daemon status` to check its state. Running agents were left in place."
+                        "Login was saved. The local daemon has not confirmed the session. Run `xmatrix daemon doctor` to check its state. Running agents were left in place."
                             .into(),
                     ));
                 }
@@ -122,7 +123,7 @@ pub async fn cmd_login(
             }
         }
     }
-    if rejoined && !woke_disabled {
+    if rejoined && !woke_idle {
         restart_daemon_after_rejoin().await;
     }
     report_daemon_connection(&session.hub_url).await;
@@ -152,10 +153,13 @@ pub async fn pending_connection_advice(
             {
                 match status.lifecycle.as_str() {
                     "ready" => return None,
+                    xmatrix_cli_core::daemon_control::MACHINE_NAME_REQUIRED => {
+                        return Some(xmatrix_cli_core::machine_naming::NAME_REQUIRED_ADVICE);
+                    }
                     "degraded" if status.detail.as_deref() == Some("login required") => {
                         return Some("Run `xmatrix login` to sign in again.");
                     }
-                    "disabled" => return Some("Run `xmatrix daemon restart` to reconnect."),
+                    "disabled" => return Some("Run `xmatrix login` to reconnect."),
                     _ => {}
                 }
             }
@@ -165,8 +169,8 @@ pub async fn pending_connection_advice(
     tokio::time::timeout(Duration::from_secs(12), connected)
         .await
         .unwrap_or(Some(
-            "Run `xmatrix daemon status` to see the current step. Check the network and proxy settings. \
-             If it stays offline, run `xmatrix daemon restart`.",
+            "Run `xmatrix daemon doctor` to see the current step. Check the network and proxy settings. \
+             If it stays offline, check for active tasks before restarting from the desktop app.",
         ))
 }
 
@@ -239,16 +243,27 @@ async fn restart_daemon_after_rejoin() {
     ) {
         println!(
             "  If this machine's daemon stays stopped, run: {}",
-            "xmatrix daemon restart".bold()
+            "xmatrix setup daemon".bold()
         );
     }
 }
 
-async fn wait_for_daemon_session_reload() -> error::Result<daemon_auth::DaemonSessionReloadOutcome>
-{
+async fn wait_for_daemon_session_reload(
+    hub_url: &str,
+    woke_idle: &mut bool,
+) -> error::Result<daemon_auth::DaemonSessionReloadOutcome> {
     for _ in 0..20 {
         match daemon_auth::reload_saved_session_in_local_daemon().await? {
             daemon_auth::DaemonSessionReloadOutcome::Unavailable => {
+                // A lookup started before naming can finish closing the old
+                // daemon session after login's first wake check.
+                if !*woke_idle {
+                    *woke_idle = xmatrix_cli_core::daemon_control::wake_after_naming(
+                        &config::config_dir(),
+                        hub_url,
+                    )
+                    .await?;
+                }
                 tokio::time::sleep(Duration::from_millis(250)).await;
             }
             outcome => return Ok(outcome),

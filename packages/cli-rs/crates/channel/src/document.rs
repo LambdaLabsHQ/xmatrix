@@ -89,7 +89,7 @@ fn document_read_route(
     channel_id: &str,
     limit: Option<u32>,
     before_position: Option<&str>,
-    before_message_id: Option<&str>,
+    before_block_id: Option<&str>,
     before_cursor: Option<u64>,
 ) -> String {
     let lim = limit.map(|n| n.to_string());
@@ -100,8 +100,9 @@ fn document_read_route(
         &channel_path(channel_id, "/document"),
         &[
             ("limit", lim.as_deref()),
+            ("address", Some("document")),
             ("beforePosition", before_position),
-            ("beforeMessageId", before_position.and(before_message_id)),
+            ("beforeBlockId", before_position.and(before_block_id)),
             ("beforeCursor", cur.as_deref()),
         ],
     )
@@ -416,13 +417,26 @@ async fn cmd_channel_doc_comment(
             body: text,
             json,
         } => {
-            update_document_comment(hub, &channel_id, &comment_id, "reply", Some(text), json).await
+            update_document_comment(
+                hub,
+                &channel_id,
+                &comment_id,
+                "reply",
+                Some(text),
+                None,
+                json,
+            )
+            .await
         }
         ChannelDocCommentCommand::Resolve {
             channel_id,
             comment_id,
+            note,
             json,
-        } => update_document_comment(hub, &channel_id, &comment_id, "resolve", None, json).await,
+        } => {
+            update_document_comment(hub, &channel_id, &comment_id, "resolve", None, note, json)
+                .await
+        }
     }
 }
 
@@ -432,9 +446,14 @@ async fn update_document_comment(
     comment_id: &str,
     action: &str,
     reply_body: Option<String>,
+    note: Option<String>,
     json: bool,
 ) -> error::Result<()> {
-    let body = str_map(&[("action", Some(action)), ("body", reply_body.as_deref())]);
+    let body = str_map(&[
+        ("action", Some(action)),
+        ("body", reply_body.as_deref()),
+        ("note", note.as_deref()),
+    ]);
     let res: CommentEnvelope = post_channel_doc(
         hub,
         channel_id,
@@ -463,15 +482,15 @@ pub async fn cmd_channel_doc(
             channel_id,
             limit,
             before_position,
-            before_message_id,
+            before_block_id,
             before_cursor,
             json,
         } => {
-            let (pos, mid) = (
+            let (pos, block) = (
                 non_empty(before_position.as_deref()),
-                non_empty(before_message_id.as_deref()),
+                non_empty(before_block_id.as_deref()),
             );
-            if mid.is_some() && pos.is_none() {
+            if block.is_some() && pos.is_none() {
                 return Err(CliError::Http(
                     "--before-block-id requires --before-position".into(),
                 ));
@@ -480,7 +499,7 @@ pub async fn cmd_channel_doc(
                 &hub.resolve_channel(&channel_id).await?,
                 limit,
                 pos,
-                mid,
+                block,
                 before_cursor,
             );
             let doc = hub.get::<Value>(&route).await?["document"].take();
@@ -1014,14 +1033,17 @@ mod tests {
         );
 
         let r0 = "/api/channels/ch-1/document";
-        assert_eq!(document_read_route("ch-1", None, None, None, None), r0);
+        assert_eq!(
+            document_read_route("ch-1", None, None, None, None),
+            format!("{r0}?address=document")
+        );
         assert_eq!(
             document_read_route("ch-1", Some(40), None, None, Some(120)),
-            format!("{r0}?limit=40&beforeCursor=120")
+            format!("{r0}?limit=40&address=document&beforeCursor=120")
         );
         assert_eq!(
             document_read_route("ch-1", Some(25), Some("0044V"), Some("m44"), Some(120)),
-            format!("{r0}?limit=25&beforePosition=0044V&beforeMessageId=m44")
+            format!("{r0}?limit=25&address=document&beforePosition=0044V&beforeBlockId=m44")
         );
     }
 
@@ -1044,8 +1066,8 @@ mod tests {
             12,
             "application/json",
             |h, b| {
-                if h.starts_with("GET /api/channels/ch-1/document?limit=25&beforePosition=050&beforeMessageId=m50 ") {
-                return br#"{"ok":true,"document":{"channelId":"ch-1","text":"Hello blockless world","totalChars":21,"hasOlder":true,"beforeCursor":44,"beforePosition":"044","beforeMessageId":"m44","windowStartPosition":"044","windowEndPosition":"049","historyHeadSequence":99,"contentRevision":12}}"#.to_vec();
+                if h.starts_with("GET /api/channels/ch-1/document?limit=25&address=document&beforePosition=050&beforeBlockId=m50 ") {
+                return br#"{"ok":true,"document":{"channelId":"ch-1","text":"Hello blockless world","totalChars":21,"hasOlder":true,"beforeCursor":44,"beforePosition":"044","beforeBlockId":"m44","windowStartPosition":"044","windowEndPosition":"049","historyHeadSequence":99,"contentRevision":12}}"#.to_vec();
             }
                 let p: Value = serde_json::from_slice(b).unwrap();
                 if h.starts_with("POST /api/channels/ch-1/document/patch ") {
@@ -1073,6 +1095,7 @@ mod tests {
                 }
                 if h.starts_with("POST /api/channels/ch-1/document/comments/cmt-1 ") {
                     assert_eq!(p["action"], "resolve");
+                    assert_eq!(p["note"], "Landed in PR #99");
                     let mut c = mock_cmt("cmt-1", "continuous", "Tighten", "resolved");
                     c["resolvedAt"] = json!("2026-12-05T22:21:00Z");
                     c["resolvedBy"] = json!("Daniel");
@@ -1188,7 +1211,7 @@ mod tests {
                 channel_id: "ch-1".into(),
                 limit: Some(25),
                 before_position: Some("050".into()),
-                before_message_id: Some("m50".into()),
+                before_block_id: Some("m50".into()),
                 before_cursor: None,
                 json: true,
             },
@@ -1199,6 +1222,7 @@ mod tests {
                 command: CmtCmd::Resolve {
                     channel_id: "ch-1".into(),
                     comment_id: "cmt-1".into(),
+                    note: Some("Landed in PR #99".into()),
                     json: true,
                 },
             },

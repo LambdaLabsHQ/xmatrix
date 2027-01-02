@@ -45,15 +45,6 @@ pub fn render_channel_read_context(
     output
 }
 
-pub fn render_channel_threads_context(threads: &[OpenedChannelThread]) -> Option<String> {
-    if threads.is_empty() {
-        return None;
-    }
-    let mut output = String::from(CHANNEL_CONTEXT_HEADING);
-    push_opened_threads(&mut output, threads);
-    Some(output)
-}
-
 const CHANNEL_CONTEXT_HEADING: &str = "## Channel context (read-only)\n";
 
 fn push_opened_threads(output: &mut String, threads: &[OpenedChannelThread]) {

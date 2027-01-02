@@ -13,8 +13,8 @@ use crate::agent_instance_delivery::{
     PROMPT_CARRIED_HISTORY, join_after_sequence, join_edit_watermark, registered_author_from,
 };
 pub use crate::agent_instance_delivery::{
-    PromptCarriedHistory, record_prompt_carried_history, record_prompt_carried_history_snapshot,
-    take_context_evicted_count, take_context_for_next_turn,
+    PromptCarriedHistory, record_prompt_carried_history_snapshot, take_context_evicted_count,
+    take_context_for_next_turn,
 };
 use crate::agent_runtime_issue::RuntimeIssueTracker;
 use crate::agent_trace_store::trace_timestamp_now;
@@ -1384,10 +1384,18 @@ impl AgentInstanceConnectionClient {
         if sequence.is_none() && is_inbox_instruction(&message_id) {
             return self.ack_agent_inbox(message_id, channel_id);
         }
-        let ack = AgentInstanceClientMessage::ChannelMessageAck {
-            message_id,
-            channel_id: channel_id.clone(),
-            sequence,
+        let ack = if self.hub_accepts(AGENT_DOCUMENT_EVENTS_CAPABILITY) {
+            AgentInstanceClientMessage::ChannelDocumentAck {
+                message_id,
+                channel_id: channel_id.clone(),
+                sequence,
+            }
+        } else {
+            AgentInstanceClientMessage::ChannelMessageAck {
+                message_id,
+                channel_id: channel_id.clone(),
+                sequence,
+            }
         };
         remember_last_channel_ack(&self.io.last_channel_acks, &ack);
         if self.send(ack.clone()).is_err() {

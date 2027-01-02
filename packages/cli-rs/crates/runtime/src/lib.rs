@@ -15,7 +15,6 @@ pub(crate) fn non_empty_trimmed(value: &str) -> Option<&str> {
     (!trimmed.is_empty()).then_some(trimmed)
 }
 
-#[allow(dead_code)]
 pub(crate) trait JsonExt {
     fn str_field(&self, key: &str) -> Option<&str>;
     fn trimmed_str(&self, key: &str) -> Option<&str>;
@@ -174,7 +173,7 @@ mod runtime_channel_history_cache;
 mod runtime_daemon_command_results;
 #[cfg(unix)]
 mod runtime_daemon_fd_limit;
-mod runtime_daemon_message_send;
+mod runtime_daemon_block_write;
 use runtime_daemon_command_results::DaemonCommandResults;
 mod runtime_daemon_log_excerpt;
 mod runtime_daemon_quota_probe;
@@ -210,7 +209,7 @@ include!("runtime_codex_app_transport.rs");
 include!("runtime_codex_typed_channel_controls.rs");
 include!("runtime_codex_channel_delivery.rs");
 mod runtime_agent_goal_status;
-mod runtime_claude_messages;
+mod runtime_claude_blocks;
 mod runtime_claude_stream_io;
 mod runtime_claude_stream_session;
 mod runtime_claude_turn;
@@ -243,7 +242,7 @@ use runtime_agent_goal_status::{
     acp_goal_status_record, acp_goal_turn_input, goal_status_represents_absence,
     grok_goal_status_from_assistant_text, grok_goal_status_from_session_update,
 };
-use runtime_claude_messages::claude_is_tool_use_block;
+use runtime_claude_blocks::claude_is_tool_use_block;
 use runtime_codex_turn_errors::{
     codex_app_error_is_https_fallback, codex_app_error_is_transient_transport,
     codex_app_error_message, codex_auth_failure_requires_exit, codex_reconnect_attempts,

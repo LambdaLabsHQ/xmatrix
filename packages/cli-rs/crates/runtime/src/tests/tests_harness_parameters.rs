@@ -1,12 +1,12 @@
 fn harness_parameter_fixture_path() -> String {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    PathBuf::from(test_manifest_dir())
         .join("tests/fixtures/mock-harness-parameters.mjs")
         .to_string_lossy()
         .into_owned()
 }
 
 async fn spawn_acp_param_fixture(vendor: &str, mode: &str) -> AcpSession {
-    let cwd = Some(env!("CARGO_MANIFEST_DIR"));
+    let cwd = Some(test_manifest_dir());
     let mut s = AcpSession::spawn_stdio_with_prefix_args(
         "node",
         &[harness_parameter_fixture_path(), mode.into()],
@@ -21,7 +21,7 @@ async fn spawn_acp_param_fixture(vendor: &str, mode: &str) -> AcpSession {
 }
 
 async fn spawn_codex_param_fixture(mode: &str) -> CodexAppSession {
-    let cwd = Some(env!("CARGO_MANIFEST_DIR"));
+    let cwd = Some(test_manifest_dir());
     let mut app = CodexAppSession::spawn_stdio_with_prefix_args(
         "node",
         &[harness_parameter_fixture_path(), mode.into()],
@@ -78,7 +78,7 @@ async fn acp_model_effort_catalog_restart_and_native_parameters() {
         assert!(cat.set_model("invented").await.is_err());
         cat.shutdown().await;
 
-        let cwd = Some(env!("CARGO_MANIFEST_DIR"));
+        let cwd = Some(test_manifest_dir());
         let args = [harness_parameter_fixture_path(), "acp-model-effort".into()];
         let mut s = AcpSession::spawn("node", &args, cwd, AcpVendorConfig::generic("cursor"))
             .await
@@ -192,7 +192,7 @@ async fn codex_turn_only_schema_and_native_parameters() {
 
         // 2. Native parameters observed immediately; unconfirmed values block turns.
         for mode in ["codex-native", "codex-native-before-response", "codex-native-no-change", "codex-native-mismatch", "codex-native-no-confirmation"] {
-            let cwd = Some(env!("CARGO_MANIFEST_DIR"));
+            let cwd = Some(test_manifest_dir());
             let mut app = CodexAppSession::spawn_stdio_with_prefix_args("node", &[harness_parameter_fixture_path(), mode.into()], cwd, None).await.unwrap();
             let schema = serde_json::json!({"properties": {
                 "serviceTier":{"type":["string","null"]}, "futureSpeed":{"enum":["turbo","steady"]},
@@ -385,11 +385,11 @@ fn claude_ultracode_and_native_parameters_with_process_recovery() {
             tokio::time::timeout(Duration::from_secs(15), async {
                 let agent = test_serialized_agent("claude");
                 let relay = Arc::new(AgentInstanceConnectionClient::new("ws://127.0.0.1:9/ws".into(), "token".into(), agent.name.clone(), "claude_code".into(), None));
-                let mut args = vec![PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mock-claude-parameters.mjs").to_string_lossy().into_owned()];
+                let mut args = vec![PathBuf::from(test_manifest_dir()).join("tests/fixtures/mock-claude-parameters.mjs").to_string_lossy().into_owned()];
                 if mode != "enabled" {
                     args.push(mode.into());
                 }
-                let mut s = ClaudeStreamSession::new("node", &args, Some(env!("CARGO_MANIFEST_DIR")), None, false, relay, agent, None);
+                let mut s = ClaudeStreamSession::new("node", &args, Some(test_manifest_dir()), None, false, relay, agent, None);
                 assert!(s.presentation().models.is_empty() && s.presentation().snapshot(None).models.is_none());
                 assert!(s.presentation().commands.unwrap_or_default().iter().all(|c| c.mode.as_deref() != Some("passthrough")));
                 assert!(s.select_effort("ultracode").await.is_err());

@@ -1,10 +1,6 @@
 use xmatrix_cli_account::{cmd_list, cmd_login, cmd_logout, cmd_status, cmd_whoami};
 use xmatrix_cli_agent::{apply_agent_spawn_path, cmd_agent};
 use xmatrix_cli_args as cli;
-pub use xmatrix_cli_channel::{
-    agent_sender_env_value, channel_label, channel_name_from_cache, format_history_message,
-    load_channel_image_attachments,
-};
 use xmatrix_cli_channel::{
     cmd_channel, cmd_channels, cmd_decision_evidence, cmd_diagnose, cmd_message_receipt, cmd_space,
     cmd_spaces,
@@ -93,10 +89,6 @@ use xmatrix_cli_workspace::{
 };
 
 type SharedMachineDaemonConnection = Arc<MachineDaemonConnectionClient>;
-
-pub fn configure_process_utf8() {
-    terminal::configure_process_utf8();
-}
 
 /// Agent text transport is UTF-8 even when the daemon or preset inherited an
 /// older locale. This is a child-process policy, never a machine locale edit.
@@ -1347,6 +1339,7 @@ async fn ensure_setup_machine_name(hub_url: &str, name: Option<&str>) -> error::
         let hostname = xmatrix_cli_core::auth::local_hostname();
         xmatrix_cli_core::machine_naming::ensure_machine_name(&session, name, Some(&hostname))
             .await?;
+        xmatrix_cli_core::daemon_control::wake_after_naming(&config::config_dir(), hub_url).await?;
     }
     Ok(())
 }

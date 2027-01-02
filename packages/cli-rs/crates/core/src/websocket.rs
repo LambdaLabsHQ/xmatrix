@@ -187,15 +187,14 @@ where
 }
 
 pub(crate) async fn await_initial_ready<T>(
-    ready_rx: oneshot::Receiver<std::result::Result<T, String>>,
+    ready_rx: oneshot::Receiver<Result<T>>,
     timeout: Duration,
     stopped_msg: &str,
     timeout_msg: &str,
     timeout_transient: bool,
 ) -> Result<T> {
     match tokio::time::timeout(timeout, ready_rx).await {
-        Ok(Ok(Ok(value))) => Ok(value),
-        Ok(Ok(Err(message))) => Err(CliError::Relay(message)),
+        Ok(Ok(result)) => result,
         Ok(Err(_)) => Err(CliError::Relay(stopped_msg.into())),
         Err(_) => Err(if timeout_transient {
             CliError::RelayTransient(timeout_msg.into())
@@ -317,7 +316,7 @@ pub(crate) struct ConnectionOptions<'a> {
 pub(crate) async fn connect_with_reconnect<T, E>(
     url: &str,
     options: ConnectionOptions<'_>,
-    ready: &mut Option<oneshot::Sender<std::result::Result<T, String>>>,
+    ready: &mut Option<oneshot::Sender<Result<T>>>,
     events: &mpsc::UnboundedSender<E>,
     backoff: &mut Backoff,
     event_types: ReconnectEvents<E>,
@@ -367,7 +366,7 @@ pub(crate) async fn retry_initial_transient(reason: &str, backoff: &mut Backoff)
 /// Handshake read failures end the initial waiter; established sockets back
 /// off before retrying without emitting a domain event.
 pub(crate) async fn fail_handshake_or_wait<T>(
-    ready: &mut Option<oneshot::Sender<std::result::Result<T, String>>>,
+    ready: &mut Option<oneshot::Sender<Result<T>>>,
     reason: &str,
     backoff: &mut Backoff,
 ) -> bool {
@@ -393,7 +392,7 @@ impl<E> Copy for ReconnectEvents<E> {}
 /// Initial readiness fails before any reconnect event. Established sessions
 /// stop on fatal failures and retain exponential backoff for transient failures.
 pub(crate) async fn handle_connection_failure<T, E>(
-    ready: &mut Option<oneshot::Sender<std::result::Result<T, String>>>,
+    ready: &mut Option<oneshot::Sender<Result<T>>>,
     events: &mpsc::UnboundedSender<E>,
     reason: String,
     fatal: bool,
@@ -463,11 +462,11 @@ fn runtime_owner_id(value: &str) -> bool {
 /// Fail the initial ready waiter once; established connections handle the
 /// same failure through their domain-specific reconnect events instead.
 pub(crate) fn fail_initial_ready<T>(
-    ready: &mut Option<oneshot::Sender<std::result::Result<T, String>>>,
+    ready: &mut Option<oneshot::Sender<Result<T>>>,
     reason: &str,
 ) -> bool {
     if let Some(sender) = ready.take() {
-        let _ = sender.send(Err(reason.to_string()));
+        let _ = sender.send(Err(CliError::Relay(reason.to_string())));
         true
     } else {
         false

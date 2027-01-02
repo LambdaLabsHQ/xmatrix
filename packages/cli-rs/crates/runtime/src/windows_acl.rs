@@ -123,7 +123,7 @@ pub(crate) fn verify_owner_only(path: &Path, directory: bool) -> io::Result<()> 
     if owner.is_null() || dacl.is_null() || unsafe { IsValidSid(owner) } == 0 {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "Relay V2 storage has no owner or DACL",
+            "Private daemon storage has no owner or DACL",
         ));
     }
     // SAFETY: both SIDs belong to live buffers and were validated by the
@@ -131,7 +131,7 @@ pub(crate) fn verify_owner_only(path: &Path, directory: bool) -> io::Result<()> 
     if unsafe { EqualSid(owner, token_user.sid()) } == 0 {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "Relay V2 storage is not owned by the current user",
+            "Private daemon storage is not owned by the current user",
         ));
     }
     let mut control = 0u16;
@@ -143,7 +143,7 @@ pub(crate) fn verify_owner_only(path: &Path, directory: bool) -> io::Result<()> 
     if control & SE_DACL_PROTECTED == 0 {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "Relay V2 storage DACL still inherits permissions",
+            "Private daemon storage DACL still inherits permissions",
         ));
     }
     let mut info = ACL_SIZE_INFORMATION::default();
@@ -162,7 +162,7 @@ pub(crate) fn verify_owner_only(path: &Path, directory: bool) -> io::Result<()> 
     if info.AceCount != 1 {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "Relay V2 storage DACL is not owner-only",
+            "Private daemon storage DACL is not owner-only",
         ));
     }
     let mut ace_pointer: *mut c_void = ptr::null_mut();
@@ -185,7 +185,7 @@ pub(crate) fn verify_owner_only(path: &Path, directory: bool) -> io::Result<()> 
     {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "Relay V2 storage has an unexpected access-control entry",
+            "Private daemon storage has an unexpected access-control entry",
         ));
     }
     let ace_sid = (&ace.SidStart as *const u32).cast_mut().cast::<c_void>();
@@ -207,7 +207,7 @@ pub(crate) fn verify_owner_only(path: &Path, directory: bool) -> io::Result<()> 
         .ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "Relay V2 storage ACE has an invalid SID length",
+                "Private daemon storage ACE has an invalid SID length",
             )
         })?;
     if sid_available != declared_sid_length
@@ -216,20 +216,19 @@ pub(crate) fn verify_owner_only(path: &Path, directory: bool) -> io::Result<()> 
     {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "Relay V2 storage ACE has an invalid SID",
+            "Private daemon storage ACE has an invalid SID",
         ));
     }
     // SAFETY: an ACCESS_ALLOWED_ACE stores its SID beginning at SidStart.
     if unsafe { EqualSid(ace_sid, token_user.sid()) } == 0 {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "Relay V2 storage grants access to a non-owner SID",
+            "Private daemon storage grants access to a non-owner SID",
         ));
     }
     Ok(())
 }
 
-#[allow(dead_code)] // SQLCipher includes this module but has no replaceable JSON ledger.
 pub(crate) fn atomic_replace(source: &Path, destination: &Path) -> io::Result<()> {
     let source = nul_terminated_path(source)?;
     let destination = nul_terminated_path(destination)?;

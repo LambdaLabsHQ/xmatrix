@@ -415,6 +415,7 @@ struct DaemonActorCompletion {
 enum DaemonRuntimeExit {
     LocalShutdown,
     HubShutdown(Option<String>),
+    NameRequired,
     UpdateHandoff,
 }
 
@@ -485,13 +486,15 @@ async fn cmd_daemon(hub_url: &str, token_override: Option<&str>) -> error::Resul
     loop {
         tokio::select! {
             command = control_rx.recv() => {
-                let Some(DaemonRestartCommand { only_if_disabled, response }) = command else {
+                let Some(DaemonRestartCommand { only_if_idle, response }) = command else {
                     return Err(CliError::Launch("Daemon control command channel closed".into()));
                 };
                 let result = (|| -> error::Result<()> {
                     // Another window may already have woken the actor since
                     // the status check. Never drain it for a conditional wake.
-                    if only_if_disabled && (actor.is_some() || tracker.snapshot()?.lifecycle != DaemonLifecycleState::Disabled) {
+                    if let Some(expected) = only_if_idle
+                        && (actor.is_some() || tracker.snapshot()?.lifecycle != expected)
+                    {
                         return Ok(());
                     }
                     restart_after = None;
@@ -535,6 +538,15 @@ async fn cmd_daemon(hub_url: &str, token_override: Option<&str>) -> error::Resul
                         )?;
                         persist_daemon_ready_state(&tracker)?;
                         continue;
+                    }
+                    Ok(DaemonRuntimeExit::NameRequired) if !restart_requested => {
+                        // Reopening a session cannot give this computer a name.
+                        // A successful foreground setup wakes this idle supervisor.
+                        tracker.set_state(
+                            DaemonLifecycleState::NameRequired,
+                            Some(xmatrix_cli_core::machine_naming::NAME_REQUIRED_ADVICE.into()),
+                        )?;
+                        persist_daemon_ready_state(&tracker)?;
                     }
                     outcome => {
                         if std::mem::take(&mut restart_requested) {
@@ -662,6 +674,7 @@ async fn run_daemon_runtime(
         match connected {
             Ok(_) if *shutdown.borrow() => return Ok(DaemonRuntimeExit::LocalShutdown),
             Ok(exit) => return Ok(exit),
+            Err(CliError::MachineNameRequired) => return Ok(DaemonRuntimeExit::NameRequired),
             Err(err) if token_override.is_none() && daemon_spawn_needs_remote_login(&err) => {
                 tracker.set_state(
                     DaemonLifecycleState::Degraded,
@@ -1524,10 +1537,8 @@ fn current_time_millis() -> Option<u64> {
 }
 
 /// One connection of the daemon. Its own session (exchanged for it) ends with
-/// it, however it ends: a connection that fails before it is online (an
-/// unnamed Machine, a refused registration) is retried by the supervisor, and
-/// each retry exchanges a fresh session, so leaving them open left one live
-/// session per attempt, one a minute for as long as it kept failing.
+/// it, including when the supervisor must wait for the owner to name this
+/// Machine. A retry exchanges a fresh session.
 async fn cmd_daemon_connected(
     hub_url: &str,
     token_override: Option<&str>,

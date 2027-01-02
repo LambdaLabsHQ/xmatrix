@@ -140,8 +140,11 @@ async fn cmd_external_inner(
         } else {
             (None, None)
         };
-    let metadata_workspace_name = daemon_workspace_name
-        .or_else(|| registered_workspace.as_ref().map(|w| w.display_name.clone()));
+    let metadata_workspace_name = daemon_workspace_name.or_else(|| {
+        registered_workspace
+            .as_ref()
+            .map(|w| w.display_name.clone())
+    });
 
     let mut metadata = serde_json::json!({
         "tool": tool,
@@ -185,6 +188,7 @@ async fn cmd_external_inner(
             crate::SWITCH_CONTINUATION_FRAME,
             protocol::AGENT_INBOX_FRAME_CAPABILITY,
             protocol::INBOX_INSTRUCTIONS.capability.as_str(),
+            protocol::AGENT_DOCUMENT_EVENTS_CAPABILITY,
             protocol::AGENT_RUNTIME_LIVE_OUTPUT,
             protocol::BLOCK_STREAM_V1_CAPABILITY,
             protocol::AGENT_RUNTIME_TURN_INTERRUPT,
@@ -1914,15 +1918,19 @@ impl AcpRun<'_> {
         }
     }
 
-    async fn emit_recovery_trace(&self, channel_id: Option<&str>, summary: String, details: Value) {
-        let Some(channel_id) = channel_id else {
-            return;
-        };
-        let trace = TurnTrace {
+    fn channel_trace<'b>(&'b self, channel_id: Option<&'b str>) -> Option<TurnTrace<'b>> {
+        let channel_id = channel_id?;
+        Some(TurnTrace {
             relay: Some(self.relay),
             channel_id: Some(channel_id),
             source: &self.config.trace_source,
             agent: self.agent,
+        })
+    }
+
+    async fn emit_recovery_trace(&self, channel_id: Option<&str>, summary: String, details: Value) {
+        let Some(trace) = self.channel_trace(channel_id) else {
+            return;
         };
         trace
             .send(
@@ -1935,6 +1943,66 @@ impl AcpRun<'_> {
                     "summary": summary,
                     "details": details,
                 }),
+            )
+            .await;
+    }
+
+    async fn emit_recovery_retrying_trace(
+        &self,
+        channel_id: Option<&str>,
+        deferred: Option<&AcpDeferredTurnFailedTrace>,
+        summary: String,
+        details: Value,
+    ) {
+        let Some(trace) = self.channel_trace(channel_id) else {
+            return;
+        };
+        let base = serde_json::json!({
+            "category": "connection",
+            "status": "retrying",
+            "summary": summary,
+            "details": details,
+        });
+        let payload = match deferred {
+            Some(deferred) => AcpTurnIds {
+                session_id: &deferred.session_id,
+                turn_id: &deferred.turn_id,
+            }
+            .payload(base),
+            None => base,
+        };
+        trace
+            .send(
+                "runtime_event",
+                self.latest_usage.clone(),
+                self.latest_model.clone(),
+                payload,
+            )
+            .await;
+    }
+
+    async fn emit_deferred_turn_failed_trace(
+        &self,
+        channel_id: Option<&str>,
+        deferred: &AcpDeferredTurnFailedTrace,
+        override_error: Option<&str>,
+        usage: Option<protocol::LlmUsage>,
+        model: Option<String>,
+    ) {
+        let Some(trace) = self.channel_trace(channel_id) else {
+            return;
+        };
+        let error = override_error.unwrap_or(&deferred.error);
+        trace
+            .send(
+                "turn_failed",
+                usage,
+                model,
+                AcpTurnIds {
+                    session_id: &deferred.session_id,
+                    turn_id: &deferred.turn_id,
+                }
+                .payload(serde_json::json!({ "error": error })),
             )
             .await;
     }
@@ -2080,21 +2148,32 @@ impl AcpRun<'_> {
                         recovery_attempts,
                         ACP_MAX_AUTO_RECOVERY_ATTEMPTS
                     );
+                    let recovery_summary = format!(
+                        "{} recovering interrupted ACP turn ({}/{})",
+                        self.config.display_name, recovery_attempts, ACP_MAX_AUTO_RECOVERY_ATTEMPTS
+                    );
+                    let recovery_details = serde_json::json!({
+                        "attempt": recovery_attempts,
+                        "maxAttempts": ACP_MAX_AUTO_RECOVERY_ATTEMPTS,
+                        "restartingProcess": result.restart_after_turn,
+                        "verifySideEffects": verify_side_effects,
+                        "cause": cause_detail,
+                    });
+                    let deferred_failed = result
+                        .acp_recovery
+                        .as_ref()
+                        .and_then(|hint| hint.deferred_turn_failed.as_ref());
                     self.emit_recovery_trace(
                         channel_id,
-                        format!(
-                            "{} recovering interrupted ACP turn ({}/{})",
-                            self.config.display_name,
-                            recovery_attempts,
-                            ACP_MAX_AUTO_RECOVERY_ATTEMPTS
-                        ),
-                        serde_json::json!({
-                            "attempt": recovery_attempts,
-                            "maxAttempts": ACP_MAX_AUTO_RECOVERY_ATTEMPTS,
-                            "restartingProcess": result.restart_after_turn,
-                            "verifySideEffects": verify_side_effects,
-                            "cause": cause_detail,
-                        }),
+                        recovery_summary.clone(),
+                        recovery_details.clone(),
+                    )
+                    .await;
+                    self.emit_recovery_retrying_trace(
+                        channel_id,
+                        deferred_failed,
+                        recovery_summary,
+                        recovery_details,
                     )
                     .await;
                     if result.restart_after_turn
@@ -2103,6 +2182,16 @@ impl AcpRun<'_> {
                         let combined = format!(
                             "{cause_detail}; automatic recovery restart also failed: {restart_err}"
                         );
+                        if let Some(deferred) = deferred_failed {
+                            self.emit_deferred_turn_failed_trace(
+                                channel_id,
+                                deferred,
+                                Some(&combined),
+                                result.usage.clone(),
+                                result.model.clone(),
+                            )
+                            .await;
+                        }
                         if let Some(guard) = runtime_turn.as_mut() {
                             guard.finish_as("failed");
                         }
@@ -2129,7 +2218,13 @@ impl AcpRun<'_> {
 
             let shutdown_requested = events.has_shutdown_requested();
             return self
-                .settle_turn(turn, channel_id, message_id, runtime_turn, shutdown_requested)
+                .settle_turn(
+                    turn,
+                    channel_id,
+                    message_id,
+                    runtime_turn,
+                    shutdown_requested,
+                )
                 .await;
         }
     }
@@ -2278,6 +2373,20 @@ impl AcpRun<'_> {
                         message_id.or(turn.failure_detail.as_deref()),
                     );
                 } else if turn.failed {
+                    if let Some(deferred) = turn
+                        .acp_recovery
+                        .as_ref()
+                        .and_then(|hint| hint.deferred_turn_failed.as_ref())
+                    {
+                        self.emit_deferred_turn_failed_trace(
+                            channel_id,
+                            deferred,
+                            None,
+                            turn.usage.clone(),
+                            turn.model.clone(),
+                        )
+                        .await;
+                    }
                     let unknown_failure = format!("{} ACP turn failed", self.config.display_name);
                     let failure_detail = turn.failure_detail.as_deref().unwrap_or(&unknown_failure);
                     if crate::runtime_turn_failure::harness_signed_out_error(failure_detail) {
@@ -2785,7 +2894,8 @@ impl AcpRun<'_> {
                     Some(self.relay),
                     self.last_channel_id.as_deref(),
                 );
-                let terminal = crate::runtime_waiting::acp_tool_is_terminal(update.str_field("status"));
+                let terminal =
+                    crate::runtime_waiting::acp_tool_is_terminal(update.str_field("status"));
                 let completed_bg = if self.reactive_wakeup.is_none() {
                     if terminal {
                         let removed = update
@@ -2874,8 +2984,7 @@ impl AcpRun<'_> {
                     if is_message {
                         wakeup.saw_message_since_tool = true;
                         wakeup.watch.output.push_str(delta);
-                        if acp_account_refusal_detail(&display_name, &wakeup.watch.output)
-                            .is_some()
+                        if acp_account_refusal_detail(&display_name, &wakeup.watch.output).is_some()
                         {
                             wakeup.settle_deadline = Some(received.0 + settle);
                         }
@@ -2898,7 +3007,11 @@ impl AcpRun<'_> {
                 }
             }
             Some("plan") => {
-                let turn_id = self.touch_reactive_wakeup(received, None).await.turn_id.clone();
+                let turn_id = self
+                    .touch_reactive_wakeup(received, None)
+                    .await
+                    .turn_id
+                    .clone();
                 self.send_background_trace(
                     &session_id,
                     &turn_id,
@@ -3345,7 +3458,21 @@ fn body_explicitly_mentions_agent(body: &str, agent: &protocol::SerializedAgent)
                 c.is_whitespace()
                     || matches!(
                         c,
-                        ',' | ';' | '!' | '?' | ')' | ']' | '}' | '"' | '\'' | '`' | '<' | '>' | '，' | '。' | '！' | '？'
+                        ',' | ';'
+                            | '!'
+                            | '?'
+                            | ')'
+                            | ']'
+                            | '}'
+                            | '"'
+                            | '\''
+                            | '`'
+                            | '<'
+                            | '>'
+                            | '，'
+                            | '。'
+                            | '！'
+                            | '？'
                     )
             })
             .unwrap_or(after_at.len());
@@ -3379,9 +3506,11 @@ fn inbound_messages_explicitly_address_agent(
         body_explicitly_mentions_agent(&message.body, agent)
             || message.reply_to.as_ref().is_some_and(|reply| {
                 (reply.from.instance_id.is_some() && reply.from.instance_id == agent.instance_id)
-                    || reply.from.identity_id.as_deref().is_some_and(|id| {
-                        id == agent.id || id == prefixed_agent_id
-                    })
+                    || reply
+                        .from
+                        .identity_id
+                        .as_deref()
+                        .is_some_and(|id| id == agent.id || id == prefixed_agent_id)
             })
     })
 }
@@ -3812,9 +3941,8 @@ async fn landed_quota_usage(
     usage
 }
 
-type BoxedQuotaFuture = std::pin::Pin<
-    Box<dyn std::future::Future<Output = Option<protocol::LlmUsage>> + Send>,
->;
+type BoxedQuotaFuture =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Option<protocol::LlmUsage>> + Send>>;
 type AcpQuotaHook = fn(bool, Option<String>) -> BoxedQuotaFuture;
 type AcpSlashOverlayHook = fn() -> Vec<String>;
 type AcpGoalTurnInputHook = fn(&GoalCommand, Option<&protocol::AgentGoalStatus>) -> String;
@@ -4075,7 +4203,11 @@ where
     })
 }
 
-fn granted_quota_hook(provider: &'static str, force: bool, model: Option<String>) -> BoxedQuotaFuture {
+fn granted_quota_hook(
+    provider: &'static str,
+    force: bool,
+    model: Option<String>,
+) -> BoxedQuotaFuture {
     Box::pin(async move {
         xmatrix_cli_core::quota_access::read_granted_quota(provider, force, model.as_deref())
             .await

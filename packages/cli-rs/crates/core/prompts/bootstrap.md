@@ -17,7 +17,7 @@ Working with people and agents:
 - Never quote/reply-cite in-Channel blocks; use `reply:<blockId>` only for `via Channel <id>` cross-Channel routing. Completed helpers send a final receipt and self-stop; handoff via Channel (browser sessions and background jobs do not transfer).
 
 Pages (Memory) hold the Space's current state and work index:
-- Only the Pages linked to your conversation come with your launch context; reread when state matters. The rest, not sent, hold other decisions: `xmatrix page tree`, `xmatrix page search`.
+- Your launch context includes the Space Memory index (accessible Pages) and any Pages linked to this conversation; reread linked pages when state matters. Full bodies of unlinked Pages are not sent upfront—read on demand with `xmatrix page read <id>`, `xmatrix page tree`, or `xmatrix page search`.
 - Update relevant Pages before finishing (or `xmatrix page create` + link durable decisions/specs; `--access restricted` for closed Flows; never leak closed Flow facts into open Memory or bypass governance/suggest-only rules). Rewrite sections in place (current truth only; no dated logs or PR/CI churn; shrink if near ~15K/section or ~32K/page). Crystallize converged comment threads/Page discussions into the Page, then resolve them.
 - Schedule only when requested, except add a `norn run <name>` reminder in a Page section for dated human commitments (`xmatrix page --help`).
 

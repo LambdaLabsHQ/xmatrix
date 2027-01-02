@@ -433,17 +433,31 @@ fn render_history_entry(message: &ChannelMessage, read_at: Option<&str>) -> Stri
         entry.push_str("  (deleted)\n");
         return entry;
     }
-    if let Some(prev) = message.previous_body.as_deref()
-        && let Some(diff) = format_compact_edit_diff(prev, &message.body)
-    {
-        entry.push_str("  [diff]\n");
-        for line in diff.lines() {
-            entry.push_str("  ");
-            entry.push_str(line);
-            entry.push('\n');
-        }
-    }
-    for line in message.body.lines() {
+    // Compare the full bodies. A clipped preview would turn its missing tail into a deletion.
+    let diff = message.previous_body.as_deref().and_then(|prev| {
+        format_compact_edit_diff(
+            &message.message_id,
+            message.entity_version,
+            prev,
+            &message.body,
+        )
+    });
+    let body = &message.body;
+    let preview = body
+        .char_indices()
+        .nth(CONTEXT_ENTRY_MAX_CHARS)
+        .map(|(end, _)| {
+            let mut text = format!("{}…", &body[..end]);
+            if message.edited_at.is_some() {
+                text.push_str(&format!(
+                    " [truncated — run `xmatrix channel doc read {}` for current text]",
+                    message.channel_id
+                ));
+            }
+            text
+        });
+    let preview = preview.as_deref().unwrap_or(body);
+    for line in diff.iter().flat_map(|d| d.lines()).chain(preview.lines()) {
         entry.push_str("  ");
         entry.push_str(line);
         entry.push('\n');
@@ -510,21 +524,7 @@ pub(crate) fn render_channel_context_block_with_evictions(
             // bounded 600-char context preview so `⟦doc patch:#seq⟧` never sees
             // a truncated snapshot in `BlockIndex`.
             crate::runtime_marked_reply::remember_history_block(channel_id, message);
-            let mut brief = (*message).clone();
-            if brief.body.chars().count() > CONTEXT_ENTRY_MAX_CHARS {
-                brief.body = brief.body.chars().take(CONTEXT_ENTRY_MAX_CHARS).collect();
-                if brief.edited_at.is_some()
-                    && brief.recalled_at.is_none()
-                    && brief.deleted_at.is_none()
-                {
-                    brief.body.push_str(&format!(
-                        "… [truncated — run `xmatrix channel doc read {channel_id}` for current text]"
-                    ));
-                } else {
-                    brief.body.push('…');
-                }
-            }
-            render_history_entry(&brief, read_at)
+            render_history_entry(message, read_at)
         })
         .collect();
     let resync_note = if evicted_count > 0 {
@@ -548,54 +548,54 @@ pub(crate) fn render_channel_context_block_with_evictions(
 
 const CONTEXT_ENTRY_MAX_CHARS: usize = 600;
 
-/// Builds a bounded, readable line-level diff between `previous` and `current`
-/// for in-place block edits (identical for Human and peer Agent edits).
-pub(crate) fn format_compact_edit_diff(previous: &str, current: &str) -> Option<String> {
+/// Local context and frames without a Hub prompt only. The range covers the
+/// replacement in the current block, including the gap for a pure deletion.
+pub(crate) fn format_compact_edit_diff(
+    block: &str,
+    version: Option<u64>,
+    previous: &str,
+    current: &str,
+) -> Option<String> {
     if previous == current {
         return None;
     }
-    const MAX_DIFF_LINES: usize = 24;
-    const MAX_DIFF_CHARS: usize = 1_600;
-    let prev_lines: Vec<&str> = previous.lines().collect();
-    let curr_lines: Vec<&str> = current.lines().collect();
-    let mut prefix = 0;
-    while prefix < prev_lines.len()
-        && prefix < curr_lines.len()
-        && prev_lines[prefix] == curr_lines[prefix]
-    {
-        prefix += 1;
+    // Compare Unicode scalars so neither edge can bisect a surrogate pair.
+    fn common_bytes(pairs: impl Iterator<Item = (char, char)>) -> usize {
+        pairs
+            .take_while(|(a, b)| a == b)
+            .map(|(a, _)| a.len_utf8())
+            .sum()
     }
-    let mut suffix = 0;
-    while suffix + prefix < prev_lines.len()
-        && suffix + prefix < curr_lines.len()
-        && prev_lines[prev_lines.len() - 1 - suffix] == curr_lines[curr_lines.len() - 1 - suffix]
-    {
-        suffix += 1;
-    }
-    let removed = &prev_lines[prefix..prev_lines.len() - suffix];
-    let added = &curr_lines[prefix..curr_lines.len() - suffix];
-    if removed.is_empty() && added.is_empty() {
-        return None;
-    }
-    let mut out = Vec::new();
-    let mut chars = 0usize;
-    let mut omitted = 0usize;
-    for (sign, slice) in [('-', removed), ('+', added)] {
-        for line in slice {
-            let formatted = format!("{sign} {line}");
-            let line_chars = formatted.chars().count() + 1;
-            if out.len() >= MAX_DIFF_LINES || chars + line_chars > MAX_DIFF_CHARS {
-                omitted += 1;
-                continue;
+    let start = common_bytes(previous.chars().zip(current.chars()));
+    let (before, after) = current.split_at(start);
+    let old = &previous[start..];
+    let suffix = common_bytes(old.chars().rev().zip(after.chars().rev()));
+    let (added, tail) = after.split_at(after.len() - suffix);
+    let removed = &old[..old.len() - suffix];
+    let offset = before.encode_utf16().count();
+    let end = offset + added.encode_utf16().count();
+    let v = version.map(|v| format!(" v{v}")).unwrap_or_default();
+    let left = before.char_indices().rev().nth(79).map_or(0, |(i, _)| i);
+    let mut diff = format!("[Edit diff]\nblockId={block}{v} charOffset=[{offset},{end}) UTF-16");
+    for (sign, text, limit) in [
+        (' ', &before[left..], 80),
+        ('-', removed, 600),
+        ('+', added, 600),
+        (' ', tail, 80),
+    ] {
+        let cut = text.char_indices().nth(limit).map(|(i, _)| i);
+        let excerpt = &text[..cut.unwrap_or(text.len())];
+        if !excerpt.is_empty() {
+            diff.push_str(&format!(
+                "\n{sign} {}",
+                excerpt.replace('\r', "\\r").replace('\n', "\\n")
+            ));
+            if cut.is_some() {
+                diff.push('…');
             }
-            chars += line_chars;
-            out.push(formatted);
         }
     }
-    if omitted > 0 {
-        out.push(format!("... ({omitted} more changed line(s))"));
-    }
-    Some(out.join("\n"))
+    Some(diff)
 }
 
 #[cfg(test)]
@@ -778,9 +778,9 @@ mod tests {
         .unwrap();
         assert!(
             rendered.contains("[edited v6 by codex:2]:")
-                && rendered.contains("[diff]")
-                && rendered.contains("- old line")
-                && rendered.contains("+ new line")
+                && rendered.contains("[Edit diff]")
+                && rendered.contains("- old\n  + new")
+                && rendered.contains("blockId=m-edit v6 charOffset=[6,9) UTF-16")
         );
         assert!(rendered.contains("[blockId=m-del]:\n  (deleted)"));
         assert!(
@@ -788,11 +788,25 @@ mod tests {
                 && rendered.contains("[blockId=m-under] [under=m-1]:")
         );
         assert!(rendered.contains("[blockId=m-moved] [after=m-2] [moved v4]:"));
-        assert_eq!(format_compact_edit_diff("same", "same"), None);
+        let diff = |a: &str, b: &str| format_compact_edit_diff("m", Some(7), a, b);
+        assert_eq!(diff("same", "same"), None);
         assert_eq!(
-            format_compact_edit_diff("a\nold\nc", "a\nnew\nc").as_deref(),
-            Some("- old\n+ new")
+            diff("a\nold\nc", "a\nnew\nc").as_deref(),
+            Some("[Edit diff]\nblockId=m v7 charOffset=[2,5) UTF-16\n  a\\n\n- old\n+ new\n  \\nc")
         );
+        assert!(diff("😀a", "🙂a").unwrap().contains("[0,2) UTF-16"));
+        assert!(
+            diff("😀abc", "😀c")
+                .unwrap()
+                .contains("[2,2) UTF-16\n  😀\n- ab\n  c")
+        );
+        let prefix = "题".repeat(17_000);
+        let mut tail = message("long", 5, "Daniel", &format!("{prefix}😀附近上下文"));
+        tail.previous_body = Some(format!("{prefix}😀上下文"));
+        let context = render_channel_context_block("channel-1", &[tail], None).unwrap();
+        assert!(context.contains("charOffset=[17002,17004) UTF-16"));
+        assert!(context.contains("😀\n  + 附近\n    上下文"));
+        assert!(!context.contains("- 题") && context.chars().count() < 1500);
 
         let mut big = message("m-big", 4, "Daniel", &"a".repeat(700));
         big.entity_version = Some(5);

@@ -2578,7 +2578,9 @@ async fn pack_checkout_workspace(
     else {
         return;
     };
-    let Ok((bundle_sha256, bundle_size)) = runtime_handoff_p2p::sha256_file(&bundle_path) else {
+    let Ok((bundle_sha256, bundle_size)) =
+        xmatrix_cli_core::private_upload::sha256_file(&bundle_path)
+    else {
         return;
     };
     seen_repos.insert(key);
@@ -2713,7 +2715,7 @@ async fn handoff_package_for_stop_at(
             if ws.applied || seen_repos.contains(&key) || !bundle_path.is_file() {
                 continue;
             }
-            if let Ok((sha, size)) = runtime_handoff_p2p::sha256_file(&bundle_path) {
+            if let Ok((sha, size)) = xmatrix_cli_core::private_upload::sha256_file(&bundle_path) {
                 let mut meta = ws.meta;
                 meta.bundle_sha256 = sha;
                 meta.bundle_size = size;

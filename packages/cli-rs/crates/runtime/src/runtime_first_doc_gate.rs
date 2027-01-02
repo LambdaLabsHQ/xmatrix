@@ -72,8 +72,6 @@ pub(crate) struct FirstDocGateState {
     pub(crate) unlocked: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) channel_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) target_hint: Option<String>,
     #[serde(default)]
     pub(crate) deny_rounds: u32,
     #[serde(default)]
@@ -104,7 +102,6 @@ impl Default for FirstDocGateState {
             active: false,
             unlocked: false,
             channel_id: None,
-            target_hint: None,
             deny_rounds: 0,
             deny_calls: 0,
             last_deny_at_ms: 0,
@@ -289,7 +286,7 @@ fn current_process_gate_path() -> Option<PathBuf> {
 }
 
 /// Arm the first-doc gate at the start of a human-triggered marked-reply turn.
-pub(crate) fn arm_turn(channel_id: &str, target_hint: Option<String>) {
+pub(crate) fn arm_turn(channel_id: &str) {
     let Some(path) = current_process_gate_path() else {
         return;
     };
@@ -298,7 +295,6 @@ pub(crate) fn arm_turn(channel_id: &str, target_hint: Option<String>) {
         active: true,
         unlocked: false,
         channel_id: Some(channel_id.to_string()),
-        target_hint: target_hint.filter(|hint| !hint.trim().is_empty()),
         deny_rounds: 0,
         deny_calls: 0,
         last_deny_at_ms: 0,
@@ -440,20 +436,10 @@ pub(crate) fn exhausted_failure_detail(
 /// Format a human-readable deny instruction telling the model exactly how to
 /// satisfy the first-doc gate before retrying its tool call.
 pub(crate) fn deny_reason_for_state(state: &FirstDocGateState) -> String {
-    let target = state
-        .target_hint
-        .as_deref()
-        .map(str::trim)
-        .filter(|hint| !hint.is_empty())
-        .unwrap_or("under:#seq");
     if state.exhausted {
-        format!(
-            "xMatrix first-doc gate exhausted: you repeatedly attempted to run tools without writing a visible first sentence inside `⟦doc {target}⟧…⟦/doc⟧`. Tool execution remains blocked."
-        )
+        "xMatrix first-doc gate exhausted. Tool execution remains blocked after repeated attempts without a visible first sentence.".into()
     } else {
-        format!(
-            "xMatrix first-doc gate: before running tools on a human request, write one concise public sentence inside `⟦doc {target}⟧…⟦/doc⟧` stating your judgment or what you will check (plain text outside `⟦doc⟧` stays local and is invisible in the Channel). Emit that `⟦doc {target}⟧…⟦/doc⟧` block first, then retry the tool call."
-        )
+        "xMatrix first-doc gate: before running tools on a human request, write one concise public sentence inside `⟦doc <target>⟧…⟦/doc⟧` stating your judgment or what you will check. Choose the target from the live document, then retry the tool call.".into()
     }
 }
 
@@ -827,7 +813,6 @@ mod tests {
             active: true,
             unlocked: false,
             channel_id: Some("ch-1".into()),
-            target_hint: Some("under:msg-42".into()),
             max_deny_rounds: 2,
             ..Default::default()
         };
@@ -837,7 +822,7 @@ mod tests {
         for _ in 0..3 {
             match evaluate_gate_file(&path, 0).unwrap() {
                 GateDecision::Deny { reason, exhausted } => {
-                    assert!(reason.contains("⟦doc under:msg-42⟧"));
+                    assert!(reason.contains("⟦doc <target>⟧"));
                     assert!(!exhausted);
                 }
                 GateDecision::Allow => panic!("expected deny"),
