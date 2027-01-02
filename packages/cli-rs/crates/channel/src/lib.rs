@@ -31,6 +31,8 @@ pub use read_context::{
 };
 mod subscription_wait;
 pub use subscription_wait::cmd_channel_subscribe_wait;
+mod voice_call;
+pub use voice_call::{ChannelCallArgs, cmd_channel_call};
 #[cfg(test)]
 use xmatrix_test_support::http as http_fixture;
 
@@ -1365,6 +1367,30 @@ pub async fn cmd_channel(hub_url: &str, token: &str, command: ChannelCommand) ->
         ChannelCommand::Doc { command } => cmd_channel_doc(hub_url, token, command).await,
         ChannelCommand::Comment { command } => {
             cmd_channel_inline_comment(hub_url, token, command).await
+        }
+        ChannelCommand::Call {
+            channel_id,
+            to,
+            reason,
+            timeout,
+            wait,
+            cancel,
+            json,
+        } => {
+            cmd_channel_call(
+                hub_url,
+                token,
+                ChannelCallArgs {
+                    channel_id,
+                    to,
+                    reason,
+                    timeout,
+                    wait,
+                    cancel,
+                    json,
+                },
+            )
+            .await
         }
     }
 }
