@@ -849,7 +849,7 @@ impl AgentRuntimeStateTracker {
             .filter(|(channel, _)| Some(channel.as_str()) == channel_id)?;
         if marked_replies {
             return Some(format!(
-                "xMatrix execution reference: {execution_id}. Text outside `⟦doc <target> …⟧ … ⟦/doc⟧` is invisible in the Channel (`⟦status⟧` is cursor-only). If the author is still typing an incomplete request, stay silent without questions. Once complete, advance it on turn 1. Read the change in context, keep your active block current (`patch:self` / `edit:self`), update affected `#seq` passages in place and mark `final` when complete. Check receipts before resending. Never repeat the task to resend a reply."
+                "xMatrix execution reference: {execution_id}. Text outside `⟦doc <target> …⟧ … ⟦/doc⟧` is invisible in the Channel (`⟦status⟧` is cursor-only). If the author is still typing an incomplete request, stay silent without questions. Once complete, advance it on turn 1. Read the change in context and maintain one high-readability, high-information-density live document in natural causal order (prefer whole-doc `patch` / `insert-after` over clinging to an earlier block; update or prune stale content and mark `final` when complete). Check receipts before resending. Never repeat the task to resend a reply."
             ));
         }
         Some(format!(

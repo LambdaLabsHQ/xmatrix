@@ -391,6 +391,7 @@ mod tests {
         for kept in [
             "invisible to people in the channel",
             "live-evaluated document",
+            "high-readability, high-information-density",
             "cursor already shows",
             "current truth for someone reading it",
             "causal order",
@@ -454,8 +455,9 @@ mod tests {
         for needle in [
             "stays local",
             "Read the change in context",
-            "current in place",
-            "edit/delete own stale blocks",
+            "high-readability, high-information-density",
+            "natural causal order",
+            "update/prune stale content",
             "advance it on turn 1",
             "unfinished",
             "⟦doc <target>⟧",
