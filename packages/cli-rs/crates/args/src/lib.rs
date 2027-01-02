@@ -1036,6 +1036,29 @@ pub enum ChannelCommand {
         #[command(subcommand)]
         command: ChannelInlineCommentCommand,
     },
+    /// Ring a user (or your Agent Run's owner by default) into a channel voice meeting
+    Call {
+        /// Channel ID or xmatrix.page channel URL
+        channel_id: String,
+        /// Target member user ID, @name, display name, or email (repeatable; defaults to owner for Agent Runs)
+        #[arg(long = "to")]
+        to: Vec<String>,
+        /// Short summary explaining why you are calling (max 160 chars)
+        #[arg(long, short = 'r')]
+        reason: Option<String>,
+        /// Ring timeout in seconds (15-90, default 45)
+        #[arg(long, value_parser = clap::value_parser!(u64).range(15..=90))]
+        timeout: Option<u64>,
+        /// Wait until the call is answered, declined, canceled, or expires
+        #[arg(long)]
+        wait: bool,
+        /// Cancel an active outgoing call by call ID instead of placing a new call
+        #[arg(long = "cancel", value_name = "CALL_ID", conflicts_with_all = ["to", "reason", "timeout", "wait"])]
+        cancel: Option<String>,
+        /// Output raw JSON
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 /// Shared CLI delivery options for initiating AI crystallization across Flow comments,
